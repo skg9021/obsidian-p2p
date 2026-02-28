@@ -8,6 +8,7 @@ import { LocalStrategy } from './services/strategies/local-strategy';
 import { LocalServerService } from './services/local-server.service';
 import { logger, updateLoggerSettings } from './services/logger.service';
 import { FileTransferService } from './services/file-transfer.service';
+import { S3SyncService } from './services/s3-sync.service';
 import { buildCursorExtension } from './cursor-extension';
 
 export default class P2PSyncPlugin extends Plugin {
@@ -18,6 +19,7 @@ export default class P2PSyncPlugin extends Plugin {
     yjsService: YjsService;
     localServerService: LocalServerService;
     fileTransferService: FileTransferService;
+    s3SyncService: S3SyncService;
 
     connectedClients: PeerInfo[] = [];
     settingsTab: P2PSyncSettingTab;
@@ -176,6 +178,11 @@ export default class P2PSyncPlugin extends Plugin {
         this.fileTransferService = new FileTransferService(this.app, this.yjsService, this.settings);
         logger.info('File Transfer service initialized');
 
+        // Initialize S3 Sync Service
+        this.s3SyncService = new S3SyncService(this.app, this.settings, this.yjsService.ydoc);
+        this.s3SyncService.updateFrequency();
+        logger.info('S3 Sync service initialized');
+
         // UI & Commands
         this.settingsTab = new P2PSyncSettingTab(this.app, this);
         this.addSettingTab(this.settingsTab);
@@ -219,9 +226,13 @@ export default class P2PSyncPlugin extends Plugin {
         this.registerEvent(this.app.vault.on('delete', (file) => this.handleLocalDelete(file)));
 
         // Startup
-        this.app.workspace.onLayoutReady(() => {
+        this.app.workspace.onLayoutReady(async () => {
             logger.info('Layout ready, starting sync and connection');
             this.fileTransferService.initialize();
+
+            // First fetch state from S3 before local changes might overwrite anything
+            await this.s3SyncService.fetchInitialState();
+
             this.syncLocalToYjs();
             // this.connect();
         });
@@ -232,6 +243,7 @@ export default class P2PSyncPlugin extends Plugin {
     async onunload() {
         logger.info('Plugin unloading...');
         this.disconnect();
+        this.s3SyncService?.destroy();
         this.yjsService.destroy();
         logger.info('Plugin unloaded');
     }

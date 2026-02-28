@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@winstonfassett/y-webrtc-trystero": "github:WinstonFassett/y-webrtc-trystero",
+    "aws4fetch": "^1.0.20",
     "mqtt": "^5.15.0",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",

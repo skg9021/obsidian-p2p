@@ -17,6 +17,14 @@ export interface P2PSettings {
     debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
     enableMqttDiscovery: boolean;
     userColor: string;
+    enableS3Backup: boolean;
+    s3Endpoint: string;
+    s3Region: string;
+    s3AccessKeyId: string;
+    s3SecretAccessKey: string;
+    s3BucketName: string;
+    s3ObjectKeyPrefix: string;
+    s3BackupFrequency: 'manual' | '5min' | '10min' | 'on_save';
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -33,7 +41,15 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     enableDebugLogs: false,
     debugLevel: 'info', // Default level
     enableMqttDiscovery: false,
-    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')
+    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
+    enableS3Backup: false,
+    s3Endpoint: '',
+    s3Region: 'us-east-1',
+    s3AccessKeyId: '',
+    s3SecretAccessKey: '',
+    s3BucketName: '',
+    s3ObjectKeyPrefix: 'obsidian-p2p-backup',
+    s3BackupFrequency: 'manual'
 }
 
 export class P2PSyncSettingTab extends PluginSettingTab {
@@ -306,6 +322,103 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         containerEl.createEl('h3', { text: 'Connected Peers' });
         this.peerListContainer = containerEl.createEl('div', { cls: 'connected-clients-list' });
         this.renderPeerList(this.peerListContainer);
+
+        // ─── S3 Backup Sync ──────────────────────────────────────
+        containerEl.createEl('h3', { text: 'S3 Backup Sync' });
+
+        new Setting(containerEl)
+            .setName('Enable S3 Backup')
+            .setDesc('Backup entire CRDT history to an S3-compatible storage.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableS3Backup)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableS3Backup = value;
+                    await this.plugin.saveSettingsDebounced();
+                    this.display();
+                }));
+
+        if (this.plugin.settings.enableS3Backup) {
+            new Setting(containerEl)
+                .setName('S3 Endpoint')
+                .setDesc('Leave empty for default AWS S3. For custom providers (MinIO, R2, Space), enter the full base URL without bucket name (e.g. https://s3.eu-central-1.wasabisys.com)')
+                .addText(text => text
+                    .setPlaceholder('https://s3.amazonaws.com')
+                    .setValue(this.plugin.settings.s3Endpoint)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3Endpoint = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Region')
+                .addText(text => text
+                    .setPlaceholder('us-east-1')
+                    .setValue(this.plugin.settings.s3Region)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3Region = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Access Key ID')
+                .addText(text => text
+                    .setPlaceholder('AKIA...')
+                    .setValue(this.plugin.settings.s3AccessKeyId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3AccessKeyId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Secret Access Key')
+                .addText(text => {
+                    text.inputEl.type = 'password';
+                    text.setPlaceholder('Secret Key')
+                        .setValue(this.plugin.settings.s3SecretAccessKey)
+                        .onChange(async (value) => {
+                            this.plugin.settings.s3SecretAccessKey = value;
+                            await this.plugin.saveSettingsDebounced();
+                        });
+                });
+
+            new Setting(containerEl)
+                .setName('S3 Bucket Name')
+                .addText(text => text
+                    .setPlaceholder('my-obsidian-backup')
+                    .setValue(this.plugin.settings.s3BucketName)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3BucketName = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Object Prefix')
+                .setDesc('The prefix or file name to save the backup under (e.g. obsidian-p2p-backup.bin).')
+                .addText(text => text
+                    .setPlaceholder('obsidian-p2p-backup.bin')
+                    .setValue(this.plugin.settings.s3ObjectKeyPrefix)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3ObjectKeyPrefix = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Backup Frequency')
+                .setDesc('How often to sync the Yjs state to S3.')
+                .addDropdown(dropdown => dropdown
+                    .addOption('manual', 'Manual Only')
+                    .addOption('5min', 'Every 5 Minutes')
+                    .addOption('10min', 'Every 10 Minutes')
+                    .addOption('on_save', 'On File Save')
+                    .setValue(this.plugin.settings.s3BackupFrequency)
+                    .onChange(async (value: 'manual' | '5min' | '10min' | 'on_save') => {
+                        this.plugin.settings.s3BackupFrequency = value;
+                        await this.plugin.saveSettingsDebounced();
+                        if (this.plugin.s3SyncService) {
+                            this.plugin.s3SyncService.updateFrequency();
+                        }
+                    }));
+        }
 
         // ─── Debug & Advanced ────────────────────────────────────
         containerEl.createEl('h3', { text: 'Debug & Advanced' });
