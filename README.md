@@ -13,9 +13,10 @@ This is a sample plugin for Obsidian (https://obsidian.md).
 ## Features
 
 - [X] Fix MQTT based signalling
-- [ ] Verify that both local and MQTT based signalling works at the same time.
+- [X] Verify that both local and MQTT based signalling works at the same time.
 - [X] Connected clients discovery should show which client is local and which client is on MQTT based signalling
-- [ ] Decouple blob and images from y.js CRDT based sync. This can add significant overhead on y.js
+- [X] Decouple blob and images from y.js CRDT based sync. This can add significant overhead on y.js
+- [ ] Refactor settings file in multiple modals. It is too complex and messy to understand in current file 
 
 ## Improvements
 
