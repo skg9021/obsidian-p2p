@@ -18,6 +18,8 @@ This is a sample plugin for Obsidian (https://obsidian.md).
 - [X] Decouple blob and images from y.js CRDT based sync. This can add significant overhead on y.js
 - [ ] Can the s3 logic be decoupled frm s3 cleient library to reduce package
 - [ ] User should have an option to select both Firebase and S3, only S3 or none Think of possibilities of failure scenarios.
+- [ ] Right abstraction for this multi-tier storage. All the storage layers are in single class. Difficult to debug.
+- [ ] Is yjs sync class getting too complex? Should it be broken down into smaller classes?
 
 ## Improvements
 
