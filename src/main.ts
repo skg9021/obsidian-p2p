@@ -8,7 +8,10 @@ import { LocalStrategy } from './services/strategies/local-strategy';
 import { LocalServerService } from './services/local-server.service';
 import { logger, updateLoggerSettings } from './services/logger.service';
 import { FileTransferService } from './services/file-transfer.service';
+import { FirebaseSyncService } from './services/firebase-sync.service';
+import { S3SyncService } from './services/s3-sync.service';
 import { buildCursorExtension } from './cursor-extension';
+import { LeaderElectionService } from './services/leader-election.service';
 
 export default class P2PSyncPlugin extends Plugin {
     settings: P2PSettings;
@@ -18,6 +21,9 @@ export default class P2PSyncPlugin extends Plugin {
     yjsService: YjsService;
     localServerService: LocalServerService;
     fileTransferService: FileTransferService;
+    leaderElectionService: LeaderElectionService;
+    firebaseSyncService: FirebaseSyncService;
+    s3SyncService: S3SyncService;
 
     connectedClients: PeerInfo[] = [];
     settingsTab: P2PSyncSettingTab;
@@ -122,6 +128,33 @@ export default class P2PSyncPlugin extends Plugin {
 
         // Initialize Yjs Service (manages Y.Doc + both P2P providers + awareness)
         this.yjsService = new YjsService(this.app, this.settings);
+
+        // Initialize Leader Election
+        this.leaderElectionService = new LeaderElectionService(this.yjsService);
+        logger.info('Leader Election service initialized');
+
+        // Initialize Firebase Sync Service
+        if (this.settings.enableFirebaseSync) {
+            this.firebaseSyncService = new FirebaseSyncService(this.settings, this.yjsService, this.security, this.leaderElectionService);
+            this.firebaseSyncService.initialize();
+            logger.info('Firebase Sync Service initialized');
+        }
+
+        // Initialize S3 Sync Service
+        if (this.settings.enableS3Sync) {
+            this.s3SyncService = new S3SyncService(this.settings, this.yjsService, this.security, this.leaderElectionService);
+            this.s3SyncService.initialize();
+
+            // Wire up Observer: S3 Snapshot -> Firebase Purge
+            this.s3SyncService.onSnapshotSuccess = async () => {
+                if (this.firebaseSyncService) {
+                    await this.firebaseSyncService.purgeUploadedUpdates();
+                }
+            };
+
+            logger.info('S3 Sync Service initialized');
+        }
+
         this.yjsService.onPeersUpdated = (peers) => {
             // START TRACING
             const trace = new Error('Peer Update Tracer');
@@ -219,8 +252,12 @@ export default class P2PSyncPlugin extends Plugin {
         this.registerEvent(this.app.vault.on('delete', (file) => this.handleLocalDelete(file)));
 
         // Startup
-        this.app.workspace.onLayoutReady(() => {
+        this.app.workspace.onLayoutReady(async () => {
             logger.info('Layout ready, starting sync and connection');
+
+            const roomName = await this.getRoomName();
+            await this.yjsService.initIndexedDB(roomName);
+
             this.fileTransferService.initialize();
             this.syncLocalToYjs();
             // this.connect();
@@ -232,6 +269,14 @@ export default class P2PSyncPlugin extends Plugin {
     async onunload() {
         logger.info('Plugin unloading...');
         this.disconnect();
+
+        if (this.s3SyncService) {
+            await this.s3SyncService.onAppClose();
+            this.s3SyncService.destroy();
+        }
+
+        if (this.leaderElectionService) this.leaderElectionService.destroy();
+        if (this.firebaseSyncService) this.firebaseSyncService.destroy();
         this.yjsService.destroy();
         logger.info('Plugin unloaded');
     }

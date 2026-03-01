@@ -17,6 +17,24 @@ export interface P2PSettings {
     debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
     enableMqttDiscovery: boolean;
     userColor: string;
+
+    // Tiered Storage Settings
+    enableFirebaseSync: boolean;
+    firebaseApiKey: string;
+    firebaseProjectId: string;
+    firebaseAppId: string;
+    firebaseAuthDomain: string;
+
+    // S3 Settings
+    enableS3Sync: boolean;
+    s3Endpoint: string;
+    s3Region: string;
+    s3AccessKeyId: string;
+    s3SecretAccessKey: string;
+    s3BucketName: string;
+
+    trashRetentionDays: number;
+    snapshotIntervalMinutes: number;
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -33,7 +51,25 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     enableDebugLogs: false,
     debugLevel: 'info', // Default level
     enableMqttDiscovery: false,
-    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')
+    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
+
+    // Tiered Storage Settings
+    enableFirebaseSync: false,
+    firebaseApiKey: '',
+    firebaseProjectId: '',
+    firebaseAppId: '',
+    firebaseAuthDomain: '',
+
+    // S3 Settings
+    enableS3Sync: false,
+    s3Endpoint: 'https://s3.us-west-004.backblazeb2.com',
+    s3Region: 'us-west-004',
+    s3AccessKeyId: '',
+    s3SecretAccessKey: '',
+    s3BucketName: '',
+
+    trashRetentionDays: 30,
+    snapshotIntervalMinutes: 30
 }
 
 export class P2PSyncSettingTab extends PluginSettingTab {
@@ -301,6 +337,159 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     this.plugin.settings.iceServersJSON = value;
                     await this.plugin.saveSettingsDebounced();
                 }));
+
+        // ─── Tiered Storage (Firebase + S3) ──────────────────────
+        containerEl.createEl('h3', { text: 'Tiered Storage (Beta)' });
+
+        containerEl.createEl('p', { text: 'Configure Firebase for Real-time Hot-Layer syncing.' });
+
+        new Setting(containerEl)
+            .setName('Enable Firebase Sync')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableFirebaseSync)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableFirebaseSync = value;
+                    await this.plugin.saveSettingsDebounced();
+                    this.display();
+                }));
+
+        if (this.plugin.settings.enableFirebaseSync) {
+            new Setting(containerEl)
+                .setName('Firebase API Key')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase API Key')
+                    .setValue(this.plugin.settings.firebaseApiKey)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseApiKey = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase Project ID')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase Project ID')
+                    .setValue(this.plugin.settings.firebaseProjectId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseProjectId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase App ID')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase App ID')
+                    .setValue(this.plugin.settings.firebaseAppId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseAppId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase Auth Domain')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase Auth Domain')
+                    .setValue(this.plugin.settings.firebaseAuthDomain)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseAuthDomain = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+        }
+
+        new Setting(containerEl)
+            .setName('Trash Retention Period (Days)')
+            .setDesc('Number of days before soft-deleted files are permanently removed from Firebase/S3')
+            .addText(text => text
+                .setPlaceholder('30')
+                .setValue(String(this.plugin.settings.trashRetentionDays))
+                .onChange(async (value) => {
+                    const parsed = Number(value);
+                    if (!isNaN(parsed)) {
+                        this.plugin.settings.trashRetentionDays = parsed;
+                        await this.plugin.saveSettingsDebounced();
+                    }
+                }));
+
+        new Setting(containerEl)
+            .setName('S3 Snapshot Interval (Minutes)')
+            .setDesc('How often the elected Leader should upload the full state to S3')
+            .addText(text => text
+                .setPlaceholder('30')
+                .setValue(String(this.plugin.settings.snapshotIntervalMinutes))
+                .onChange(async (value) => {
+                    const parsed = Number(value);
+                    if (!isNaN(parsed)) {
+                        this.plugin.settings.snapshotIntervalMinutes = parsed;
+                        await this.plugin.saveSettingsDebounced();
+                    }
+                }));
+
+        // ─── S3/B2 Warm Layer Settings ───────────────────────────
+
+        containerEl.createEl('p', { text: 'Configure S3-compatible storage for Durable Snapshots and Binary Assets.' });
+
+        new Setting(containerEl)
+            .setName('Enable S3 Sync')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableS3Sync)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableS3Sync = value;
+                    await this.plugin.saveSettingsDebounced();
+                    this.display();
+                }));
+
+        if (this.plugin.settings.enableS3Sync) {
+            new Setting(containerEl)
+                .setName('S3 Endpoint URL')
+                .addText(text => text
+                    .setPlaceholder('https://s3.us-west-004.backblazeb2.com')
+                    .setValue(this.plugin.settings.s3Endpoint)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3Endpoint = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Region')
+                .addText(text => text
+                    .setPlaceholder('us-west-004')
+                    .setValue(this.plugin.settings.s3Region)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3Region = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Access Key ID')
+                .addText(text => text
+                    .setPlaceholder('Enter Access Key')
+                    .setValue(this.plugin.settings.s3AccessKeyId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3AccessKeyId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('S3 Secret Access Key')
+                .addText(text => {
+                    text.inputEl.type = 'password';
+                    text.setPlaceholder('Enter Secret Key')
+                        .setValue(this.plugin.settings.s3SecretAccessKey)
+                        .onChange(async (value) => {
+                            this.plugin.settings.s3SecretAccessKey = value;
+                            await this.plugin.saveSettingsDebounced();
+                        });
+                });
+
+            new Setting(containerEl)
+                .setName('S3 Bucket Name')
+                .addText(text => text
+                    .setPlaceholder('my-obsidian-vaults')
+                    .setValue(this.plugin.settings.s3BucketName)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3BucketName = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+        }
 
         // ─── Connected Peers ─────────────────────────────────────
         containerEl.createEl('h3', { text: 'Connected Peers' });

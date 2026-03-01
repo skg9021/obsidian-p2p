@@ -2,6 +2,7 @@ import * as Y from 'yjs';
 import { logger } from './logger.service';
 import { App, TFile, TAbstractFile, debounce, Notice } from 'obsidian';
 import * as awarenessProtocol from 'y-protocols/awareness';
+import { IndexeddbPersistence } from 'y-indexeddb';
 import { P2PSettings } from '../settings';
 import { ProviderManager } from './provider-manager.service';
 import { PeerInfo } from './p2p-types';
@@ -23,6 +24,9 @@ export class YjsService {
 
     /** Provider Manager handling strategies */
     providerManager: ProviderManager;
+
+    /** Cold Layer persistence */
+    indexeddbProvider: IndexeddbPersistence | null = null;
 
     /** Callback when peer list changes */
     onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
@@ -106,9 +110,29 @@ export class YjsService {
     // ─── Lifecycle ──────────────────────────────────────────────
 
     destroy() {
+        if (this.indexeddbProvider) {
+            this.indexeddbProvider.destroy();
+        }
         this.providerManager.destroy();
         this.awareness.destroy();
         this.ydoc.destroy();
+    }
+
+    /** 
+     * Cold Layer: Initialize local IndexedDB persistence 
+     * Uses Vault-specific roomName to segregate storage 
+     */
+    initIndexedDB(roomName: string): Promise<void> {
+        return new Promise((resolve) => {
+            if (this.indexeddbProvider) {
+                return resolve();
+            }
+            this.indexeddbProvider = new IndexeddbPersistence(roomName, this.ydoc);
+            this.indexeddbProvider.on('synced', () => {
+                this.log(`IndexedDB (${roomName}) synced to local Y.Doc`);
+                resolve();
+            });
+        });
     }
 
     // ─── Vault ↔ Yjs sync ───────────────────────────────────────
