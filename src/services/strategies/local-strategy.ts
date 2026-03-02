@@ -222,6 +222,7 @@ export class LocalStrategy implements ConnectionStrategy {
                 clientId,
                 name: state.name || 'Unknown',
                 ip: state.ip,
+                isHost: state.isHost,
                 source: 'local'
             });
         });

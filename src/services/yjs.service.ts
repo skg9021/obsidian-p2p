@@ -73,12 +73,13 @@ export class YjsService {
         if (this.settings.enableDebugLogs) logger.debug(`[P2P Yjs] ${msg}`, ...args);
     }
 
-    /** Set local IPs in awareness so other peers can see our IP */
-    setLocalIPs(ips: string[]) {
+    /** Set local networking metadata in awareness so other peers can see our IP and Host status */
+    setLocalNetworkMetadata(ips: string[], isHost: boolean) {
         const currentState = this.awareness.getLocalState() || {};
         this.awareness.setLocalState({
             ...currentState,
             ip: ips.length > 0 ? ips[0] : undefined,
+            isHost: isHost,
         });
     }
 

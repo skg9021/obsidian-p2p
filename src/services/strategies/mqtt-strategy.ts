@@ -222,6 +222,7 @@ export class MqttStrategy implements ConnectionStrategy {
                 clientId,
                 name: state.name || 'Unknown',
                 ip: state.ip,
+                isHost: state.isHost,
                 source: 'internet' // Self-identified source
             });
         });

@@ -44,34 +44,38 @@ export class LocalNetworkHostElectionService {
         this.lanDiscoveryService.stop();
 
         if (Platform.isMobile) {
-            // Mobile: Always client, just listen for beacons
-            logger.info('Mobile device: Listening for Local Network Host beacons...');
-            this.lanDiscoveryService.startListening();
+            logger.info('Mobile device: Establishing connection as Local Client...');
 
             // Connect to fallback if available (e.g. static IP or last known)
             if (this.plugin.settings.discoveredLocalAddress) {
                 this.connectLocalClient(this.plugin.settings.discoveredLocalAddress, roomName);
             }
         } else {
-            // Desktop: Smart Auto-Host (Leader Election)
-            logger.info('Desktop device: Initiating LAN Discovery Leader Election...');
-            this.lanDiscoveryService.startListening();
+            // Desktop: Check if we are forced to be the Host
+            if (this.plugin.settings.isPrimaryHost) {
+                logger.info('Desktop device: Forcing promotion to Host due to manual override...');
+                this.promoteToHost(roomName);
+            } else {
+                // Smart Auto-Host (Leader Election)
+                logger.info('Desktop device: Initiating LAN Discovery Leader Election...');
+                this.lanDiscoveryService.startListening();
 
-            // Wait 3 seconds to see if a host already exists
-            this.leaderElectionTimeout = window.setTimeout(() => {
-                this.leaderElectionTimeout = null;
-                const peers = this.lanDiscoveryService.getDiscoveredPeers();
+                // Wait 3 seconds to see if a host already exists
+                this.leaderElectionTimeout = window.setTimeout(() => {
+                    this.leaderElectionTimeout = null;
+                    const peers = this.lanDiscoveryService.getDiscoveredPeers();
 
-                if (peers.length > 0) {
-                    // Host found, behave as Client
-                    const host = peers[0]; // Take the first one for simplicity, or we could pick lowest deviceId
-                    logger.info(`Found existing host ${host.name} (${host.deviceId}). Acting as Client.`);
-                    this.connectToDiscoveredHost(host, roomName);
-                } else {
-                    // No host found, promote to Host
-                    this.promoteToHost(roomName);
-                }
-            }, 3000);
+                    if (peers.length > 0) {
+                        // Host found, behave as Client
+                        const host = peers[0]; // Take the first one for simplicity, or we could pick lowest deviceId
+                        logger.info(`Found existing host ${host.name} (${host.deviceId}). Acting as Client.`);
+                        this.connectToDiscoveredHost(host, roomName);
+                    } else {
+                        // No host found, promote to Host
+                        this.promoteToHost(roomName);
+                    }
+                }, 3000);
+            }
         }
     }
 
@@ -146,8 +150,10 @@ export class LocalNetworkHostElectionService {
         if (this.isLocalHost) {
             // Split-brain detection
             const myId = this.plugin.yjsService.ydoc.clientID.toString();
-            // Tie breaker: string comparison of device IDs to be deterministic
-            if (host.deviceId < myId) {
+            // Tie breaker: If we are forced as primary, never step down.
+            if (this.plugin.settings.isPrimaryHost) {
+                logger.info(`[Split-Brain] Another host detected, but we are manually forced as Host. Remaining Host.`);
+            } else if (host.deviceId < myId) {
                 logger.info(`[Split-Brain] Another host with lower deviceID (${host.deviceId} < ${myId}) detected. Stepping down.`);
                 this.plugin.localServerService.stopServer();
                 this.lanDiscoveryService.stopBroadcasting();
@@ -175,10 +181,12 @@ export class LocalNetworkHostElectionService {
         if (!this.plugin.settings.enableLocalSync) return;
 
         const hostUrl = `ws://${host.ip}:${host.port}`;
-        // If we were connected to this host as a client, trigger re-election
+        // If we were connected to this host as a client, see if we need to take over
         if (!this.isLocalHost && this.plugin.settings.discoveredLocalAddress === hostUrl) {
-            logger.info(`Host ${host.name} (${hostUrl}) lost UDP heartbeat. Triggering re-election...`);
+            logger.info(`Host ${host.name} (${hostUrl}) lost UDP heartbeat.`);
             this.plugin.yjsService.providerManager.disconnectStrategy('local');
+
+            // Re-evaluate our role based on Primary Host flag, instead of blindly triggering a timeout election
             this.startElection();
         }
     }

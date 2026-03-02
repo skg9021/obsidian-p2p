@@ -4,11 +4,13 @@ export interface PeerInfo {
     ip?: string;
     clientId: number;
     source: 'local' | 'internet' | 'both' | 'unknown';
+    isHost?: boolean;
 }
 
 export interface PeerState {
     name: string;
     ip?: string;
+    isHost?: boolean;
     [key: string]: any;
 }
 

@@ -13,6 +13,8 @@ export interface P2PSettings {
     enableLocalSync: boolean;
     localSyncPort: number;
     discoveredLocalAddress: string | null;
+    isPrimaryHost: boolean;
+    enableQRCodeSetup: boolean;
     enableDebugLogs: boolean;
     debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
     enableMqttDiscovery: boolean;
@@ -26,9 +28,12 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttUsername: '',
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
+    // Local Sync Settings
     enableLocalSync: false,
     localSyncPort: 8080,
     discoveredLocalAddress: null,
+    isPrimaryHost: false,
+    enableQRCodeSetup: false,
     enableDebugLogs: false,
     debugLevel: 'info', // Default level
     enableMqttDiscovery: false,
@@ -66,7 +71,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 container.createEl('h4', { text: '🏠 Local Network' });
                 const ul = container.createEl('ul');
                 localPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
+                    const hostBadge = p.isHost ? ' 👑 [Server]' : '';
+                    ul.createEl('li', { text: (p.ip ? `${p.name} — ${p.ip}` : p.name) + hostBadge });
                 });
             }
 
@@ -74,7 +80,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 container.createEl('h4', { text: '🌐 Internet (MQTT)' });
                 const ul = container.createEl('ul');
                 internetPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
+                    const hostBadge = p.isHost ? ' 👑 [Server]' : '';
+                    ul.createEl('li', { text: (p.ip ? `${p.name} — ${p.ip}` : p.name) + hostBadge });
                 });
             }
 
@@ -151,16 +158,42 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         if (this.plugin.settings.enableLocalSync) {
             if (!Platform.isMobile) {
                 new Setting(containerEl)
-                    .setName('Sync Port')
-                    .setDesc('Port to use for local network connections')
-                    .addText(text => text
-                        .setPlaceholder('8080')
-                        .setValue(String(this.plugin.settings.localSyncPort))
+                    .setName('Force Server Mode')
+                    .setDesc('Skip auto-discovery and force this device to act as the Local Server.')
+                    .addToggle(toggle => toggle
+                        .setValue(this.plugin.settings.isPrimaryHost)
                         .onChange(async (value) => {
-                            this.plugin.settings.localSyncPort = Number(value) || 8080;
+                            this.plugin.settings.isPrimaryHost = value;
                             await this.plugin.saveSettingsDebounced();
                             this.plugin.reloadLocalStrategy();
+                            this.display(); // Refresh to show/hide IP and Port
                         }));
+
+                if (this.plugin.settings.isPrimaryHost) {
+                    const ipSetting = new Setting(containerEl)
+                        .setName('Host IP Address')
+                        .setDesc('Loading your local IP address...');
+
+                    this.plugin.localServerService.getLocalIPs().then(ips => {
+                        if (ips.length > 0) {
+                            ipSetting.setDesc(`${ips.join(', ')}`);
+                        } else {
+                            ipSetting.setDesc('Could not detect local IP.');
+                        }
+                    });
+
+                    new Setting(containerEl)
+                        .setName('Sync Port')
+                        .setDesc('Port to use for local network connections')
+                        .addText(text => text
+                            .setPlaceholder('8080')
+                            .setValue(String(this.plugin.settings.localSyncPort))
+                            .onChange(async (value) => {
+                                this.plugin.settings.localSyncPort = Number(value) || 8080;
+                                await this.plugin.saveSettingsDebounced();
+                                this.plugin.reloadLocalStrategy();
+                            }));
+                }
             }
 
             if (Platform.isMobile) {
