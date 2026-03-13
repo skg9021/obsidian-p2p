@@ -26,6 +26,11 @@ export class LocalNetworkHostElectionService {
         this.cancelLeaderElection();
         this.lanDiscoveryService.stop();
         this.isLocalHost = false;
+
+        // Update awareness
+        this.plugin.localServerService.getLocalIPs().then(ips => {
+            this.plugin.yjsService.setLocalNetworkMetadata(ips, false);
+        });
     }
 
     private cancelLeaderElection() {
@@ -102,6 +107,9 @@ export class LocalNetworkHostElectionService {
                 port: targetPort
             });
 
+            // Update awareness to mark us as host
+            this.plugin.yjsService.setLocalNetworkMetadata(ips, true);
+
             // Connect our own strategy to the local server
             await this.plugin.yjsService.providerManager.connectStrategy('local', roomName, this.plugin.settings);
 
@@ -159,6 +167,10 @@ export class LocalNetworkHostElectionService {
                 this.lanDiscoveryService.stopBroadcasting();
                 this.lanDiscoveryService.startListening();
                 this.isLocalHost = false;
+
+                // Update awareness
+                const ips = await this.plugin.localServerService.getLocalIPs();
+                this.plugin.yjsService.setLocalNetworkMetadata(ips, false);
 
                 const roomName = await this.plugin.getRoomName();
                 this.plugin.yjsService.providerManager.disconnectStrategy('local');

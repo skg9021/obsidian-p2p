@@ -56,8 +56,58 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
     }
 
+    private renderBadge(container: HTMLElement, text: string, isServer: boolean = false) {
+        if (!isServer && text === '') return;
+        const badge = container.createEl('span', { text });
+        badge.style.display = 'inline-block';
+        badge.style.marginLeft = '8px';
+        badge.style.padding = '2px 6px';
+        badge.style.borderRadius = '4px';
+        badge.style.fontSize = '0.8em';
+        badge.style.fontWeight = 'bold';
+        if (isServer) {
+            badge.style.backgroundColor = 'var(--interactive-accent)';
+            badge.style.color = 'var(--text-on-accent)';
+        } else {
+            badge.style.backgroundColor = 'var(--background-modifier-border)';
+            badge.style.color = 'var(--text-muted)';
+        }
+    }
+
     private renderPeerList(container: HTMLElement) {
         container.empty();
+
+        // --- Render "You" (Local Device) ---
+        const selfContainer = container.createEl('div');
+        selfContainer.style.marginBottom = '1.5em';
+        selfContainer.style.padding = '1em';
+        selfContainer.style.backgroundColor = 'var(--background-secondary)';
+        selfContainer.style.borderRadius = '8px';
+        selfContainer.style.border = '1px solid var(--background-modifier-border)';
+
+        const selfHeader = selfContainer.createEl('div');
+        selfHeader.style.display = 'flex';
+        selfHeader.style.alignItems = 'center';
+
+        selfHeader.createEl('span', { text: 'You (This Device)', cls: 'self-peer-title' })
+            .style.fontWeight = 'bold';
+
+        const myAwareness = this.plugin.yjsService.awareness.getLocalState();
+        if (myAwareness?.isHost) {
+            this.renderBadge(selfHeader, '👑 Server', true);
+        }
+
+        const selfDetails = selfContainer.createEl('div');
+        selfDetails.style.marginTop = '0.5em';
+        selfDetails.style.fontSize = '0.9em';
+        selfDetails.style.color = 'var(--text-muted)';
+
+        selfDetails.createEl('div', { text: `Name: ${this.plugin.settings.deviceName}` });
+        if (myAwareness?.ip) {
+            selfDetails.createEl('div', { text: `IP: ${myAwareness.ip}` });
+        }
+
+        // --- Render Other Peers ---
         const peers = this.plugin.connectedClients;
         logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
@@ -67,31 +117,26 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             const internetPeers = peers.filter(p => p.source === 'internet' || p.source === 'both');
             const unknownPeers = peers.filter(p => p.source === 'unknown');
 
-            if (localPeers.length > 0) {
-                container.createEl('h4', { text: '🏠 Local Network' });
+            const renderList = (title: string, peerList: typeof peers) => {
+                if (peerList.length === 0) return;
+                container.createEl('h4', { text: title });
                 const ul = container.createEl('ul');
-                localPeers.forEach(p => {
-                    const hostBadge = p.isHost ? ' 👑 [Server]' : '';
-                    ul.createEl('li', { text: (p.ip ? `${p.name} — ${p.ip}` : p.name) + hostBadge });
-                });
-            }
+                peerList.forEach(p => {
+                    const li = ul.createEl('li');
+                    li.style.display = 'flex';
+                    li.style.alignItems = 'center';
+                    li.style.marginBottom = '4px';
 
-            if (internetPeers.length > 0) {
-                container.createEl('h4', { text: '🌐 Internet (MQTT)' });
-                const ul = container.createEl('ul');
-                internetPeers.forEach(p => {
-                    const hostBadge = p.isHost ? ' 👑 [Server]' : '';
-                    ul.createEl('li', { text: (p.ip ? `${p.name} — ${p.ip}` : p.name) + hostBadge });
+                    li.createEl('span', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
+                    if (p.isHost) {
+                        this.renderBadge(li, '👑 Server', true);
+                    }
                 });
-            }
+            };
 
-            if (unknownPeers.length > 0) {
-                container.createEl('h4', { text: '❓ Unknown' });
-                const ul = container.createEl('ul');
-                unknownPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
-                });
-            }
+            renderList('🏠 Local Network', localPeers);
+            renderList('🌐 Internet (MQTT)', internetPeers);
+            renderList('❓ Unknown', unknownPeers);
         }
     }
 
