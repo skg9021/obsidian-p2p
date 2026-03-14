@@ -107,7 +107,7 @@ export class ProviderManager {
     private recalculateAggregatedPeers() {
         // Map of ClientID -> Set of StrategyIds that see this client
         const clientNoticedBy = new Map<number, Set<StrategyId>>();
-        // Map of ClientID -> Basic Peer Info (name, ip) - keep latest
+        // Map of ClientID -> Basic Peer Info (name, ip, isHost) - keep latest
         const clientData = new Map<number, Omit<PeerInfo, 'source'>>();
 
         this.strategies.forEach((strategy, strategyId) => {
@@ -122,7 +122,9 @@ export class ProviderManager {
                 clientData.set(peer.clientId, {
                     clientId: peer.clientId,
                     name: peer.name,
-                    ip: peer.ip
+                    ip: peer.ip,
+                    port: peer.port,
+                    isHost: peer.isHost || clientData.get(peer.clientId)?.isHost
                 });
             });
         });
