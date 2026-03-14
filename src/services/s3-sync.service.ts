@@ -5,6 +5,7 @@ import { LeaderElectionService } from './leader-election.service';
 import { SecurityService } from '../security';
 import { logger } from './logger.service';
 import * as Y from 'yjs';
+import { ObsidianHttpHandler } from '../utils/obsidian-http-handler';
 
 export class S3SyncService {
     private s3Client: S3Client | null = null;
@@ -35,7 +36,8 @@ export class S3SyncService {
                     accessKeyId: this.settings.s3AccessKeyId,
                     secretAccessKey: this.settings.s3SecretAccessKey,
                 },
-                forcePathStyle: true
+                forcePathStyle: true,
+                requestHandler: new ObsidianHttpHandler() as any
             });
 
             const roomHash = await this.securityService.hashString(this.settings.secretKey);

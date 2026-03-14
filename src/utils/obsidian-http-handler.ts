@@ -1,0 +1,81 @@
+import { requestUrl } from 'obsidian';
+import { HttpResponse } from '@smithy/protocol-http';
+import { buildQueryString } from '@smithy/querystring-builder';
+
+export class ObsidianHttpHandler {
+    constructor() {}
+
+    destroy() {}
+
+    async handle(request: any, options: any = {}): Promise<{ response: any }> {
+        let path = request.path;
+        
+        const queryString = request.query ? buildQueryString(request.query) : '';
+        if (queryString) {
+            path += `?${queryString}`;
+        }
+        if (request.fragment) {
+            path += `#${request.fragment}`;
+        }
+        let auth = "";
+        if (request.username != null || request.password != null) {
+            const username = request.username ?? "";
+            const password = request.password ?? "";
+            auth = `${username}:${password}@`;
+        }
+        const { port, method } = request;
+        const url = `${request.protocol}//${auth}${request.hostname}${port ? `:${port}` : ""}${path}`;
+
+        // Prepare body
+        let body: string | ArrayBuffer | undefined = undefined;
+        if (method !== "GET" && method !== "HEAD" && request.body) {
+            if (typeof request.body === 'string') {
+                body = request.body;
+            } else if (request.body instanceof ArrayBuffer) {
+                body = request.body;
+            } else if (request.body instanceof Uint8Array) {
+                body = request.body.buffer.slice(request.body.byteOffset, request.body.byteOffset + request.body.byteLength) as ArrayBuffer;
+            } else if (request.body.buffer instanceof ArrayBuffer) {
+                 body = request.body.buffer.slice(request.body.byteOffset, request.body.byteOffset + request.body.byteLength) as ArrayBuffer;
+            } else if (typeof request.body.arrayBuffer === 'function') {
+                body = await request.body.arrayBuffer();
+            } else {
+                console.warn("[ObsidianHttpHandler] Unknown body type", request.body);
+            }
+        }
+
+        const headers: Record<string, string> = {};
+        for (const [key, value] of Object.entries(request.headers || {})) {
+            // Obsidian's requestUrl doesn't like 'host' header because it sets it automatically
+            if (key.toLowerCase() !== 'host') {
+                headers[key] = value as string;
+            }
+        }
+
+        try {
+            const res = await requestUrl({
+                url,
+                method,
+                headers,
+                body,
+                throw: false
+            });
+
+            const transformedHeaders: Record<string, string> = {};
+            for (const [key, value] of Object.entries(res.headers || {})) {
+                transformedHeaders[key.toLowerCase()] = String(value);
+            }
+
+            return {
+                response: new HttpResponse({
+                    headers: transformedHeaders,
+                    statusCode: res.status,
+                    // AWS SDK expects body to be a stream-like or Uint8Array/Blob
+                    body: new Uint8Array(res.arrayBuffer),
+                }),
+            };
+        } catch (error: any) {
+            throw new Error(`ObsidianHttpHandler network error: ${error.message}`);
+        }
+    }
+}
