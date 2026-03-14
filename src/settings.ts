@@ -1,6 +1,7 @@
-import { App, PluginSettingTab, Setting, Notice } from 'obsidian';
+import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
 import P2PSyncPlugin from './main';
 import { logger } from './services/logger.service';
+import { QRCodeModal, QRScannerModal, ManualConnectModal } from './ui/qr-modals';
 
 export interface P2PSettings {
     deviceName: string;
@@ -9,10 +10,11 @@ export interface P2PSettings {
     mqttUsername: string;
     mqttPassword: string;
     iceServersJSON: string;
-    enableLocalServer: boolean;
-    localServerPort: number;
-    enableLocalClient: boolean;
-    localServerAddress: string;
+    enableLocalSync: boolean;
+    localSyncPort: number;
+    discoveredLocalAddress: string | null;
+    isPrimaryHost: boolean;
+    enableQRCodeSetup: boolean;
     enableDebugLogs: boolean;
     debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
     enableMqttDiscovery: boolean;
@@ -44,10 +46,12 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttUsername: '',
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
-    enableLocalServer: false,
-    localServerPort: 8080,
-    enableLocalClient: false,
-    localServerAddress: 'ws://localhost:8080',
+    // Local Sync Settings
+    enableLocalSync: false,
+    localSyncPort: 8080,
+    discoveredLocalAddress: null,
+    isPrimaryHost: false,
+    enableQRCodeSetup: false,
     enableDebugLogs: false,
     debugLevel: 'info', // Default level
     enableMqttDiscovery: false,
@@ -88,8 +92,59 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
     }
 
+    private renderBadge(container: HTMLElement, text: string, isServer: boolean = false) {
+        if (!isServer && text === '') return;
+        const badge = container.createEl('span', { text });
+        badge.style.display = 'inline-block';
+        badge.style.marginLeft = '8px';
+        badge.style.padding = '2px 6px';
+        badge.style.borderRadius = '4px';
+        badge.style.fontSize = '0.8em';
+        badge.style.fontWeight = 'bold';
+        if (isServer) {
+            badge.style.backgroundColor = 'var(--interactive-accent)';
+            badge.style.color = 'var(--text-on-accent)';
+        } else {
+            badge.style.backgroundColor = 'var(--background-modifier-border)';
+            badge.style.color = 'var(--text-muted)';
+        }
+    }
+
     private renderPeerList(container: HTMLElement) {
         container.empty();
+
+        // --- Render "You" (Local Device) ---
+        const selfContainer = container.createEl('div');
+        selfContainer.style.marginBottom = '1.5em';
+        selfContainer.style.padding = '1em';
+        selfContainer.style.backgroundColor = 'var(--background-secondary)';
+        selfContainer.style.borderRadius = '8px';
+        selfContainer.style.border = '1px solid var(--background-modifier-border)';
+
+        const selfHeader = selfContainer.createEl('div');
+        selfHeader.style.display = 'flex';
+        selfHeader.style.alignItems = 'center';
+
+        selfHeader.createEl('span', { text: 'You (This Device)', cls: 'self-peer-title' })
+            .style.fontWeight = 'bold';
+
+        const myAwareness = this.plugin.yjsService.awareness.getLocalState();
+        if (myAwareness?.isHost) {
+            this.renderBadge(selfHeader, '👑 Server', true);
+        }
+
+        const selfDetails = selfContainer.createEl('div');
+        selfDetails.style.marginTop = '0.5em';
+        selfDetails.style.fontSize = '0.9em';
+        selfDetails.style.color = 'var(--text-muted)';
+
+        selfDetails.createEl('div', { text: `Name: ${this.plugin.settings.deviceName}` });
+        if (myAwareness?.ip) {
+            const portStr = myAwareness.isHost && myAwareness.port ? `:${myAwareness.port}` : '';
+            selfDetails.createEl('div', { text: `IP: ${myAwareness.ip}${portStr}` });
+        }
+
+        // --- Render Other Peers ---
         const peers = this.plugin.connectedClients;
         logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
@@ -99,29 +154,33 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             const internetPeers = peers.filter(p => p.source === 'internet' || p.source === 'both');
             const unknownPeers = peers.filter(p => p.source === 'unknown');
 
-            if (localPeers.length > 0) {
-                container.createEl('h4', { text: '🏠 Local Network' });
+            const renderList = (title: string, peerList: typeof peers) => {
+                if (peerList.length === 0) return;
+                const isLocal = title.includes('Local Network');
+                container.createEl('h4', { text: title });
                 const ul = container.createEl('ul');
-                localPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
-                });
-            }
+                peerList.forEach(p => {
+                    const li = ul.createEl('li');
+                    li.style.display = 'flex';
+                    li.style.alignItems = 'center';
+                    li.style.marginBottom = '4px';
 
-            if (internetPeers.length > 0) {
-                container.createEl('h4', { text: '🌐 Internet (MQTT)' });
-                const ul = container.createEl('ul');
-                internetPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
-                });
-            }
+                    if (p.ip) {
+                        const portStr = p.isHost && p.port && isLocal ? `:${p.port}` : '';
+                        li.createEl('span', { text: `${p.name} — ${p.ip}${portStr}` });
+                    } else {
+                        li.createEl('span', { text: p.name });
+                    }
 
-            if (unknownPeers.length > 0) {
-                container.createEl('h4', { text: '❓ Unknown' });
-                const ul = container.createEl('ul');
-                unknownPeers.forEach(p => {
-                    ul.createEl('li', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
+                    if (p.isHost) {
+                        this.renderBadge(li, '👑 Server', true);
+                    }
                 });
-            }
+            };
+
+            renderList('🏠 Local Network', localPeers);
+            renderList('🌐 Internet (MQTT)', internetPeers);
+            renderList('❓ Unknown', unknownPeers);
         }
     }
 
@@ -173,84 +232,95 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         // ─── Local Network ───────────────────────────────────────
         containerEl.createEl('h3', { text: 'Local Network' });
 
-        // Host Mode
         new Setting(containerEl)
-            .setName('Enable Host Mode')
-            .setDesc('Start a local WebSocket server for other devices on your LAN')
+            .setName('Enable Local Network Sync')
+            .setDesc('Automatically discover and sync with devices on the same Wi-Fi network')
             .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.enableLocalServer)
+                .setValue(this.plugin.settings.enableLocalSync)
                 .onChange(async (value) => {
-                    this.plugin.settings.enableLocalServer = value;
+                    this.plugin.settings.enableLocalSync = value;
                     await this.plugin.saveSettingsDebounced();
                     this.plugin.reloadLocalStrategy();
                     this.display();
                 }));
 
-        if (this.plugin.settings.enableLocalServer) {
-            new Setting(containerEl)
-                .setName('Server Name')
-                .setDesc('This is the name clients will see when they connect')
-                .addText(text => text
-                    .setValue(this.plugin.settings.deviceName)
-                    .setDisabled(true));
+        if (this.plugin.settings.enableLocalSync) {
+            if (!Platform.isMobile) {
+                new Setting(containerEl)
+                    .setName('Force Server Mode')
+                    .setDesc('Skip auto-discovery and force this device to act as the Local Server.')
+                    .addToggle(toggle => toggle
+                        .setValue(this.plugin.settings.isPrimaryHost)
+                        .onChange(async (value) => {
+                            this.plugin.settings.isPrimaryHost = value;
+                            await this.plugin.saveSettingsDebounced();
+                            this.plugin.reloadLocalStrategy();
+                            this.display(); // Refresh to show/hide IP and Port
+                        }));
+
+                if (this.plugin.settings.isPrimaryHost) {
+                    const ipSetting = new Setting(containerEl)
+                        .setName('Host IP Address')
+                        .setDesc('Loading your local IP address...');
+
+                    this.plugin.localServerService.getLocalIPs().then(ips => {
+                        if (ips.length > 0) {
+                            ipSetting.setDesc(`${ips.join(', ')}`);
+                        } else {
+                            ipSetting.setDesc('Could not detect local IP.');
+                        }
+                    });
+
+                    new Setting(containerEl)
+                        .setName('Sync Port')
+                        .setDesc('Port to use for local network connections')
+                        .addText(text => text
+                            .setPlaceholder('8080')
+                            .setValue(String(this.plugin.settings.localSyncPort))
+                            .onChange(async (value) => {
+                                this.plugin.settings.localSyncPort = Number(value) || 8080;
+                                await this.plugin.saveSettingsDebounced();
+                                this.plugin.reloadLocalStrategy();
+                            }));
+                }
+            }
+
+            if (Platform.isMobile) {
+                const noteEl = containerEl.createEl('p', { cls: 'setting-item-description' });
+                noteEl.style.color = 'var(--text-warning)';
+                noteEl.style.marginBottom = '1.5em';
+                noteEl.innerHTML = '<strong>Note:</strong> Automatic LAN Discovery is not supported on mobile. Please use <strong>Connect Manually</strong> or <strong>Scan QR</strong> to join a Desktop Host.';
+            }
 
             new Setting(containerEl)
-                .setName('Host Port')
-                .setDesc('Port for the local server')
-                .addText(text => text
-                    .setPlaceholder('8080')
-                    .setValue(String(this.plugin.settings.localServerPort))
-                    .onChange(async (value) => {
-                        this.plugin.settings.localServerPort = Number(value);
-                        await this.plugin.saveSettingsDebounced();
-                        this.plugin.reloadLocalStrategy();
-                    }));
-
-            const ipSetting = new Setting(containerEl)
-                .setName('Server IP Addresses')
-                .setDesc('Fetching...');
-
-            this.plugin.getLocalIPs().then(ips => {
-                const ipText = ips.length > 0 ? ips.join(', ') : 'Unknown (Check Console)';
-                ipSetting.setDesc(`Use this IP to connect other devices: ${ipText}`);
-            });
-
-            new Setting(containerEl)
-                .setName('Restart Server')
-                .setDesc('Stop and restart the local WebSocket server')
+                .setName('Connect Manually')
+                .setDesc('Manually connect to a host using an IP and Port')
                 .addButton(button => button
-                    .setButtonText('Restart')
+                    .setButtonText('Enter IP')
                     .onClick(() => {
-                        this.plugin.reloadLocalStrategy();
-                        new Notice('Local Server Restarted');
+                        new ManualConnectModal(this.app, this.plugin).open();
                     }));
-        }
 
-        // Client Mode
-        new Setting(containerEl)
-            .setName('Enable Local Client')
-            .setDesc('Connect to a host on the local network for P2P sync')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.enableLocalClient)
-                .onChange(async (value) => {
-                    this.plugin.settings.enableLocalClient = value;
-                    await this.plugin.saveSettings(); // Save immediately
-                    await this.plugin.reloadLocalStrategy(); // Connect immediately
-                    this.display();
-                }));
-
-        if (this.plugin.settings.enableLocalClient) {
-            new Setting(containerEl)
-                .setName('Host Address')
-                .setDesc('WebSocket address of the host (e.g., ws://192.168.1.5:8080)')
-                .addText(text => text
-                    .setPlaceholder('ws://localhost:8080')
-                    .setValue(this.plugin.settings.localServerAddress)
-                    .onChange(async (value) => {
-                        this.plugin.settings.localServerAddress = value;
-                        await this.plugin.saveSettingsDebounced();
-                        this.plugin.reloadLocalStrategy();
-                    }));
+            if (!Platform.isMobile) {
+                new Setting(containerEl)
+                    .setName('Show Connection QR Code')
+                    .setDesc('Display a QR code for mobile devices to quickly connect to this desktop')
+                    .addButton(button => button
+                        .setButtonText('Show QR')
+                        .onClick(() => {
+                            new QRCodeModal(this.app, this.plugin).open();
+                        }));
+            } else {
+                new Setting(containerEl)
+                    .setName('Scan Connection QR Code')
+                    .setDesc('Scan a desktop QR code to instantly connect')
+                    .addButton(button => button
+                        .setButtonText('Scan QR')
+                        .setCta()
+                        .onClick(() => {
+                            new QRScannerModal(this.app, this.plugin).open();
+                        }));
+            }
         }
 
         // ─── Internet (MQTT) ─────────────────────────────────────

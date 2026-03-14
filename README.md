@@ -20,6 +20,8 @@ This is a sample plugin for Obsidian (https://obsidian.md).
 - [ ] User should have an option to select both Firebase and S3, only S3 or none Think of possibilities of failure scenarios.
 - [ ] Right abstraction for this multi-tier storage. All the storage layers are in single class. Difficult to debug.
 - [ ] Is yjs sync class getting too complex? Should it be broken down into smaller classes?
+- [X] Decouple blob and images from y.js CRDT based sync. This can add significant overhead on y.js
+- [ ] Refactor settings file in multiple modals. It is too complex and messy to understand in current file 
 
 ## Improvements
 
