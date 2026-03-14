@@ -30,14 +30,23 @@ export class ObsidianHttpHandler {
         let body: string | ArrayBuffer | undefined = undefined;
         if (method !== "GET" && method !== "HEAD" && request.body) {
             console.log("[ObsidianHttpHandler] Incoming AWS body type:", Object.prototype.toString.call(request.body));
+            
             if (typeof request.body === 'string') {
                 body = request.body;
+            } else if (request.body instanceof Uint8Array) {
+                // Electron's IPC bridge sometimes chokes on sliced ArrayBuffers. 
+                // Creating a totally fresh ArrayBuffer from the TypedArray often fixes ERR_INVALID_ARGUMENT.
+                const newBuffer = new ArrayBuffer(request.body.byteLength);
+                new Uint8Array(newBuffer).set(request.body);
+                body = newBuffer;
             } else if (request.body instanceof ArrayBuffer) {
                 body = request.body;
-            } else if (request.body instanceof Uint8Array) {
-                body = request.body.buffer.slice(request.body.byteOffset, request.body.byteOffset + request.body.byteLength) as ArrayBuffer;
             } else if (request.body.buffer instanceof ArrayBuffer) {
-                 body = request.body.buffer.slice(request.body.byteOffset, request.body.byteOffset + request.body.byteLength) as ArrayBuffer;
+                // Same fresh-buffer trick for other TypedArrays
+                const arr = new Uint8Array(request.body.buffer, request.body.byteOffset, request.body.byteLength);
+                const newBuffer = new ArrayBuffer(arr.byteLength);
+                new Uint8Array(newBuffer).set(arr);
+                body = newBuffer;
             } else if (typeof request.body.arrayBuffer === 'function') {
                 body = await request.body.arrayBuffer();
             } else {
