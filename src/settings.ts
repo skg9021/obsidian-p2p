@@ -104,7 +104,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
 
         selfDetails.createEl('div', { text: `Name: ${this.plugin.settings.deviceName}` });
         if (myAwareness?.ip) {
-            selfDetails.createEl('div', { text: `IP: ${myAwareness.ip}` });
+            const portStr = myAwareness.isHost && myAwareness.port ? `:${myAwareness.port}` : '';
+            selfDetails.createEl('div', { text: `IP: ${myAwareness.ip}${portStr}` });
         }
 
         // --- Render Other Peers ---
@@ -119,6 +120,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
 
             const renderList = (title: string, peerList: typeof peers) => {
                 if (peerList.length === 0) return;
+                const isLocal = title.includes('Local Network');
                 container.createEl('h4', { text: title });
                 const ul = container.createEl('ul');
                 peerList.forEach(p => {
@@ -127,7 +129,13 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     li.style.alignItems = 'center';
                     li.style.marginBottom = '4px';
 
-                    li.createEl('span', { text: p.ip ? `${p.name} — ${p.ip}` : p.name });
+                    if (p.ip) {
+                        const portStr = p.isHost && p.port && isLocal ? `:${p.port}` : '';
+                        li.createEl('span', { text: `${p.name} — ${p.ip}${portStr}` });
+                    } else {
+                        li.createEl('span', { text: p.name });
+                    }
+
                     if (p.isHost) {
                         this.renderBadge(li, '👑 Server', true);
                     }

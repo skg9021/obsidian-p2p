@@ -123,6 +123,7 @@ export class ProviderManager {
                     clientId: peer.clientId,
                     name: peer.name,
                     ip: peer.ip,
+                    port: peer.port,
                     isHost: peer.isHost || clientData.get(peer.clientId)?.isHost
                 });
             });

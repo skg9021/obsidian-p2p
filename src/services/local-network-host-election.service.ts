@@ -108,7 +108,7 @@ export class LocalNetworkHostElectionService {
             });
 
             // Update awareness to mark us as host
-            this.plugin.yjsService.setLocalNetworkMetadata(ips, true);
+            this.plugin.yjsService.setLocalNetworkMetadata(ips, true, targetPort);
 
             // Connect our own strategy to the local server
             await this.plugin.yjsService.providerManager.connectStrategy('local', roomName, this.plugin.settings);

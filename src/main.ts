@@ -164,7 +164,8 @@ export default class P2PSyncPlugin extends Plugin {
         this.localServerService = new LocalServerService(this.settings);
         this.localServerService.getLocalIPs().then(ips => {
             const isHost = this.localNetworkHostElection?.isLocalHost || false;
-            this.yjsService.setLocalNetworkMetadata(ips, isHost);
+            const port = isHost ? this.settings.localSyncPort : undefined;
+            this.yjsService.setLocalNetworkMetadata(ips, isHost, port);
         });
         logger.info('Yjs service initialized');
 
