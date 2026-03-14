@@ -182,6 +182,38 @@ export class FirebaseSyncService implements MailboxBackend {
         }
     }
 
+    async testConnection(): Promise<boolean> {
+        if (!this.projectId || !this.apiKey) {
+            throw new Error('Firebase credentials are incomplete. Please provide API Key and Project ID.');
+        }
+
+        const authUrl = `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${this.apiKey}`;
+        const authResponse = await fetch(authUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ returnSecureToken: true }),
+        });
+
+        if (!authResponse.ok) {
+            const errorText = await authResponse.text();
+            throw new Error(`Authentication failed (${authResponse.status}): ${errorText}`);
+        }
+
+        const authData = await authResponse.json();
+        const testToken = authData.idToken;
+
+        // Try reading a dummy path to verify RTDB access permissions
+        const dbUrl = `https://${this.projectId}-default-rtdb.firebaseio.com/vaults/connection_test.json?auth=${testToken}`;
+        const dbResponse = await fetch(dbUrl);
+
+        if (!dbResponse.ok) {
+            const errorText = await dbResponse.text();
+            throw new Error(`Database access failed (${dbResponse.status}): ${errorText}`);
+        }
+
+        return true;
+    }
+
     destroy(): void {
         // Stateless REST — nothing to clean up
         this.idToken = '';

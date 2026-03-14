@@ -1,3 +1,13 @@
+// Mock obsidian classes
+jest.mock('obsidian', () => ({
+    App: jest.fn(),
+    Plugin: jest.fn(),
+    PluginSettingTab: jest.fn(),
+    Setting: jest.fn(),
+    Modal: class {},
+    Notice: jest.fn(),
+    Platform: { isMobile: false },
+}));
 
 import { ProviderManager } from '../src/services/provider-manager.service';
 import { ConnectionStrategy, StrategyId } from '../src/services/strategies/connection-strategy.interface';
@@ -13,6 +23,7 @@ class MockStrategy implements ConnectionStrategy {
     peerCallback: ((peers: PeerInfo[]) => void) | null = null;
     connected: boolean = false;
     underlyingProvider: any = {};
+    onStatusChanged = jest.fn();
 
     constructor(id: string, name: string) {
         this.id = id;

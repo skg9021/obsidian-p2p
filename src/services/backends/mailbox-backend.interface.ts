@@ -38,6 +38,12 @@ export interface MailboxBackend {
     purge(upToId: string | null): Promise<void>;
 
     /**
+     * Test the connection to the backend using current credentials.
+     * Expected to return true if successful, or throw an error if failed.
+     */
+    testConnection?(): Promise<boolean>;
+
+    /**
      * Tear down connections and listeners.
      */
     destroy(): void;

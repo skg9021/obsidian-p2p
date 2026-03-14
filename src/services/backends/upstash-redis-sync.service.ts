@@ -79,6 +79,19 @@ export class RedisSyncService implements MailboxBackend {
         }
     }
 
+    async testConnection(): Promise<boolean> {
+        try {
+            // PING the Redis server
+            const result = await this.transport.execute(['PING']);
+            if (result === 'PONG') {
+                return true;
+            }
+            throw new Error(`Unexpected response: ${result}`);
+        } catch (error: any) {
+            throw new Error(`Redis connection failed: ${error.message}`);
+        }
+    }
+
     destroy(): void {
         this.transport.destroy();
         this.streamKey = null;

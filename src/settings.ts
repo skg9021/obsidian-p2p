@@ -480,6 +480,34 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         this.plugin.settings.firebaseAuthDomain = value;
                         await this.plugin.saveSettingsDebounced();
                     }));
+
+            new Setting(containerEl)
+                .setName('Test Firebase Connection')
+                .setDesc('Verify that the provided Firebase credentials are correct and working')
+                .addButton(button => button
+                    .setButtonText('Test Connection')
+                    .onClick(async () => {
+                        button.setButtonText('Testing...').setDisabled(true);
+                        try {
+                            const { FirebaseSyncService } = await import('./services/backends/firebase-sync.service');
+                            const tempService = new FirebaseSyncService(
+                                this.plugin.settings.firebaseProjectId,
+                                this.plugin.settings.firebaseApiKey,
+                                this.plugin.settings.firebaseAuthDomain,
+                                this.plugin.settings.firebaseAppId,
+                                this.plugin.settings.secretKey,
+                                async (input) => this.plugin.security.hashString(input)
+                            );
+                            if (tempService.testConnection) {
+                                await tempService.testConnection();
+                                new Notice('Firebase connection successful! ✅');
+                            }
+                        } catch (e: any) {
+                            new Notice(`Firebase Error: ${e.message}`);
+                        } finally {
+                            button.setButtonText('Test Connection').setDisabled(false);
+                        }
+                    }));
         }
 
         // ── Redis Credentials (conditional) ──
@@ -507,6 +535,30 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             await this.plugin.saveSettingsDebounced();
                         });
                 });
+
+            new Setting(containerEl)
+                .setName('Test Redis Connection')
+                .setDesc('Verify that the Upstash Redis credentials are correct and reachable')
+                .addButton(button => button
+                    .setButtonText('Test Connection')
+                    .onClick(async () => {
+                        button.setButtonText('Testing...').setDisabled(true);
+                        try {
+                            const { RedisSyncService } = await import('./services/backends/upstash-redis-sync.service');
+                            const { UpstashRestTransport } = await import('./services/backends/redis-transport');
+                            const transport = new UpstashRestTransport(this.plugin.settings.redisUrl, this.plugin.settings.redisToken);
+                            const tempService = new RedisSyncService(transport, this.plugin.settings.secretKey, this.plugin.security);
+                            
+                            if (tempService.testConnection) {
+                                await tempService.testConnection();
+                                new Notice('Redis connection successful! ✅');
+                            }
+                        } catch (e: any) {
+                            new Notice(`Redis Error: ${e.message}`);
+                        } finally {
+                            button.setButtonText('Test Connection').setDisabled(false);
+                        }
+                    }));
         }
 
         new Setting(containerEl)
@@ -602,6 +654,33 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     .onChange(async (value) => {
                         this.plugin.settings.s3BucketName = value;
                         await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Test S3 Connection')
+                .setDesc('Verify that S3 coordinates and permissions are correct')
+                .addButton(button => button
+                    .setButtonText('Test Connection')
+                    .onClick(async () => {
+                        button.setButtonText('Testing...').setDisabled(true);
+                        try {
+                            const { S3SyncService } = await import('./services/s3-sync.service');
+                            const tempService = new S3SyncService(
+                                this.plugin.settings,
+                                this.plugin.yjsService,
+                                this.plugin.security,
+                                this.plugin.leaderElectionService
+                            );
+                            await tempService.initialize();
+                            if (tempService.testConnection) {
+                                await tempService.testConnection();
+                                new Notice('S3 connection successful! ✅');
+                            }
+                        } catch (e: any) {
+                            new Notice(`S3 Error: ${e.message}`);
+                        } finally {
+                            button.setButtonText('Test Connection').setDisabled(false);
+                        }
                     }));
         }
 

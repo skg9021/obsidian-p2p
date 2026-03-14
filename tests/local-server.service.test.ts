@@ -1,5 +1,15 @@
+jest.mock('obsidian', () => ({
+    App: jest.fn(),
+    Plugin: jest.fn(),
+    PluginSettingTab: jest.fn(),
+    Setting: jest.fn(),
+    Modal: class {},
+    Notice: jest.fn(),
+    Platform: { isMobile: false },
+}));
 
 import { LocalServerService } from '../src/services/local-server.service';
+import { randomBytes } from 'crypto';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
 
 // Mock Implementation

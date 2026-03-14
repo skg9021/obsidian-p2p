@@ -1,3 +1,13 @@
+// Mock obsidian classes
+jest.mock('obsidian', () => ({
+    App: jest.fn(),
+    Plugin: jest.fn(),
+    PluginSettingTab: jest.fn(),
+    Setting: jest.fn(),
+    Modal: class {},
+    Notice: jest.fn(),
+}));
+
 import { MqttService } from '../src/services/mqtt.service';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
 import * as mqtt from 'mqtt';

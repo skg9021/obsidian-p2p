@@ -364,6 +364,27 @@ export class S3SyncService {
         }
     }
 
+    /**
+     * Test the connection and permissions to the S3 bucket.
+     */
+    public async testConnection(): Promise<boolean> {
+        if (!this.s3Client) {
+            throw new Error('S3 client is not initialized. Please check your credentials and Enable S3 Sync.');
+        }
+        
+        try {
+            // Attempt to list up to 1 object to verify bucket access and credentials
+            const command = new ListObjectsV2Command({
+                Bucket: this.settings.s3BucketName,
+                MaxKeys: 1
+            });
+            await this.s3Client.send(command);
+            return true;
+        } catch (error: any) {
+            throw new Error(`S3 connection failed: ${error.message}`);
+        }
+    }
+
     public destroy() {
         if (this.snapshotInterval) clearInterval(this.snapshotInterval);
     }
