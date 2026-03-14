@@ -55,13 +55,28 @@ export class ObsidianHttpHandler {
             console.log("[ObsidianHttpHandler] Parsed body type for requestUrl:", Object.prototype.toString.call(body));
         }
 
+        // Strip headers that Obsidian's requestUrl manages internally.
+        // Passing these causes ERR_INVALID_ARGUMENT or duplicate header conflicts.
+        const EXCLUDED_HEADERS = new Set(['host', 'content-length', 'transfer-encoding', 'expect']);
         const headers: Record<string, string> = {};
         for (const [key, value] of Object.entries(request.headers || {})) {
-            // Obsidian's requestUrl doesn't like 'host' header because it sets it automatically
-            if (key.toLowerCase() !== 'host') {
+            if (!EXCLUDED_HEADERS.has(key.toLowerCase())) {
                 headers[key] = value as string;
             }
         }
+
+        // Set content-length explicitly as a number if we have a body
+        let contentLength: number | undefined;
+        if (body instanceof ArrayBuffer) {
+            contentLength = body.byteLength;
+        } else if (typeof body === 'string') {
+            contentLength = new TextEncoder().encode(body).byteLength;
+        }
+        if (contentLength !== undefined) {
+            headers['Content-Length'] = String(contentLength);
+        }
+
+        console.log("[ObsidianHttpHandler] Request:", method, url, "bodySize:", contentLength, "headers:", JSON.stringify(headers));
 
         try {
             const res = await requestUrl({
