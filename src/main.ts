@@ -9,10 +9,15 @@ import { LocalServerService } from './services/local-server.service';
 import { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
 import { logger, updateLoggerSettings } from './services/logger.service';
 import { FileTransferService } from './services/file-transfer.service';
-import { FirebaseSyncService } from './services/firebase-sync.service';
+import { MailboxBackend } from './services/backends/mailbox-backend.interface';
+import { FirebaseSyncService } from './services/backends/firebase-sync.service';
+import { RedisSyncService } from './services/backends/upstash-redis-sync.service';
+import { UpstashRestTransport } from './services/backends/redis-transport';
+import { MailboxSyncOrchestrator } from './services/backends/mailbox-sync-orchestrator';
 import { S3SyncService } from './services/s3-sync.service';
 import { buildCursorExtension } from './cursor-extension';
 import { LeaderElectionService } from './services/leader-election.service';
+import * as Y from 'yjs';
 
 export default class P2PSyncPlugin extends Plugin {
     settings: P2PSettings;
@@ -24,7 +29,8 @@ export default class P2PSyncPlugin extends Plugin {
     localNetworkHostElection: LocalNetworkHostElectionService;
     fileTransferService: FileTransferService;
     leaderElectionService: LeaderElectionService;
-    firebaseSyncService: FirebaseSyncService;
+    mailboxBackend: MailboxBackend | null = null;
+    mailboxOrchestrator: MailboxSyncOrchestrator | null = null;
     s3SyncService: S3SyncService;
 
     connectedClients: PeerInfo[] = [];
@@ -135,26 +141,75 @@ export default class P2PSyncPlugin extends Plugin {
         this.leaderElectionService = new LeaderElectionService(this.yjsService);
         logger.info('Leader Election service initialized');
 
-        // Initialize Firebase Sync Service
-        if (this.settings.enableFirebaseSync) {
-            this.firebaseSyncService = new FirebaseSyncService(this.settings, this.yjsService, this.security, this.leaderElectionService);
-            this.firebaseSyncService.initialize();
-            logger.info('Firebase Sync Service initialized');
+        // Initialize Mailbox Backend (Firebase or Redis — mutually exclusive)
+        if (this.settings.mailboxBackend === 'firebase') {
+            if (!this.settings.firebaseProjectId || !this.settings.firebaseApiKey) {
+                logger.warn('Firebase credentials not configured. Mailbox Backend disabled.');
+            } else {
+                const firebaseService = new FirebaseSyncService(
+                    this.settings.firebaseProjectId,
+                    this.settings.firebaseApiKey,
+                    this.settings.firebaseAuthDomain,
+                    this.settings.firebaseAppId,
+                    this.settings.secretKey,
+                    (input: string) => this.security.hashString(input)
+                );
+                await firebaseService.initialize();
+                this.mailboxBackend = firebaseService;
+                logger.info('Firebase Mailbox Backend initialized (REST API)');
+            }
+        } else if (this.settings.mailboxBackend === 'redis') {
+            if (!this.settings.redisUrl || !this.settings.redisToken) {
+                logger.warn('Redis credentials not configured. Mailbox Backend disabled.');
+            } else {
+                const transport = new UpstashRestTransport(this.settings.redisUrl, this.settings.redisToken);
+                const redisService = new RedisSyncService(transport, this.settings.secretKey, this.security);
+                await redisService.initialize();
+                this.mailboxBackend = redisService;
+                logger.info('Redis Mailbox Backend initialized (Upstash REST transport)');
+            }
         }
 
-        // Initialize S3 Sync Service
+        // ─── Boot Catch-up Sequence ──────────────────────────────
+        // Order matters: 1) IndexedDB (automatic via y-indexeddb)
+        //                2) S3 baseline snapshot
+        //                3) Mailbox deltas (most recent)
+
+        // Step 2: S3 Bootstrap (must complete before Mailbox pull)
         if (this.settings.enableS3Sync) {
             this.s3SyncService = new S3SyncService(this.settings, this.yjsService, this.security, this.leaderElectionService);
-            this.s3SyncService.initialize();
+            await this.s3SyncService.initialize(); // awaits bootstrapFromS3() internally
 
-            // Wire up Observer: S3 Snapshot -> Firebase Purge
+            // Wire up Observer: S3 Snapshot -> Mailbox Purge (generic)
             this.s3SyncService.onSnapshotSuccess = async () => {
-                if (this.firebaseSyncService) {
-                    await this.firebaseSyncService.purgeUploadedUpdates();
+                if (this.mailboxBackend) {
+                    await this.mailboxBackend.purge(null);
                 }
             };
 
-            logger.info('S3 Sync Service initialized');
+            logger.info('S3 Sync Service initialized (bootstrap complete)');
+        }
+
+        // Step 3: Mailbox Catch-up + Start Batched Push
+        if (this.mailboxBackend) {
+            this.mailboxOrchestrator = new MailboxSyncOrchestrator(
+                this.mailboxBackend,
+                this.yjsService.ydoc,
+                this.settings.deviceName,
+                {
+                    cursorKey: `p2p-mailbox-cursor-${this.settings.secretKey}`,
+                    s3Enabled: this.settings.enableS3Sync,
+                    isLeader: () => this.leaderElectionService.getIsLeader(),
+                }
+            );
+            await this.mailboxOrchestrator.catchup();
+            this.mailboxOrchestrator.start();
+            logger.info('Mailbox Orchestrator started (batched push + catch-up complete)');
+
+            // Show warning for limited mode (Mailbox ON, S3 OFF)
+            if (!this.settings.enableS3Sync) {
+                new Notice('⚠️ Mailbox storage is limited without S3. Enable S3 for full durability.', 10000);
+            }
         }
 
         this.yjsService.onPeersUpdated = (peers) => {
@@ -286,7 +341,8 @@ export default class P2PSyncPlugin extends Plugin {
         }
 
         if (this.leaderElectionService) this.leaderElectionService.destroy();
-        if (this.firebaseSyncService) this.firebaseSyncService.destroy();
+        if (this.mailboxOrchestrator) await this.mailboxOrchestrator.destroy();
+        if (this.mailboxBackend) this.mailboxBackend.destroy();
         this.yjsService.destroy();
         logger.info('Plugin unloaded');
     }

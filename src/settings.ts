@@ -16,16 +16,22 @@ export interface P2PSettings {
     isPrimaryHost: boolean;
     enableQRCodeSetup: boolean;
     enableDebugLogs: boolean;
-    debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
+    debugLevel: 'info' | 'debug' | 'trace';
     enableMqttDiscovery: boolean;
     userColor: string;
 
-    // Tiered Storage Settings
-    enableFirebaseSync: boolean;
+    // Mailbox Backend (mutually exclusive: only one active at a time)
+    mailboxBackend: 'none' | 'firebase' | 'redis';
+
+    // Firebase credentials (used when mailboxBackend === 'firebase')
     firebaseApiKey: string;
     firebaseProjectId: string;
     firebaseAppId: string;
     firebaseAuthDomain: string;
+
+    // Redis credentials (used when mailboxBackend === 'redis')
+    redisUrl: string;
+    redisToken: string;
 
     // S3 Settings
     enableS3Sync: boolean;
@@ -46,23 +52,28 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttUsername: '',
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
-    // Local Sync Settings
     enableLocalSync: false,
     localSyncPort: 8080,
     discoveredLocalAddress: null,
     isPrimaryHost: false,
     enableQRCodeSetup: false,
     enableDebugLogs: false,
-    debugLevel: 'info', // Default level
+    debugLevel: 'info',
     enableMqttDiscovery: false,
     userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
 
-    // Tiered Storage Settings
-    enableFirebaseSync: false,
+    // Mailbox Backend
+    mailboxBackend: 'none',
+
+    // Firebase credentials
     firebaseApiKey: '',
     firebaseProjectId: '',
     firebaseAppId: '',
     firebaseAuthDomain: '',
+
+    // Redis credentials
+    redisUrl: '',
+    redisToken: '',
 
     // S3 Settings
     enableS3Sync: false,
@@ -408,22 +419,28 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     await this.plugin.saveSettingsDebounced();
                 }));
 
-        // ─── Tiered Storage (Firebase + S3) ──────────────────────
+        // ─── Tiered Storage ───────────────────────────────────────
         containerEl.createEl('h3', { text: 'Tiered Storage (Beta)' });
 
-        containerEl.createEl('p', { text: 'Configure Firebase for Real-time Hot-Layer syncing.' });
+        // ── Mailbox Backend Selector ──
+        containerEl.createEl('p', { text: 'Choose a Mailbox Backend for batched offline catch-up sync. Only one can be active at a time.' });
 
         new Setting(containerEl)
-            .setName('Enable Firebase Sync')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.enableFirebaseSync)
-                .onChange(async (value) => {
-                    this.plugin.settings.enableFirebaseSync = value;
+            .setName('Mailbox Backend')
+            .setDesc('Select which backend to use for batched delta storage (or none for pure P2P)')
+            .addDropdown(dropdown => dropdown
+                .addOption('none', 'None (P2P only)')
+                .addOption('firebase', 'Firebase')
+                .addOption('redis', 'Upstash Redis')
+                .setValue(this.plugin.settings.mailboxBackend)
+                .onChange(async (value: 'none' | 'firebase' | 'redis') => {
+                    this.plugin.settings.mailboxBackend = value;
                     await this.plugin.saveSettingsDebounced();
                     this.display();
                 }));
 
-        if (this.plugin.settings.enableFirebaseSync) {
+        // ── Firebase Credentials (conditional) ──
+        if (this.plugin.settings.mailboxBackend === 'firebase') {
             new Setting(containerEl)
                 .setName('Firebase API Key')
                 .addText(text => text
@@ -463,6 +480,33 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         this.plugin.settings.firebaseAuthDomain = value;
                         await this.plugin.saveSettingsDebounced();
                     }));
+        }
+
+        // ── Redis Credentials (conditional) ──
+        if (this.plugin.settings.mailboxBackend === 'redis') {
+            new Setting(containerEl)
+                .setName('Upstash Redis REST URL')
+                .setDesc('The HTTPS REST URL from your Upstash Redis database')
+                .addText(text => text
+                    .setPlaceholder('https://xyz-abc.upstash.io')
+                    .setValue(this.plugin.settings.redisUrl)
+                    .onChange(async (value) => {
+                        this.plugin.settings.redisUrl = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Upstash Redis REST Token')
+                .setDesc('The REST Token from your Upstash Redis database')
+                .addText(text => {
+                    text.inputEl.type = 'password';
+                    text.setPlaceholder('Enter Upstash REST Token')
+                        .setValue(this.plugin.settings.redisToken)
+                        .onChange(async (value) => {
+                            this.plugin.settings.redisToken = value;
+                            await this.plugin.saveSettingsDebounced();
+                        });
+                });
         }
 
         new Setting(containerEl)

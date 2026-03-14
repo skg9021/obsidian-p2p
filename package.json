@@ -30,10 +30,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1000.0",
+    "@aws-sdk/client-s3": "^3.1009.0",
     "@winstonfassett/y-webrtc-trystero": "github:WinstonFassett/y-webrtc-trystero",
-    "html5-qrcode": "^2.3.8",
     "firebase": "^12.10.0",
+    "html5-qrcode": "^2.3.8",
     "mqtt": "^5.15.0",
     "pino": "^10.3.1",
     "pino-pretty": "^13.1.3",

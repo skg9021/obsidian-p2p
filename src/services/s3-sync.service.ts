@@ -1,4 +1,4 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, CopyObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3';
 import { P2PSettings } from '../settings';
 import { YjsService } from './yjs.service';
 import { LeaderElectionService } from './leader-election.service';
@@ -19,7 +19,7 @@ export class S3SyncService {
         private yjsService: YjsService,
         private securityService: SecurityService,
         private leaderElectionService: LeaderElectionService
-    ) { }
+    ) {}
 
     async initialize() {
         if (!this.settings.s3Endpoint || !this.settings.s3AccessKeyId || !this.settings.s3SecretAccessKey || !this.settings.s3BucketName) {
@@ -35,7 +35,6 @@ export class S3SyncService {
                     accessKeyId: this.settings.s3AccessKeyId,
                     secretAccessKey: this.settings.s3SecretAccessKey,
                 },
-                // Recommended for S3 compatible stores like B2
                 forcePathStyle: true
             });
 
@@ -43,6 +42,9 @@ export class S3SyncService {
             this.vaultId = `vault-${roomHash.substring(0, 16)}`;
 
             logger.info(`[S3Sync] Connected to S3 bucket ${this.settings.s3BucketName} for vault ${this.vaultId}`);
+
+            // Check for a pending snapshot from a previous interrupted close
+            await this.retryPendingSnapshot();
 
             // Initial Bootstrap logic (Warm Layer catchup)
             await this.bootstrapFromS3();
@@ -64,13 +66,14 @@ export class S3SyncService {
             this.performPeriodicSnapshot();
         }, intervalMs);
 
-        // Listen for leader changes. If we just became leader, we might want to ensure a recent snapshot exists
         this.leaderElectionService.onLeaderChange((isLeader) => {
             if (isLeader) {
                 logger.info('[S3Sync] Became leader. Resuming scheduled snapshot duties.');
             }
         });
     }
+
+    // ─── Bootstrap ───────────────────────────────────────────────
 
     /**
      * Bootstraps the local state from the latest S3 snapshot when joining.
@@ -93,6 +96,12 @@ export class S3SyncService {
                     Y.applyUpdate(this.yjsService.ydoc, byteArray, 's3-bootstrap');
                 }, 's3-bootstrap');
 
+                // Store the last_purge_checkpoint (timestamp of last S3 snapshot we consumed)
+                localStorage.setItem(
+                    `p2p-s3-checkpoint-${this.vaultId}`,
+                    (response.LastModified?.getTime() || Date.now()).toString()
+                );
+
                 logger.info(`[S3Sync] Successfully bootstrapped Y.Doc from S3 snapshot (${byteArray.length} bytes)`);
             }
         } catch (e: any) {
@@ -104,15 +113,48 @@ export class S3SyncService {
         }
     }
 
+    // ─── Snapshotting ────────────────────────────────────────────
+
+    /**
+     * Check for a pending snapshot flag from a previous interrupted close.
+     * If found, retry the snapshot immediately.
+     */
+    private async retryPendingSnapshot() {
+        if (!this.vaultId) return;
+
+        const pendingKey = `p2p-pending-snapshot-${this.vaultId}`;
+        const pendingTimestamp = localStorage.getItem(pendingKey);
+
+        if (pendingTimestamp) {
+            const age = Date.now() - parseInt(pendingTimestamp, 10);
+            logger.warn(`[S3Sync] Found pending snapshot from ${Math.round(age / 1000)}s ago. Retrying...`);
+            localStorage.removeItem(pendingKey);
+
+            // Perform the snapshot now (even if not leader — the flag was set when we WERE leader)
+            try {
+                const stateVector = Y.encodeStateAsUpdate(this.yjsService.ydoc);
+                const key = `${this.vaultId}/state/latest.yjs`;
+
+                await this.s3Client!.send(new PutObjectCommand({
+                    Bucket: this.settings.s3BucketName,
+                    Key: key,
+                    Body: stateVector,
+                    ContentType: 'application/octet-stream'
+                }));
+
+                logger.info(`[S3Sync] Pending snapshot retry succeeded (${stateVector.length} bytes)`);
+            } catch (error) {
+                logger.error('[S3Sync] Pending snapshot retry failed:', error);
+            }
+        }
+    }
+
     /**
      * Uploads the full Y.Doc state to S3. Only executed by the Leader.
      */
     public async performPeriodicSnapshot() {
         if (!this.leaderElectionService.getIsLeader()) return;
         if (!this.s3Client) return;
-
-        // Optionally handle force-close mitigation by checking localStorage "Pending Snapshot"
-        // ...
 
         try {
             const stateVector = Y.encodeStateAsUpdate(this.yjsService.ydoc);
@@ -126,6 +168,10 @@ export class S3SyncService {
             });
 
             await this.s3Client.send(command);
+
+            // Update the checkpoint timestamp
+            localStorage.setItem(`p2p-s3-checkpoint-${this.vaultId}`, Date.now().toString());
+
             logger.info(`[S3Sync] Successfully uploaded snapshot to S3 (${stateVector.length} bytes)`);
 
             // Notify observers that an S3 snapshot completed successfully
@@ -145,7 +191,6 @@ export class S3SyncService {
         if (this.leaderElectionService.getIsLeader()) {
             logger.info('[S3Sync] App closing. Attempting final S3 snapshot...');
             try {
-                // Set pending flag in localStorage as a backup
                 localStorage.setItem(`p2p-pending-snapshot-${this.vaultId}`, Date.now().toString());
                 await this.performPeriodicSnapshot();
                 localStorage.removeItem(`p2p-pending-snapshot-${this.vaultId}`);
@@ -155,41 +200,168 @@ export class S3SyncService {
         }
     }
 
-    // --- Asset Management (Phase 2 & 3) ---
+    // ─── Asset Management (CAS) ─────────────────────────────────
 
-    public async uploadAsset(hash: string, data: Uint8Array, contentType: string) {
-        if (!this.s3Client) return;
+    /**
+     * Compute SHA-256 hash of binary data for Content-Addressable Storage.
+     */
+    public async hashAsset(data: Uint8Array): Promise<string> {
+        // cast to any to satisfy TS DOM types vs NodeJS types mismatch
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data as any);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    /**
+     * Upload an asset to S3 using its SHA-256 hash as the key (CAS).
+     * Skips upload if the key already exists (deduplication).
+     */
+    public async uploadAsset(data: Uint8Array, contentType: string): Promise<string | null> {
+        if (!this.s3Client) return null;
+
+        const hash = await this.hashAsset(data);
         const key = `${this.vaultId}/assets/${hash}`;
+
         try {
+            // Check if asset already exists (dedup)
+            try {
+                await this.s3Client.send(new GetObjectCommand({
+                    Bucket: this.settings.s3BucketName,
+                    Key: key,
+                }));
+                logger.debug(`[S3Sync] Asset ${hash} already exists (CAS dedup)`);
+                return hash;
+            } catch (e: any) {
+                if (e.name !== 'NoSuchKey') throw e;
+                // Asset doesn't exist, proceed with upload
+            }
+
             await this.s3Client.send(new PutObjectCommand({
                 Bucket: this.settings.s3BucketName,
                 Key: key,
                 Body: data,
                 ContentType: contentType
             }));
-            logger.info(`[S3Sync] Uploaded asset ${hash} to S3 Warm Layer`);
+            logger.info(`[S3Sync] Uploaded asset ${hash} to S3 (CAS, ${data.length} bytes)`);
+            return hash;
         } catch (e) {
             logger.error(`[S3Sync] Failed to upload asset ${hash}`, e);
+            return null;
         }
     }
 
-    public async moveAssetToTrash(hash: string) {
-        if (!this.leaderElectionService.getIsLeader() || !this.s3Client) return;
-        // In S3, atomic moves don't exist. We copy then delete.
-        // For brevity in this idiomatic plan, we'll simulate the workflow
-        logger.info(`[S3Sync] Leader moving asset ${hash} to trash/ prefix`);
-        // TODO: CopyObjectCommand from assets/hash to trash/hash, then DeleteObjectCommand
+    /**
+     * Download an asset by its CAS hash.
+     */
+    public async downloadAsset(hash: string): Promise<Uint8Array | null> {
+        if (!this.s3Client) return null;
+
+        try {
+            const response = await this.s3Client.send(new GetObjectCommand({
+                Bucket: this.settings.s3BucketName,
+                Key: `${this.vaultId}/assets/${hash}`,
+            }));
+            if (response.Body) {
+                return await response.Body.transformToByteArray();
+            }
+            return null;
+        } catch (e) {
+            logger.error(`[S3Sync] Failed to download asset ${hash}`, e);
+            return null;
+        }
     }
 
+    /**
+     * Move an asset from assets/ to trash/ (Leader-only).
+     * S3 doesn't support atomic moves, so we CopyObject then DeleteObject.
+     */
+    public async moveAssetToTrash(hash: string) {
+        if (!this.leaderElectionService.getIsLeader() || !this.s3Client) return;
+
+        const sourceKey = `${this.vaultId}/assets/${hash}`;
+        const trashKey = `${this.vaultId}/trash/${hash}`;
+
+        try {
+            // Step 1: Copy to trash/
+            await this.s3Client.send(new CopyObjectCommand({
+                Bucket: this.settings.s3BucketName,
+                CopySource: `${this.settings.s3BucketName}/${sourceKey}`,
+                Key: trashKey,
+            }));
+
+            // Step 2: Delete from assets/
+            await this.s3Client.send(new DeleteObjectCommand({
+                Bucket: this.settings.s3BucketName,
+                Key: sourceKey,
+            }));
+
+            logger.info(`[S3Sync] Leader moved asset ${hash} from assets/ to trash/`);
+        } catch (e) {
+            logger.error(`[S3Sync] Failed to move asset ${hash} to trash`, e);
+        }
+    }
+
+    /**
+     * Hard-delete an asset from the trash (Leader-only).
+     */
     public async emptyTrash(hash: string) {
         if (!this.leaderElectionService.getIsLeader() || !this.s3Client) return;
-        logger.info(`[S3Sync] Leader hard-deleting asset ${hash} from S3`);
+        logger.info(`[S3Sync] Leader hard-deleting asset ${hash} from S3 trash`);
         try {
             await this.s3Client.send(new DeleteObjectCommand({
                 Bucket: this.settings.s3BucketName,
                 Key: `${this.vaultId}/trash/${hash}`
             }));
-        } catch (e) { /* ignore */ }
+        } catch (e) {
+            logger.error(`[S3Sync] Failed to hard-delete asset ${hash}`, e);
+        }
+    }
+
+    /**
+     * Periodic orphan scrubbing: find assets in S3 that are not referenced
+     * by any Y.Doc file entry and move them to trash (Leader-only).
+     */
+    public async scrubOrphanedAssets() {
+        if (!this.leaderElectionService.getIsLeader() || !this.s3Client) return;
+
+        try {
+            // List all assets in S3
+            const listResponse = await this.s3Client.send(new ListObjectsV2Command({
+                Bucket: this.settings.s3BucketName,
+                Prefix: `${this.vaultId}/assets/`,
+            }));
+
+            if (!listResponse.Contents || listResponse.Contents.length === 0) return;
+
+            // Get all asset hashes referenced in the Y.Doc
+            const referencedHashes = new Set<string>();
+            const filesMap = this.yjsService.ydoc.getMap('files');
+            for (const [, value] of filesMap.entries()) {
+                const text = value instanceof Y.Text ? value.toString() : '';
+                // Extract hashes from content (e.g., ![image](assets/hash))
+                const hashMatches = text.matchAll(/assets\/([a-f0-9]{64})/g);
+                for (const match of hashMatches) {
+                    referencedHashes.add(match[1]);
+                }
+            }
+
+            // Find orphans
+            let orphanCount = 0;
+            for (const obj of listResponse.Contents) {
+                const key = obj.Key || '';
+                const hash = key.split('/').pop() || '';
+                if (hash && !referencedHashes.has(hash)) {
+                    await this.moveAssetToTrash(hash);
+                    orphanCount++;
+                }
+            }
+
+            if (orphanCount > 0) {
+                logger.info(`[S3Sync] Scrubbed ${orphanCount} orphaned assets`);
+            }
+        } catch (e) {
+            logger.error('[S3Sync] Orphan scrubbing failed:', e);
+        }
     }
 
     public destroy() {
