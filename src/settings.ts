@@ -586,6 +586,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (!isNaN(parsed)) {
                         this.plugin.settings.snapshotIntervalMinutes = parsed;
                         await this.plugin.saveSettingsDebounced();
+                        if (this.plugin.s3SyncService) {
+                            await this.plugin.s3SyncService.reconfigure();
+                        }
                     }
                 }));
 
@@ -600,6 +603,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.enableS3Sync = value;
                     await this.plugin.saveSettingsDebounced();
+                    if (this.plugin.s3SyncService) {
+                        await this.plugin.s3SyncService.reconfigure();
+                    }
                     this.display();
                 }));
 
@@ -646,27 +652,57 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     await this.plugin.saveSettingsDebounced();
                 }));
 
+        let accessKeyInputEl: HTMLInputElement;
         new Setting(s3Inner)
             .setName('S3 Access Key ID')
-            .addText(text => text
-                .setPlaceholder('Enter Access Key')
-                .setValue(this.plugin.settings.s3AccessKeyId)
-                .onChange(async (value) => {
-                    this.plugin.settings.s3AccessKeyId = value;
-                    await this.plugin.saveSettingsDebounced();
+            .addText(text => {
+                text.inputEl.type = 'password';
+                accessKeyInputEl = text.inputEl;
+                text.setPlaceholder('Enter Access Key')
+                    .setValue(this.plugin.settings.s3AccessKeyId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3AccessKeyId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    });
+            })
+            .addExtraButton(button => button
+                .setIcon('eye')
+                .setTooltip('Toggle visibility')
+                .onClick(() => {
+                    if (accessKeyInputEl.type === 'password') {
+                        accessKeyInputEl.type = 'text';
+                        button.setIcon('eye-off');
+                    } else {
+                        accessKeyInputEl.type = 'password';
+                        button.setIcon('eye');
+                    }
                 }));
 
+        let secretKeyInputEl: HTMLInputElement;
         new Setting(s3Inner)
             .setName('S3 Secret Access Key')
             .addText(text => {
                 text.inputEl.type = 'password';
+                secretKeyInputEl = text.inputEl;
                 text.setPlaceholder('Enter Secret Key')
                     .setValue(this.plugin.settings.s3SecretAccessKey)
                     .onChange(async (value) => {
                         this.plugin.settings.s3SecretAccessKey = value;
                         await this.plugin.saveSettingsDebounced();
                     });
-            });
+            })
+            .addExtraButton(button => button
+                .setIcon('eye')
+                .setTooltip('Toggle visibility')
+                .onClick(() => {
+                    if (secretKeyInputEl.type === 'password') {
+                        secretKeyInputEl.type = 'text';
+                        button.setIcon('eye-off');
+                    } else {
+                        secretKeyInputEl.type = 'password';
+                        button.setIcon('eye');
+                    }
+                }));
 
         new Setting(s3Inner)
             .setName('S3 Bucket Name')

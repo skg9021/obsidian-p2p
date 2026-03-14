@@ -29,6 +29,7 @@ export class ObsidianHttpHandler {
         // Prepare body
         let body: string | ArrayBuffer | undefined = undefined;
         if (method !== "GET" && method !== "HEAD" && request.body) {
+            console.log("[ObsidianHttpHandler] Incoming AWS body type:", Object.prototype.toString.call(request.body));
             if (typeof request.body === 'string') {
                 body = request.body;
             } else if (request.body instanceof ArrayBuffer) {
@@ -42,6 +43,7 @@ export class ObsidianHttpHandler {
             } else {
                 console.warn("[ObsidianHttpHandler] Unknown body type", request.body);
             }
+            console.log("[ObsidianHttpHandler] Parsed body type for requestUrl:", Object.prototype.toString.call(body));
         }
 
         const headers: Record<string, string> = {};

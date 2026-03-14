@@ -59,6 +59,23 @@ export class S3SyncService {
         }
     }
 
+    /**
+     * Hot-reloads the S3 Sync Service with new settings without requiring An Obsidian restart.
+     */
+    public async reconfigure() {
+        if (this.snapshotInterval) {
+            clearInterval(this.snapshotInterval);
+            this.snapshotInterval = null;
+        }
+
+        if (this.settings.enableS3Sync) {
+            await this.initialize();
+        } else {
+            this.s3Client = null;
+            logger.info('[S3Sync] S3 Sync Service disabled via settings.');
+        }
+    }
+
     private setupSnapshotLoop() {
         if (this.snapshotInterval) clearInterval(this.snapshotInterval);
 
