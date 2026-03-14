@@ -603,86 +603,107 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     this.display();
                 }));
 
+        const s3DetailsContainer = containerEl.createEl('details');
+        s3DetailsContainer.style.marginTop = '1em';
+        s3DetailsContainer.style.marginBottom = '2em';
+        s3DetailsContainer.style.padding = '1em';
+        s3DetailsContainer.style.border = '1px solid var(--background-modifier-border)';
+        s3DetailsContainer.style.borderRadius = 'var(--radius-s)';
+        
+        const s3Summary = s3DetailsContainer.createEl('summary');
+        s3Summary.textContent = 'S3 Connection Details';
+        s3Summary.style.cursor = 'pointer';
+        s3Summary.style.fontWeight = 'bold';
+        s3Summary.style.outline = 'none';
+
+        const s3Inner = s3DetailsContainer.createEl('div');
+        s3Inner.style.marginTop = '1em';
+
         if (this.plugin.settings.enableS3Sync) {
-            new Setting(containerEl)
-                .setName('S3 Endpoint URL')
-                .addText(text => text
-                    .setPlaceholder('https://s3.us-west-004.backblazeb2.com')
-                    .setValue(this.plugin.settings.s3Endpoint)
-                    .onChange(async (value) => {
-                        this.plugin.settings.s3Endpoint = value;
-                        await this.plugin.saveSettingsDebounced();
-                    }));
-
-            new Setting(containerEl)
-                .setName('S3 Region')
-                .addText(text => text
-                    .setPlaceholder('us-west-004')
-                    .setValue(this.plugin.settings.s3Region)
-                    .onChange(async (value) => {
-                        this.plugin.settings.s3Region = value;
-                        await this.plugin.saveSettingsDebounced();
-                    }));
-
-            new Setting(containerEl)
-                .setName('S3 Access Key ID')
-                .addText(text => text
-                    .setPlaceholder('Enter Access Key')
-                    .setValue(this.plugin.settings.s3AccessKeyId)
-                    .onChange(async (value) => {
-                        this.plugin.settings.s3AccessKeyId = value;
-                        await this.plugin.saveSettingsDebounced();
-                    }));
-
-            new Setting(containerEl)
-                .setName('S3 Secret Access Key')
-                .addText(text => {
-                    text.inputEl.type = 'password';
-                    text.setPlaceholder('Enter Secret Key')
-                        .setValue(this.plugin.settings.s3SecretAccessKey)
-                        .onChange(async (value) => {
-                            this.plugin.settings.s3SecretAccessKey = value;
-                            await this.plugin.saveSettingsDebounced();
-                        });
-                });
-
-            new Setting(containerEl)
-                .setName('S3 Bucket Name')
-                .addText(text => text
-                    .setPlaceholder('my-obsidian-vaults')
-                    .setValue(this.plugin.settings.s3BucketName)
-                    .onChange(async (value) => {
-                        this.plugin.settings.s3BucketName = value;
-                        await this.plugin.saveSettingsDebounced();
-                    }));
-
-            new Setting(containerEl)
-                .setName('Test S3 Connection')
-                .setDesc('Verify that S3 coordinates and permissions are correct')
-                .addButton(button => button
-                    .setButtonText('Test Connection')
-                    .onClick(async () => {
-                        button.setButtonText('Testing...').setDisabled(true);
-                        try {
-                            const { S3SyncService } = await import('./services/s3-sync.service');
-                            const tempService = new S3SyncService(
-                                this.plugin.settings,
-                                this.plugin.yjsService,
-                                this.plugin.security,
-                                this.plugin.leaderElectionService
-                            );
-                            await tempService.initialize();
-                            if (tempService.testConnection) {
-                                await tempService.testConnection();
-                                new Notice('S3 connection successful! ✅');
-                            }
-                        } catch (e: any) {
-                            new Notice(`S3 Error: ${e.message}`);
-                        } finally {
-                            button.setButtonText('Test Connection').setDisabled(false);
-                        }
-                    }));
+            s3DetailsContainer.setAttribute('open', '');
+        } else {
+            s3DetailsContainer.style.opacity = '0.5';
+            s3DetailsContainer.style.pointerEvents = 'none';
         }
+
+        new Setting(s3Inner)
+            .setName('S3 Endpoint URL')
+            .addText(text => text
+                .setPlaceholder('https://s3.us-west-004.backblazeb2.com')
+                .setValue(this.plugin.settings.s3Endpoint)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3Endpoint = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('S3 Region')
+            .addText(text => text
+                .setPlaceholder('us-west-004')
+                .setValue(this.plugin.settings.s3Region)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3Region = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('S3 Access Key ID')
+            .addText(text => text
+                .setPlaceholder('Enter Access Key')
+                .setValue(this.plugin.settings.s3AccessKeyId)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3AccessKeyId = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('S3 Secret Access Key')
+            .addText(text => {
+                text.inputEl.type = 'password';
+                text.setPlaceholder('Enter Secret Key')
+                    .setValue(this.plugin.settings.s3SecretAccessKey)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3SecretAccessKey = value;
+                        await this.plugin.saveSettingsDebounced();
+                    });
+            });
+
+        new Setting(s3Inner)
+            .setName('S3 Bucket Name')
+            .addText(text => text
+                .setPlaceholder('my-obsidian-vaults')
+                .setValue(this.plugin.settings.s3BucketName)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3BucketName = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('Test S3 Connection')
+            .setDesc('Verify that S3 coordinates and permissions are correct')
+            .addButton(button => button
+                .setButtonText('Test Connection')
+                .onClick(async () => {
+                    button.setButtonText('Testing...').setDisabled(true);
+                    try {
+                        const { S3SyncService } = await import('./services/s3-sync.service');
+                        const tempService = new S3SyncService(
+                            this.plugin.settings,
+                            this.plugin.yjsService,
+                            this.plugin.security,
+                            this.plugin.leaderElectionService
+                        );
+                        await tempService.initialize();
+                        if (tempService.testConnection) {
+                            await tempService.testConnection();
+                            new Notice('S3 connection successful! ✅');
+                        }
+                    } catch (e: any) {
+                        new Notice(`S3 Error: ${e.message}`);
+                    } finally {
+                        button.setButtonText('Test Connection').setDisabled(false);
+                    }
+                }));
 
         // ─── Connected Peers ─────────────────────────────────────
         containerEl.createEl('h3', { text: 'Connected Peers' });
