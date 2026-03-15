@@ -722,22 +722,50 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onClick(async () => {
                     button.setButtonText('Testing...').setDisabled(true);
                     try {
-                        const { S3SyncService } = await import('./services/s3-sync.service');
-                        const tempService = new S3SyncService(
-                            this.plugin.settings,
-                            this.plugin.yjsService,
-                            this.plugin.security,
-                            this.plugin.leaderElectionService
-                        );
-                        await tempService.initialize();
-                        if (tempService.testConnection) {
-                            await tempService.testConnection();
-                            new Notice('S3 connection successful! ✅');
-                        }
+                        const { S3Client, ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+                        const { ObsidianHttpHandler } = await import('./utils/obsidian-http-handler');
+                        
+                        const client = new S3Client({
+                            endpoint: this.plugin.settings.s3Endpoint,
+                            region: this.plugin.settings.s3Region || 'us-east-1',
+                            credentials: {
+                                accessKeyId: this.plugin.settings.s3AccessKeyId,
+                                secretAccessKey: this.plugin.settings.s3SecretAccessKey,
+                            },
+                            forcePathStyle: true,
+                            requestHandler: new ObsidianHttpHandler() as any
+                        });
+
+                        await client.send(new ListObjectsV2Command({
+                            Bucket: this.plugin.settings.s3BucketName,
+                            MaxKeys: 1
+                        }));
+                        
+                        new Notice('S3 connection successful! ✅');
                     } catch (e: any) {
                         new Notice(`S3 Error: ${e.message}`);
                     } finally {
                         button.setButtonText('Test Connection').setDisabled(false);
+                    }
+                }));
+
+        new Setting(s3Inner)
+            .setName('Push Snapshot Now')
+            .setDesc('Manually upload the current Y.Doc state to S3')
+            .addButton(button => button
+                .setButtonText('Push Snapshot')
+                .onClick(async () => {
+                    button.setButtonText('Pushing...').setDisabled(true);
+                    try {
+                        if (!this.plugin.s3SyncService) {
+                            throw new Error('S3 Sync Service is not initialized. Enable S3 Sync and reload.');
+                        }
+                        await this.plugin.s3SyncService.performPeriodicSnapshot(true);
+                        new Notice('S3 snapshot pushed successfully! ✅');
+                    } catch (e: any) {
+                        new Notice(`S3 Push Error: ${e.message}`);
+                    } finally {
+                        button.setButtonText('Push Snapshot').setDisabled(false);
                     }
                 }));
 

@@ -169,11 +169,11 @@ export class S3SyncService {
     }
 
     /**
-     * Uploads the full Y.Doc state to S3. Only executed by the Leader.
+     * Uploads the full Y.Doc state to S3. Only executed by the Leader unless force=true.
      */
-    public async performPeriodicSnapshot() {
-        if (!this.leaderElectionService.getIsLeader()) return;
-        if (!this.s3Client) return;
+    public async performPeriodicSnapshot(force = false) {
+        if (!force && !this.leaderElectionService.getIsLeader()) return;
+        if (!this.s3Client) throw new Error('S3 client is not initialized.');
 
         try {
             const stateVector = Y.encodeStateAsUpdate(this.yjsService.ydoc);
