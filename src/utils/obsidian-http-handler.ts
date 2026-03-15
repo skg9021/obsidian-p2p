@@ -1,10 +1,10 @@
+import { requestUrl, RequestUrlParam } from 'obsidian';
 import { HttpResponse } from '@smithy/protocol-http';
 import { buildQueryString } from '@smithy/querystring-builder';
 
 /**
- * AWS SDK HttpHandler that uses Electron's native net.request API.
- * This bypasses browser CORS entirely and avoids Obsidian's requestUrl
- * issues with binary PUT payloads.
+ * AWS SDK HttpHandler that uses Obsidian's native requestUrl API.
+ * Bypasses browser CORS constraints while working cleanly within the Electron sandbox.
  */
 export class ObsidianHttpHandler {
     constructor() {}
@@ -21,100 +21,90 @@ export class ObsidianHttpHandler {
         if (request.fragment) {
             path += `#${request.fragment}`;
         }
+        
         let auth = "";
         if (request.username != null || request.password != null) {
             const username = request.username ?? "";
             const password = request.password ?? "";
             auth = `${username}:${password}@`;
         }
+        
         const { port, method } = request;
         const url = `${request.protocol}//${auth}${request.hostname}${port ? `:${port}` : ""}${path}`;
 
-        // Prepare body as Buffer
-        let bodyBuffer: Buffer | undefined = undefined;
+        // Prepare body for requestUrl (must be string or strict ArrayBuffer)
+        let requestBody: string | ArrayBuffer | undefined = undefined;
+        let contentType: string | undefined = undefined;
+
         if (method !== "GET" && method !== "HEAD" && request.body) {
             if (typeof request.body === 'string') {
-                bodyBuffer = Buffer.from(request.body, 'utf-8');
+                requestBody = request.body;
             } else if (request.body instanceof Uint8Array) {
-                bodyBuffer = Buffer.from(request.body);
+                // To avoid IPC serialization issues, create a fresh ArrayBuffer
+                const newBuffer = new ArrayBuffer(request.body.byteLength);
+                new Uint8Array(newBuffer).set(request.body);
+                requestBody = newBuffer;
             } else if (request.body instanceof ArrayBuffer) {
-                bodyBuffer = Buffer.from(new Uint8Array(request.body));
+                requestBody = request.body;
             } else if (request.body.buffer instanceof ArrayBuffer) {
-                bodyBuffer = Buffer.from(new Uint8Array(request.body.buffer, request.body.byteOffset, request.body.byteLength));
+                const arr = new Uint8Array(request.body.buffer, request.body.byteOffset, request.body.byteLength);
+                const newBuffer = new ArrayBuffer(arr.byteLength);
+                new Uint8Array(newBuffer).set(arr);
+                requestBody = newBuffer;
             } else if (typeof request.body.arrayBuffer === 'function') {
                 const ab = await request.body.arrayBuffer();
-                bodyBuffer = Buffer.from(new Uint8Array(ab));
+                requestBody = ab;
             }
         }
 
-        // Collect headers, stripping 'host' and 'expect' (Electron sets host, 100-continue not supported)
+        // Chromium's network stack throws net::ERR_INVALID_ARGUMENT if we explicitly
+        // provide certain controlled headers like Content-Length or Host. 
+        // We strip them and let Chromium auto-calculate them. The AWS signature will
+        // still match because Chromium calculates the exact same values AWS expects.
+        const FORBIDDEN_HEADERS = new Set(['host', 'content-length', 'expect', 'transfer-encoding']);
         const headers: Record<string, string> = {};
+        
         for (const [key, value] of Object.entries(request.headers || {})) {
-            const lk = key.toLowerCase();
-            if (lk !== 'host' && lk !== 'expect') {
+            const lowerKey = key.toLowerCase();
+            if (!FORBIDDEN_HEADERS.has(lowerKey)) {
                 headers[key] = value as string;
             }
+            if (lowerKey === 'content-type') {
+                contentType = value as string;
+            }
         }
 
-        return new Promise((resolve, reject) => {
-            try {
-                const { net } = require('electron').remote || require('electron');
-                
-                const electronRequest = net.request({ url, method });
+        const requestParams: RequestUrlParam = {
+            url,
+            method,
+            headers,
+            throw: false
+        };
 
-                // Set headers
-                for (const [key, value] of Object.entries(headers)) {
-                    try {
-                        electronRequest.setHeader(key, value);
-                    } catch (e: any) {
-                        console.warn(`[ObsidianHttpHandler] Skipping header "${key}":`, e.message);
-                    }
-                }
+        if (requestBody !== undefined) {
+            requestParams.body = requestBody;
+        }
+        if (contentType !== undefined) {
+            requestParams.contentType = contentType;
+        }
 
-                const chunks: Buffer[] = [];
-                let statusCode = 0;
-                const responseHeaders: Record<string, string> = {};
+        try {
+            const res = await requestUrl(requestParams);
 
-                electronRequest.on('response', (response: any) => {
-                    statusCode = response.statusCode;
-                    
-                    for (const [key, value] of Object.entries(response.headers || {})) {
-                        responseHeaders[key.toLowerCase()] = Array.isArray(value) ? value[0] : String(value);
-                    }
-
-                    response.on('data', (chunk: Buffer) => {
-                        chunks.push(chunk);
-                    });
-
-                    response.on('end', () => {
-                        const fullBody = Buffer.concat(chunks);
-                        resolve({
-                            response: new HttpResponse({
-                                headers: responseHeaders,
-                                statusCode,
-                                body: new Uint8Array(fullBody),
-                            }),
-                        });
-                    });
-
-                    response.on('error', (err: Error) => {
-                        reject(new Error(`ObsidianHttpHandler response error: ${err.message}`));
-                    });
-                });
-
-                electronRequest.on('error', (err: Error) => {
-                    reject(new Error(`ObsidianHttpHandler request error: ${err.message}`));
-                });
-
-                // Write body if present, then finish
-                if (bodyBuffer) {
-                    electronRequest.write(bodyBuffer);
-                }
-                electronRequest.end();
-
-            } catch (e: any) {
-                reject(new Error(`ObsidianHttpHandler setup error: ${e.message}`));
+            const responseHeaders: Record<string, string> = {};
+            for (const [key, value] of Object.entries(res.headers || {})) {
+                responseHeaders[key.toLowerCase()] = String(value);
             }
-        });
+
+            return {
+                response: new HttpResponse({
+                    headers: responseHeaders,
+                    statusCode: res.status,
+                    body: new Uint8Array(res.arrayBuffer),
+                }),
+            };
+        } catch (error: any) {
+            throw new Error(`requestUrl network error: ${error.message}`);
+        }
     }
 }
