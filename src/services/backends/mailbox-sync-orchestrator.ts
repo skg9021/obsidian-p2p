@@ -18,11 +18,14 @@ export class MailboxSyncOrchestrator {
     private updateBuffer: Uint8Array[] = [];
     private flushTimer: ReturnType<typeof setInterval> | null = null;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
+    private maxDelayTimer: ReturnType<typeof setTimeout> | null = null;
     private updateHandler: ((update: Uint8Array, origin: any) => void) | null = null;
     private lastCursorKey: string;
+    private lastTrimCheck: number = 0;
 
     /** Rolling trim threshold in bytes (default: 50MB) */
     private readonly trimThresholdBytes: number;
+    private readonly TRIM_CHECK_INTERVAL = 3600_000; // 1 hour
 
     constructor(
         private backend: MailboxBackend,
@@ -60,16 +63,18 @@ export class MailboxSyncOrchestrator {
 
             this.updateBuffer.push(update);
 
-            // Reset idle timer — flush after `idleMs` of inactivity
+            // 1. Idle timer — flush after `idleMs` of inactivity
             if (this.idleTimer) clearTimeout(this.idleTimer);
             this.idleTimer = setTimeout(() => this.flush(), idleMs);
+
+            // 2. Max delay timer — ensure we flush at least every `flushMs` during continuous activity
+            if (!this.maxDelayTimer) {
+                this.maxDelayTimer = setTimeout(() => this.flush(), flushMs);
+            }
         };
         this.ydoc.on('update', this.updateHandler);
 
-        // Periodic flush every `flushMs` (even if idle timer hasn't fired)
-        this.flushTimer = setInterval(() => this.flush(), flushMs);
-
-        logger.info(`[MailboxOrchestrator] Started (flush every ${flushMs / 1000}s, idle timeout ${idleMs / 1000}s)`);
+        logger.info(`[MailboxOrchestrator] Started (max delay ${flushMs / 1000}s, idle timeout ${idleMs / 1000}s)`);
     }
 
     /**
@@ -111,6 +116,16 @@ export class MailboxSyncOrchestrator {
      * Flush the accumulated update buffer to the backend as a single merged delta.
      */
     async flush(): Promise<void> {
+        // Clear all timers whenever a flush is triggered (reactive or periodic)
+        if (this.idleTimer) {
+            clearTimeout(this.idleTimer);
+            this.idleTimer = null;
+        }
+        if (this.maxDelayTimer) {
+            clearTimeout(this.maxDelayTimer);
+            this.maxDelayTimer = null;
+        }
+
         if (this.updateBuffer.length === 0) return;
 
         // Merge all buffered updates into one
@@ -129,7 +144,12 @@ export class MailboxSyncOrchestrator {
             logger.debug(`[MailboxOrchestrator] Flushed ${merged.length} bytes as single delta`);
 
             // Rolling trim check (only when S3 is off and this peer is leader)
-            if (!this.options.s3Enabled && this.options.isLeader()) {
+            // Throttled: Only check once per hour to avoid expensive pullDeltas(null)
+            const shouldCheckTrim = !this.options.s3Enabled &&
+                this.options.isLeader() &&
+                (Date.now() - this.lastTrimCheck > this.TRIM_CHECK_INTERVAL);
+
+            if (shouldCheckTrim) {
                 await this.checkRollingTrim();
             }
         } catch (error) {
@@ -144,6 +164,7 @@ export class MailboxSyncOrchestrator {
      * When accumulated stream data exceeds the threshold, trim the oldest 50%.
      */
     private async checkRollingTrim(): Promise<void> {
+        this.lastTrimCheck = Date.now();
         try {
             // Pull all entries to estimate size
             const allDeltas = await this.backend.pullDeltas(null);
@@ -171,13 +192,13 @@ export class MailboxSyncOrchestrator {
         // Final flush before shutdown
         await this.flush();
 
-        if (this.flushTimer) {
-            clearInterval(this.flushTimer);
-            this.flushTimer = null;
-        }
         if (this.idleTimer) {
             clearTimeout(this.idleTimer);
             this.idleTimer = null;
+        }
+        if (this.maxDelayTimer) {
+            clearTimeout(this.maxDelayTimer);
+            this.maxDelayTimer = null;
         }
         if (this.updateHandler) {
             this.ydoc.off('update', this.updateHandler);
