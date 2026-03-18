@@ -109,6 +109,15 @@ export class YjsService {
         return null;
     }
 
+    /** 
+     * Helper to get the signaling/WebRTC peer ID for a given Yjs client ID 
+     */
+    getClientIdPeerId(clientId: number): string | null {
+        const state = this.awareness.getStates().get(clientId);
+        // @ts-ignore
+        return state?.peerId || null;
+    }
+
     // ─── Lifecycle ──────────────────────────────────────────────
 
     destroy() {

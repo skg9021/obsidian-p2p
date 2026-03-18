@@ -218,8 +218,61 @@ export class S3SyncService {
                 await this.onSnapshotSuccess();
             }
 
+            // Perform human-readable snapshot if enabled
+            if (this.settings.enableHumanReadableSnapshots) {
+                await this.performHumanReadableSnapshot();
+            }
+
         } catch (error) {
             logger.error('[S3Sync] Failed to perform S3 snapshot:', error);
+        }
+    }
+
+    /**
+     * Uploads the current content of all markdown files to a human-readable prefix in S3.
+     * Only uploads files that have changed since the last successful upload for that path.
+     */
+    public async performHumanReadableSnapshot() {
+        if (!this.s3Client || !this.vaultId) return;
+
+        logger.info('[S3Sync] Performing optimized human-readable snapshot...');
+
+        try {
+            const filesMap = this.yjsService.ydoc.getMap('obsidian-vault');
+            const hashesMap = this.yjsService.ydoc.getMap('s3-snapshot-hashes');
+            const paths = Array.from(filesMap.keys());
+            let uploadCount = 0;
+            let skipCount = 0;
+
+            for (const path of paths) {
+                const yText = filesMap.get(path);
+                if (yText instanceof Y.Text) {
+                    const content = yText.toString();
+                    const currentHash = await this.securityService.hashString(content);
+                    const lastUploadedHash = hashesMap.get(path);
+
+                    if (currentHash === lastUploadedHash) {
+                        skipCount++;
+                        continue;
+                    }
+
+                    const key = `${this.vaultId}/snapshots/current/${path}`;
+
+                    await this.s3Client.send(new PutObjectCommand({
+                        Bucket: this.settings.s3BucketName,
+                        Key: key,
+                        Body: content,
+                        ContentType: 'text/markdown'
+                    }));
+
+                    // Update the shared hash map after successful upload
+                    hashesMap.set(path, currentHash);
+                    uploadCount++;
+                }
+            }
+            logger.info(`[S3Sync] Optimized human-readable snapshot complete. Uploaded: ${uploadCount}, Skipped: ${skipCount}`);
+        } catch (error) {
+            logger.error('[S3Sync] Human-readable snapshot failed:', error);
         }
     }
 

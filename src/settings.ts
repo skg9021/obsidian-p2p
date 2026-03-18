@@ -35,6 +35,7 @@ export interface P2PSettings {
 
     // S3 Settings
     enableS3Sync: boolean;
+    enableHumanReadableSnapshots: boolean;
     s3Endpoint: string;
     s3Region: string;
     s3AccessKeyId: string;
@@ -77,6 +78,7 @@ export const DEFAULT_SETTINGS: P2PSettings = {
 
     // S3 Settings
     enableS3Sync: false,
+    enableHumanReadableSnapshots: false,
     s3Endpoint: 'https://s3.us-west-004.backblazeb2.com',
     s3Region: 'us-west-004',
     s3AccessKeyId: '',
@@ -186,6 +188,26 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (p.isHost) {
                         this.renderBadge(li, '👑 Server', true);
                     }
+
+                    // --- Config Sharing Actions ---
+                    const actions = li.createEl('div');
+                    actions.style.marginLeft = 'auto';
+                    actions.style.display = 'flex';
+                    actions.style.gap = '8px';
+
+                    const reqBtn = actions.createEl('button', { text: '📥 Req Config', cls: 'mod-cta' });
+                    reqBtn.style.padding = '2px 8px';
+                    reqBtn.style.fontSize = '0.8em';
+                    reqBtn.onclick = () => {
+                        this.plugin.requestConfigFromPeer(p.clientId);
+                    };
+
+                    const shareBtn = actions.createEl('button', { text: '📤 Share Config' });
+                    shareBtn.style.padding = '2px 8px';
+                    shareBtn.style.fontSize = '0.8em';
+                    shareBtn.onclick = () => {
+                        this.plugin.shareConfigWithPeer(p.clientId);
+                    };
                 });
             };
 
@@ -548,7 +570,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             const { UpstashRestTransport } = await import('./services/backends/redis-transport');
                             const transport = new UpstashRestTransport(this.plugin.settings.redisUrl, this.plugin.settings.redisToken);
                             const tempService = new RedisSyncService(transport, this.plugin.settings.secretKey, this.plugin.security);
-                            
+
                             if (tempService.testConnection) {
                                 await tempService.testConnection();
                                 new Notice('Redis connection successful! ✅');
@@ -609,13 +631,25 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     this.display();
                 }));
 
+        if (this.plugin.settings.enableS3Sync) {
+            new Setting(containerEl)
+                .setName('Enable Human-Readable Snapshots')
+                .setDesc('Periodically upload literal markdown files to S3 for easy browsing and emergency recovery.')
+                .addToggle(toggle => toggle
+                    .setValue(this.plugin.settings.enableHumanReadableSnapshots)
+                    .onChange(async (value) => {
+                        this.plugin.settings.enableHumanReadableSnapshots = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+        }
+
         const s3DetailsContainer = containerEl.createEl('details');
         s3DetailsContainer.style.marginTop = '1em';
         s3DetailsContainer.style.marginBottom = '2em';
         s3DetailsContainer.style.padding = '1em';
         s3DetailsContainer.style.border = '1px solid var(--background-modifier-border)';
         s3DetailsContainer.style.borderRadius = 'var(--radius-s)';
-        
+
         const s3Summary = s3DetailsContainer.createEl('summary');
         s3Summary.textContent = 'S3 Connection Details';
         s3Summary.style.cursor = 'pointer';
@@ -724,7 +758,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     try {
                         const { S3Client, ListObjectsV2Command } = await import('@aws-sdk/client-s3');
                         const { ObsidianHttpHandler } = await import('./utils/obsidian-http-handler');
-                        
+
                         const client = new S3Client({
                             endpoint: this.plugin.settings.s3Endpoint,
                             region: this.plugin.settings.s3Region || 'us-east-1',
@@ -740,7 +774,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             Bucket: this.plugin.settings.s3BucketName,
                             MaxKeys: 1
                         }));
-                        
+
                         new Notice('S3 connection successful! ✅');
                     } catch (e: any) {
                         new Notice(`S3 Error: ${e.message}`);

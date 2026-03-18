@@ -15,6 +15,7 @@ import { RedisSyncService } from './services/backends/upstash-redis-sync.service
 import { UpstashRestTransport } from './services/backends/redis-transport';
 import { MailboxSyncOrchestrator } from './services/backends/mailbox-sync-orchestrator';
 import { S3SyncService } from './services/s3-sync.service';
+import { ConfigSharingService } from './services/config-sharing.service';
 import { buildCursorExtension } from './cursor-extension';
 import { LeaderElectionService } from './services/leader-election.service';
 import * as Y from 'yjs';
@@ -32,6 +33,7 @@ export default class P2PSyncPlugin extends Plugin {
     mailboxBackend: MailboxBackend | null = null;
     mailboxOrchestrator: MailboxSyncOrchestrator | null = null;
     s3SyncService: S3SyncService;
+    configSharingService: ConfigSharingService;
 
     connectedClients: PeerInfo[] = [];
     settingsTab: P2PSyncSettingTab;
@@ -140,6 +142,21 @@ export default class P2PSyncPlugin extends Plugin {
         // Initialize Leader Election
         this.leaderElectionService = new LeaderElectionService(this.yjsService);
         logger.info('Leader Election service initialized');
+
+        // Initialize Config Sharing Service
+        this.configSharingService = new ConfigSharingService(
+            this.yjsService,
+            this.security,
+            this.settings,
+            async (newSettings) => {
+                Object.assign(this.settings, newSettings);
+                await this.saveSettings();
+                new Notice('Settings updated from peer. Reloading...');
+                this.unload();
+                this.load(); // Re-initialize with new settings
+                // Actually, reloading plugin is heavy. Better to reconfigure services.
+            }
+        );
 
         // Initialize Mailbox Backend (Firebase or Redis — mutually exclusive)
         if (this.settings.mailboxBackend === 'firebase') {
@@ -268,7 +285,7 @@ export default class P2PSyncPlugin extends Plugin {
         this.localNetworkHostElection = new LocalNetworkHostElectionService(this);
 
         // Initialize File Transfer Service
-        this.fileTransferService = new FileTransferService(this.app, this.yjsService, this.settings);
+        this.fileTransferService = new FileTransferService(this.app, this.yjsService, this.settings, this.s3SyncService);
         logger.info('File Transfer service initialized');
 
         // UI & Commands
@@ -381,8 +398,21 @@ export default class P2PSyncPlugin extends Plugin {
         }
 
         this.fileTransferService.setupProviderActions();
+        this.configSharingService.setupProviderActions(); // Setup config sharing actions
         this.yjsService.refreshPeerList();
         logger.info('--- connect() complete ---');
+    }
+
+    async requestConfigFromPeer(peerClientId: number) {
+        if (this.configSharingService) {
+            await this.configSharingService.requestConfig(peerClientId);
+        }
+    }
+
+    async shareConfigWithPeer(peerClientId: number) {
+        if (this.configSharingService) {
+            await this.configSharingService.shareConfig(peerClientId);
+        }
     }
 
     scheduleReconnect(roomName: string) {

@@ -3,6 +3,7 @@ import { logger } from './logger.service';
 import * as Y from 'yjs';
 import { YjsService } from './yjs.service';
 import { P2PSettings } from '../settings';
+import { S3SyncService } from './s3-sync.service';
 
 interface FileMetadata {
     hash: string;
@@ -25,7 +26,8 @@ export class FileTransferService {
     constructor(
         private app: App,
         private yjs: YjsService,
-        private settings: P2PSettings
+        private settings: P2PSettings,
+        private s3Sync: S3SyncService
     ) {
         this.fileRegistry = this.yjs.ydoc.getMap('file-registry');
         this.cacheDir = `${this.app.vault.adapter.getResourcePath('.').split('?')[0]}/.obsidian/plugins/obsidian-plugin-p2p/.transfer-cache`;
@@ -240,8 +242,25 @@ export class FileTransferService {
             }
         }
 
+        // --- S3 Fallback ---
+        if (this.settings.enableS3Sync && this.s3Sync) {
+            logger.info(`[FileTransfer] No P2P owners online. Attempting S3 download for ${metadata.name} (${metadata.hash})`);
+            this.pendingDownloads.add(metadata.hash);
+            this.s3Sync.downloadAsset(metadata.hash).then((data) => {
+                if (data) {
+                    this.handleFileChunk(data, 's3-system', { hash: metadata.hash });
+                } else {
+                    logger.warn(`[FileTransfer] S3 download failed for ${metadata.hash}`);
+                    this.pendingDownloads.delete(metadata.hash);
+                }
+            }).catch(e => {
+                logger.error(`[FileTransfer] S3 download error for ${metadata.hash}`, e);
+                this.pendingDownloads.delete(metadata.hash);
+            });
+            return;
+        }
 
-        logger.info(`[FileTransfer] No available owners found for ${metadata.name}`);
+        logger.info(`[FileTransfer] No available owners or S3 backups found for ${metadata.name}`);
     }
 
     /**
@@ -285,6 +304,15 @@ export class FileTransferService {
                 }
             } else {
                 this.fileRegistry.set(hash, metadata);
+            }
+
+            // --- S3 Backup ---
+            if (this.settings.enableS3Sync && this.s3Sync) {
+                this.s3Sync.uploadAsset(new Uint8Array(arrayBuffer), file.extension).then((s3Hash) => {
+                    if (s3Hash) logger.info(`[FileTransfer] File ${file.path} backed up to S3 (hash: ${s3Hash})`);
+                }).catch(e => {
+                    logger.error(`[FileTransfer] S3 backup failed for ${file.path}`, e);
+                });
             }
 
             logger.info(`[FileTransfer] Registered local file: ${file.path} (${hash})`);
