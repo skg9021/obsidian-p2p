@@ -11,6 +11,7 @@ export class S3SyncService {
     private s3Client: S3Client | null = null;
     private vaultId: string | null = null;
     private snapshotInterval: any = null;
+    private lastUploadedHash: string | null = null;
 
     // Observer event for when a snapshot successfully completes
     public onSnapshotSuccess?: () => Promise<void>;
@@ -20,7 +21,7 @@ export class S3SyncService {
         private yjsService: YjsService,
         private securityService: SecurityService,
         private leaderElectionService: LeaderElectionService
-    ) {}
+    ) { }
 
     async initialize() {
         if (!this.settings.s3Endpoint || !this.settings.s3AccessKeyId || !this.settings.s3SecretAccessKey || !this.settings.s3BucketName) {
@@ -50,6 +51,8 @@ export class S3SyncService {
 
             // Initial Bootstrap logic (Warm Layer catchup)
             await this.bootstrapFromS3();
+
+            this.lastUploadedHash = localStorage.getItem(`p2p-s3-last-hash-${this.vaultId}`);
 
             // Set up snapshot loop (Leader only)
             this.setupSnapshotLoop();
@@ -121,7 +124,11 @@ export class S3SyncService {
                     (response.LastModified?.getTime() || Date.now()).toString()
                 );
 
-                logger.info(`[S3Sync] Successfully bootstrapped Y.Doc from S3 snapshot (${byteArray.length} bytes)`);
+                const hash = await this.hashAsset(byteArray);
+                this.lastUploadedHash = hash;
+                localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
+
+                logger.info(`[S3Sync] Successfully bootstrapped Y.Doc from S3 snapshot (${byteArray.length} bytes, hash: ${hash.substring(0, 8)})`);
             }
         } catch (e: any) {
             if (e.name === 'NoSuchKey') {
@@ -161,7 +168,11 @@ export class S3SyncService {
                     ContentType: 'application/octet-stream'
                 }));
 
-                logger.info(`[S3Sync] Pending snapshot retry succeeded (${stateVector.length} bytes)`);
+                const hash = await this.hashAsset(stateVector);
+                this.lastUploadedHash = hash;
+                localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
+
+                logger.info(`[S3Sync] Pending snapshot retry succeeded (${stateVector.length} bytes, hash: ${hash.substring(0, 8)})`);
             } catch (error) {
                 logger.error('[S3Sync] Pending snapshot retry failed:', error);
             }
@@ -177,6 +188,13 @@ export class S3SyncService {
 
         try {
             const stateVector = Y.encodeStateAsUpdate(this.yjsService.ydoc);
+            const currentHash = await this.hashAsset(stateVector);
+
+            if (!force && currentHash === this.lastUploadedHash) {
+                logger.info('[S3Sync] No changes detected in Y.Doc state since last snapshot. Skipping upload.');
+                return;
+            }
+
             const key = `${this.vaultId}/state/latest.yjs`;
 
             const command = new PutObjectCommand({
@@ -188,10 +206,12 @@ export class S3SyncService {
 
             await this.s3Client.send(command);
 
-            // Update the checkpoint timestamp
+            // Update the checkpoint timestamp and hash
+            this.lastUploadedHash = currentHash;
             localStorage.setItem(`p2p-s3-checkpoint-${this.vaultId}`, Date.now().toString());
+            localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, currentHash);
 
-            logger.info(`[S3Sync] Successfully uploaded snapshot to S3 (${stateVector.length} bytes)`);
+            logger.info(`[S3Sync] Successfully uploaded snapshot to S3 (${stateVector.length} bytes, hash: ${currentHash.substring(0, 8)})`);
 
             // Notify observers that an S3 snapshot completed successfully
             if (this.onSnapshotSuccess) {
@@ -390,7 +410,7 @@ export class S3SyncService {
         if (!this.s3Client) {
             throw new Error('S3 client is not initialized. Please check your credentials and Enable S3 Sync.');
         }
-        
+
         try {
             // Attempt to list up to 1 object to verify bucket access and credentials
             const command = new ListObjectsV2Command({
