@@ -96,11 +96,20 @@ export class ObsidianHttpHandler {
                 responseHeaders[key.toLowerCase()] = String(value);
             }
 
+            // AWS SDK expects the response body to be a Web Stream (ReadableStream) or Blob.
+            // requestUrl gives us an ArrayBuffer. Wrap it in a ReadableStream.
+            const streamBody = new ReadableStream({
+                start(controller) {
+                    controller.enqueue(new Uint8Array(res.arrayBuffer));
+                    controller.close();
+                }
+            });
+
             return {
                 response: new HttpResponse({
                     headers: responseHeaders,
                     statusCode: res.status,
-                    body: new Uint8Array(res.arrayBuffer),
+                    body: streamBody,
                 }),
             };
         } catch (error: any) {
