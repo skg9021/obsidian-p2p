@@ -60,9 +60,12 @@ export class ConfigSharingService {
 
     async requestConfig(peerClientId: number) {
         const providerName = this.yjs.getClientProvider(peerClientId);
+        const peerId = this.yjs.getClientIdPeerId(peerClientId);
+        logger.debug(`[ConfigSharing] requestConfig for client ${peerClientId}, resolved provider: ${providerName}, peerId: ${peerId}. Available actions: ${Object.keys(this.actions).join(', ')}`);
+
         if (providerName && this.actions[providerName]) {
             new Notice(`Requesting configuration from peer...`);
-            this.actions[providerName].sendReq(true, null); // Broadcast request to the provider
+            this.actions[providerName].sendReq(true, peerId); // Send to specific peer if found
         } else {
             new Notice(`Peer not reachable for config sharing.`);
         }
@@ -70,9 +73,11 @@ export class ConfigSharingService {
 
     async shareConfig(peerClientId: number) {
         const providerName = this.yjs.getClientProvider(peerClientId);
+        logger.debug(`[ConfigSharing] shareConfig for client ${peerClientId}, resolved provider: ${providerName}. Available actions: ${Object.keys(this.actions).join(', ')}`);
+
         if (providerName && this.actions[providerName]) {
             // Find the remote peer ID from clientID
-            const peerId = this.yjs.getClientIdPeerId(peerClientId); // We need this helper
+            const peerId = this.yjs.getClientIdPeerId(peerClientId);
             await this.sendConfig(peerId, providerName);
         } else {
             new Notice(`Peer not reachable for config sharing.`);

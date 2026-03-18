@@ -107,7 +107,7 @@ export class PeerState {
                 awarenessProtocol.applyAwarenessUpdate(
                     this.awareness,
                     decoding.readVarUint8Array(decoder),
-                    this.room, // origin — so mqtt-strategy can attribute this peer to this provider
+                    { room: this.room, peerId: this.remotePeerId }, // Structured origin
                 );
                 break;
             }

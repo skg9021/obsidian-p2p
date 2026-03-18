@@ -3,6 +3,7 @@ export interface PeerInfo {
     ip?: string;
     port?: number;
     clientId: number;
+    peerId?: string; // Trystero/Signaling ID
     source: 'local' | 'internet' | 'both' | 'unknown';
     isHost?: boolean;
 }

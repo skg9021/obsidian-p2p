@@ -110,12 +110,19 @@ export class YjsService {
     }
 
     /** 
-     * Helper to get the signaling/WebRTC peer ID for a given Yjs client ID 
+     * Helper to get the signaling/WebRTC peer ID for a given Yjs client ID.
+     * Looks up the corresponding strategy and retrieves its provider-specific peerId.
      */
     getClientIdPeerId(clientId: number): string | null {
-        const state = this.awareness.getStates().get(clientId);
-        // @ts-ignore
-        return state?.peerId || null;
+        const providerName = this.getClientProvider(clientId);
+        if (!providerName) return null;
+
+        const strategy = this.providerManager.getStrategy(providerName);
+        if (!strategy) return null;
+
+        const peers = strategy.getPeers();
+        const peer = peers.find(p => p.clientId === clientId);
+        return peer?.peerId || null;
     }
 
     // ─── Lifecycle ──────────────────────────────────────────────

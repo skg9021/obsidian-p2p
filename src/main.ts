@@ -253,6 +253,9 @@ export default class P2PSyncPlugin extends Plugin {
             }
 
             this.connectedClients = peers;
+            if (this.configSharingService) {
+                this.configSharingService.setupProviderActions();
+            }
             if (this.settingsTab) this.settingsTab.updatePeerList();
         };
 
