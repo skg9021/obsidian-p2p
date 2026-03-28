@@ -19,10 +19,10 @@ export class QRCodeModal extends Modal {
         contentEl.createEl('h2', { text: 'Local Network Connection' });
 
         // Ensure host is running or promote to host
-        if (!this.plugin.localNetworkHostElection.isLocalHost) {
-            const roomName = await this.plugin.getRoomName();
-            await this.plugin.localNetworkHostElection.promoteToHost(roomName);
-            if (!this.plugin.localNetworkHostElection.isLocalHost) {
+        if (!this.plugin.localHostElection.isLocalHost) {
+            const roomName = this.plugin.getRoomName();
+            await this.plugin.localHostElection.promoteToHost(roomName);
+            if (!this.plugin.localHostElection.isLocalHost) {
                 contentEl.createEl('p', { text: 'Failed to start local signaling server. Cannot show QR code.', cls: 'error' });
                 return;
             }
@@ -147,8 +147,8 @@ export class QRScannerModal extends Modal {
                 await this.plugin.saveSettingsDebounced();
 
                 new Notice('Connection details received! Connecting...');
-                const roomName = await this.plugin.getRoomName();
-                this.plugin.localNetworkHostElection.connectLocalClient(payload.url, roomName);
+                const roomName = this.plugin.getRoomName();
+                this.plugin.localHostElection.connectLocalClient(payload.url, roomName);
                 this.close();
             } else {
                 new Notice('Invalid QR code format.');
@@ -231,8 +231,8 @@ export class ManualConnectModal extends Modal {
                         await this.plugin.saveSettingsDebounced();
 
                         new Notice('Connecting to Host...');
-                        const roomName = await this.plugin.getRoomName();
-                        this.plugin.localNetworkHostElection.connectLocalClient(url, roomName);
+                        const roomName = this.plugin.getRoomName();
+                        this.plugin.localHostElection.connectLocalClient(url, roomName);
                         this.close();
                     } catch (e) {
                         logger.error('Failed to connect manually', e);

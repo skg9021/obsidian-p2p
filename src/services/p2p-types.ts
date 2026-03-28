@@ -1,11 +1,11 @@
 export interface PeerInfo {
+    id: string; // Loro PeerIdStr
     name: string;
     ip?: string;
     port?: number;
-    clientId: number;
-    peerId?: string; // Trystero/Signaling ID
     source: 'local' | 'internet' | 'both' | 'unknown';
     isHost?: boolean;
+    peerId?: string; // Trystero/Signaling ID (often same as Loro PeerId if we set it)
 }
 
 export interface PeerState {

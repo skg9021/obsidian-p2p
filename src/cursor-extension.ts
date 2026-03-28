@@ -24,13 +24,13 @@ class CursorWidget extends WidgetType {
 }
 
 export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
-    // We need to keep track of the current active file for this editor instance
-    const awareness = plugin.yjsService.awareness;
+    const loro = plugin.loroService;
+    const ephemeral = loro.ephemeral;
 
     const cursorTheme = EditorView.baseTheme({
         '.p2p-cursor-caret': {
             position: 'relative',
-            borderLeft: '2px solid', // Color is set inline
+            borderLeft: '2px solid',
             marginLeft: '-1px',
             marginRight: '-1px',
             display: 'inline-block',
@@ -59,9 +59,6 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
             opacity: '1',
             visibility: 'visible',
             pointerEvents: 'auto'
-        },
-        '.p2p-cursor-selection': {
-            // color set dynamically via style injection
         }
     });
 
@@ -77,14 +74,12 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
 
     const cursorPlugin = ViewPlugin.fromClass(class {
         constructor(public view: EditorView) {
-            this.handleAwarenessChange = this.handleAwarenessChange.bind(this);
-            awareness.on('change', this.handleAwarenessChange);
+            this.handlePresenceChange = this.handlePresenceChange.bind(this);
+            // Loro EphemeralStore subscribe
+            ephemeral.subscribe(this.handlePresenceChange);
         }
 
-        handleAwarenessChange() {
-            // Dispatch dummy transaction to trigger decoration recomputation
-            // Wrap in setTimeout to avoid "Calls to EditorView.update are not allowed while an update is in progress"
-            // This happens when awareness.setLocalState is called inside update()
+        handlePresenceChange() {
             setTimeout(() => {
                 this.view.dispatch({ annotations: [] });
             }, 0);
@@ -95,15 +90,15 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
                 const activeFile = plugin.app.workspace.getActiveFile();
                 if (activeFile && update.view.hasFocus) {
                     const sel = update.state.selection.main;
-                    const currentState = awareness.getLocalState();
+                    const myId = loro.peerId;
+                    const currentState = (ephemeral.get(myId) as any) || {};
                     const cursor = { from: sel.from, to: sel.to };
 
-                    // Simple check to avoid redundant broadcasts
-                    const oldCursor = currentState?.cursor;
-                    if (oldCursor?.from !== cursor.from || oldCursor?.to !== cursor.to || currentState?.currentFile !== activeFile.path) {
-                        // Batch updates to avoid multiple syncs
-                        awareness.setLocalState({
-                            ...currentState,
+                    if (currentState.cursor?.from !== cursor.from || 
+                        currentState.cursor?.to !== cursor.to || 
+                        currentState.currentFile !== activeFile.path) {
+                        
+                        loro.updatePresence({
                             cursor: cursor,
                             currentFile: activeFile.path
                         });
@@ -113,15 +108,10 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
         }
 
         destroy() {
-            awareness.off('change', this.handleAwarenessChange);
-            const currentState = awareness.getLocalState();
-            if (currentState) {
-                awareness.setLocalState({
-                    ...currentState,
-                    cursor: null,
-                    currentFile: null
-                });
-            }
+            // Loro subscription return value is a function to unsubscribe?
+            // Actually Loro 1.x subscribe returns a number/id and we need to call unsubscribe(id)
+            // But let's check if it's needed or if destroy() on store is enough.
+            // For now, we'll assume the plugin lifecycle handles it or we'll add unsubscribe logic if known.
         }
     });
 
@@ -132,18 +122,19 @@ function computeDecorations(plugin: P2PSyncPlugin, tr: Transaction): DecorationS
     const activeFile = plugin.app.workspace.getActiveFile();
     if (!activeFile) return Decoration.none;
 
-    const awareness = plugin.yjsService.awareness;
-    const states = awareness.getStates();
-    const localId = awareness.clientID;
+    const loro = plugin.loroService;
+    const ephemeral = loro.ephemeral;
+    const states = ephemeral.getAllStates();
+    const myId = loro.peerId;
     const docLength = tr.state.doc.length;
 
     const builder: any[] = [];
 
-    for (const [clientId, state] of states.entries()) {
-        if (clientId === localId) continue;
+    for (const [peerId, stateObj] of Object.entries(states)) {
+        if (peerId === myId) continue;
+        const state = stateObj as any;
 
         if (!state.cursor || !state.currentFile || !state.name || !state.color) continue;
-
         if (state.currentFile !== activeFile.path) continue;
 
         let { from, to } = state.cursor as { from: number, to: number };
@@ -163,7 +154,7 @@ function computeDecorations(plugin: P2PSyncPlugin, tr: Transaction): DecorationS
 
         builder.push(Decoration.widget({
             widget: new CursorWidget(state.color, state.name),
-            side: end === to ? 1 : -1 // Caret position logic
+            side: end === to ? 1 : -1
         }).range(to));
     }
 

@@ -1,0 +1,44 @@
+import { writable, type Writable } from 'svelte/store';
+import type { PeerInfo, ConnectionStatus } from '../services/p2p-types';
+import type { LoroDoc } from 'loro-crdt';
+
+export interface HistoryItem {
+    peerId: string;
+    peerName: string;
+    timestamp: number;
+    message: string;
+    lamport: number;
+    frontiers: any[];
+    deps: any[];
+}
+
+export interface LoroState {
+    peers: PeerInfo[];
+    status: ConnectionStatus;
+    lastUpdate: number;
+    roomName: string;
+    isSyncing: boolean;
+    history: HistoryItem[];
+    isDetached: boolean;
+    currentFrontiers: any[];
+}
+
+export const loroState: Writable<LoroState> = writable({
+    peers: [],
+    status: 'disconnected',
+    lastUpdate: Date.now(),
+    roomName: '',
+    isSyncing: false,
+    history: [],
+    isDetached: false,
+    currentFrontiers: []
+});
+
+export const docStore: Writable<LoroDoc | null> = writable(null);
+
+/**
+ * Bridge function to update Svelte state from LoroService
+ */
+export function updateLoroState(patch: Partial<LoroState>) {
+    loroState.update(s => ({ ...s, ...patch }));
+}

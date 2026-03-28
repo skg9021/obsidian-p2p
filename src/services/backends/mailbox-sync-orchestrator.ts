@@ -1,27 +1,25 @@
-import * as Y from 'yjs';
+import { LoroDoc } from 'loro-crdt';
 import { MailboxBackend } from './mailbox-backend.interface';
 import { logger } from '../logger.service';
 
 /**
- * Orchestrates batched push/pull between a Y.Doc and a MailboxBackend.
+ * Orchestrates batched push/pull between a LoroDoc and a MailboxBackend.
  *
- * Instead of pushing every individual Y.Doc update immediately, this service:
- * 1. Accumulates updates in a buffer
- * 2. Flushes the merged buffer as a single delta every `flushIntervalMs` (default: 60s)
+ * Instead of pushing every individual Loro update immediately, this service:
+ * 1. Tracks frontiers of last successful flush
+ * 2. Flushes the delta since last frontiers every `flushIntervalMs` (default: 60s)
  * 3. On boot, performs a single pull to catch up on missed deltas
- * 4. Applies rolling trim when S3 is disabled (Mailbox-only limited mode)
- *
- * Design Pattern: Mediator — coordinates interaction between Y.Doc and MailboxBackend
- * without either knowing about the other's batching strategy.
  */
 export class MailboxSyncOrchestrator {
-    private updateBuffer: Uint8Array[] = [];
     private flushTimer: ReturnType<typeof setInterval> | null = null;
     private idleTimer: ReturnType<typeof setTimeout> | null = null;
     private maxDelayTimer: ReturnType<typeof setTimeout> | null = null;
-    private updateHandler: ((update: Uint8Array, origin: any) => void) | null = null;
     private lastCursorKey: string;
     private lastTrimCheck: number = 0;
+    
+    /** Frontiers of the document at the time of the last successful flush */
+    private lastFlushedFrontiers: any = null;
+    private hasPendingUpdates: boolean = false;
 
     /** Rolling trim threshold in bytes (default: 50MB) */
     private readonly trimThresholdBytes: number;
@@ -29,7 +27,7 @@ export class MailboxSyncOrchestrator {
 
     constructor(
         private backend: MailboxBackend,
-        private ydoc: Y.Doc,
+        private doc: LoroDoc,
         private peerId: string,
         private options: {
             /** Flush interval in ms (default: 60000 = 60s) */
@@ -51,28 +49,30 @@ export class MailboxSyncOrchestrator {
     }
 
     /**
-     * Start listening to Y.Doc updates and begin the periodic flush timer.
+     * Start listening to Loro updates and begin the periodic flush timer.
      */
     start(): void {
         const flushMs = this.options.flushIntervalMs ?? 60_000;
         const idleMs = this.options.idleTimeoutMs ?? 5_000;
 
-        // Listen for local Y.Doc updates (skip remote origins)
-        this.updateHandler = (update: Uint8Array, origin: any) => {
-            if (origin === 'mailbox-catchup' || origin === 'firebase' || origin === 's3-bootstrap') return;
+        // Initialize lastFlushedFrontiers with current state
+        this.lastFlushedFrontiers = this.doc.frontiers();
 
-            this.updateBuffer.push(update);
+        // Listen for local Loro updates
+        this.doc.subscribe(event => {
+            if (event.by === 'local') {
+                this.hasPendingUpdates = true;
 
-            // 1. Idle timer — flush after `idleMs` of inactivity
-            if (this.idleTimer) clearTimeout(this.idleTimer);
-            this.idleTimer = setTimeout(() => this.flush(), idleMs);
+                // 1. Idle timer — flush after `idleMs` of inactivity
+                if (this.idleTimer) clearTimeout(this.idleTimer);
+                this.idleTimer = setTimeout(() => this.flush(), idleMs);
 
-            // 2. Max delay timer — ensure we flush at least every `flushMs` during continuous activity
-            if (!this.maxDelayTimer) {
-                this.maxDelayTimer = setTimeout(() => this.flush(), flushMs);
+                // 2. Max delay timer — ensure we flush at least every `flushMs` during continuous activity
+                if (!this.maxDelayTimer) {
+                    this.maxDelayTimer = setTimeout(() => this.flush(), flushMs);
+                }
             }
-        };
-        this.ydoc.on('update', this.updateHandler);
+        });
 
         logger.info(`[MailboxOrchestrator] Started (max delay ${flushMs / 1000}s, idle timeout ${idleMs / 1000}s)`);
     }
@@ -92,19 +92,20 @@ export class MailboxSyncOrchestrator {
                 return;
             }
 
-            this.ydoc.transact(() => {
-                for (const d of deltas) {
-                    try {
-                        const binary = Uint8Array.from(atob(d.delta), c => c.charCodeAt(0));
-                        Y.applyUpdate(this.ydoc, binary, 'mailbox-catchup');
-                    } catch (e) {
-                        logger.error(`[MailboxOrchestrator] Failed to apply delta ${d.id}:`, e);
-                    }
+            for (const d of deltas) {
+                try {
+                    const binary = Uint8Array.from(atob(d.delta), c => c.charCodeAt(0));
+                    this.doc.import(binary);
+                } catch (e) {
+                    logger.error(`[MailboxOrchestrator] Failed to apply delta ${d.id}:`, e);
                 }
-            }, 'mailbox-catchup');
+            }
 
             const lastId = deltas[deltas.length - 1].id;
             localStorage.setItem(this.lastCursorKey, lastId);
+            
+            // Sync our flush pointer to what we just caught up to
+            this.lastFlushedFrontiers = this.doc.frontiers();
 
             logger.info(`[MailboxOrchestrator] Catch-up complete: ${deltas.length} deltas applied (cursor: ${lastId})`);
         } catch (error) {
@@ -113,10 +114,9 @@ export class MailboxSyncOrchestrator {
     }
 
     /**
-     * Flush the accumulated update buffer to the backend as a single merged delta.
+     * Flush the accumulated delta to the backend.
      */
     async flush(): Promise<void> {
-        // Clear all timers whenever a flush is triggered (reactive or periodic)
         if (this.idleTimer) {
             clearTimeout(this.idleTimer);
             this.idleTimer = null;
@@ -126,25 +126,33 @@ export class MailboxSyncOrchestrator {
             this.maxDelayTimer = null;
         }
 
-        if (this.updateBuffer.length === 0) return;
+        if (!this.hasPendingUpdates) return;
 
-        // Merge all buffered updates into one
-        const merged = Y.mergeUpdates(this.updateBuffer);
-        this.updateBuffer = [];
+        // Export the delta since last successful flush
+        const update = this.doc.export({ mode: 'update', from: this.lastFlushedFrontiers });
+        if (update.length === 0) {
+            this.hasPendingUpdates = false;
+            return;
+        }
+
+        // Capture current frontiers to mark as flushed IF the push succeeds
+        const currentFrontiers = this.doc.frontiers();
 
         // Base64 encode
         let binaryString = '';
-        for (let i = 0; i < merged.length; i++) {
-            binaryString += String.fromCharCode(merged[i]);
+        for (let i = 0; i < update.length; i++) {
+            binaryString += String.fromCharCode(update[i]);
         }
         const base64 = btoa(binaryString);
 
         try {
             await this.backend.pushDelta(base64, this.peerId);
-            logger.debug(`[MailboxOrchestrator] Flushed ${merged.length} bytes as single delta`);
+            logger.debug(`[MailboxOrchestrator] Flushed ${update.length} bytes as single delta`);
 
-            // Rolling trim check (only when S3 is off and this peer is leader)
-            // Throttled: Only check once per hour to avoid expensive pullDeltas(null)
+            this.lastFlushedFrontiers = currentFrontiers;
+            this.hasPendingUpdates = false;
+
+            // Rolling trim check
             const shouldCheckTrim = !this.options.s3Enabled &&
                 this.options.isLeader() &&
                 (Date.now() - this.lastTrimCheck > this.TRIM_CHECK_INTERVAL);
@@ -153,28 +161,21 @@ export class MailboxSyncOrchestrator {
                 await this.checkRollingTrim();
             }
         } catch (error) {
-            // Re-buffer the merged update on failure so it's retried next flush
-            this.updateBuffer.push(merged);
             logger.error('[MailboxOrchestrator] Flush failed, will retry:', error);
+            // We don't clear hasPendingUpdates, so it will retry next time a timer fires
+            // or next time a local change happens.
         }
     }
 
-    /**
-     * Rolling trim for Mailbox-only mode (S3 OFF).
-     * When accumulated stream data exceeds the threshold, trim the oldest 50%.
-     */
     private async checkRollingTrim(): Promise<void> {
         this.lastTrimCheck = Date.now();
         try {
-            // Pull all entries to estimate size
             const allDeltas = await this.backend.pullDeltas(null);
             if (allDeltas.length === 0) return;
 
-            // Estimate total size (base64 chars ≈ bytes for estimation)
             const totalSize = allDeltas.reduce((sum, d) => sum + d.delta.length, 0);
 
             if (totalSize > this.trimThresholdBytes) {
-                // Trim oldest 50%
                 const midpoint = Math.floor(allDeltas.length / 2);
                 const trimUpToId = allDeltas[midpoint].id;
                 await this.backend.purge(trimUpToId);
@@ -185,11 +186,7 @@ export class MailboxSyncOrchestrator {
         }
     }
 
-    /**
-     * Force flush and stop all timers/listeners.
-     */
     async destroy(): Promise<void> {
-        // Final flush before shutdown
         await this.flush();
 
         if (this.idleTimer) {
@@ -199,10 +196,6 @@ export class MailboxSyncOrchestrator {
         if (this.maxDelayTimer) {
             clearTimeout(this.maxDelayTimer);
             this.maxDelayTimer = null;
-        }
-        if (this.updateHandler) {
-            this.ydoc.off('update', this.updateHandler);
-            this.updateHandler = null;
         }
 
         logger.info('[MailboxOrchestrator] Destroyed');

@@ -5,6 +5,8 @@ import process from "process";
 import builtins from "builtin-modules";
 import fs from "fs";
 import path from "path";
+import esbuildSvelte from "esbuild-svelte";
+import { sveltePreprocess } from "svelte-preprocess";
 
 const banner =
     `/*
@@ -21,10 +23,32 @@ const copyStylesPlugin = {
     setup(build) {
         build.onEnd(() => {
             try {
-                fs.copyFileSync('src/styles.css', 'styles.css');
-                console.log('Copied src/styles.css to styles.css');
+                if (fs.existsSync('src/styles.css')) {
+                    fs.copyFileSync('src/styles.css', 'styles.css');
+                    console.log('Copied src/styles.css to styles.css');
+                }
             } catch (e) {
                 console.error('Failed to copy styles.css:', e);
+            }
+        });
+    },
+};
+
+// Plugin to copy Loro WASM to root
+const copyLoroWasmPlugin = {
+    name: 'copy-loro-wasm',
+    setup(build) {
+        build.onEnd(() => {
+            try {
+                const wasmSource = path.resolve('node_modules/loro-crdt/nodejs/loro_wasm_bg.wasm');
+                if (fs.existsSync(wasmSource)) {
+                    fs.copyFileSync(wasmSource, 'loro_wasm_bg.wasm');
+                    console.log('Copied loro-crdt WASM to loro_wasm_bg.wasm');
+                } else {
+                    console.warn('loro-crdt WASM not found at:', wasmSource);
+                }
+            } catch (e) {
+                console.error('Failed to copy loro.wasm:', e);
             }
         });
     },
@@ -62,19 +86,21 @@ const context = await esbuild.context({
         "@codemirror/view",
         ...builtins],
     format: "cjs",
-    target: "es2020",
+    target: "es2022",
     logLevel: "info",
     sourcemap: prod ? false : "inline",
     treeShaking: true,
     outfile: "main.js",
     plugins: [
+        esbuildSvelte({
+            compilerOptions: { css: "external" },
+            preprocess: sveltePreprocess(),
+        }),
         copyStylesPlugin,
+        copyLoroWasmPlugin,
         {
             name: 'ws-node-resolution',
             setup(build) {
-                // Force 'ws' to resolve to index.js instead of browser.js
-                // We mark it as NOT external so it gets bundled, but we must use the correct file.
-                // Since this runs in node environment for build, we can use require.resolve
                 const wsPath = require('path').resolve('node_modules/ws/index.js');
                 build.onResolve({ filter: /^ws$/ }, (args) => {
                     return { path: wsPath };
@@ -82,48 +108,27 @@ const context = await esbuild.context({
             },
         },
         {
-            name: 'y-webrtc-trystero-resolution',
+            name: 'loro-nodejs-resolution',
             setup(build) {
-                // The git install of @winstonfassett/y-webrtc-trystero has no dist/ dir,
-                // so resolve to the source file directly
-                const srcPath = require('path').resolve('node_modules/@winstonfassett/y-webrtc-trystero/src/y-webrtc-trystero.js');
-                build.onResolve({ filter: /^@winstonfassett\/y-webrtc-trystero$/ }, () => {
-                    return { path: srcPath };
+                const loroNodePath = require('path').resolve('node_modules/loro-crdt/nodejs/index.js');
+                build.onResolve({ filter: /^loro-crdt$/ }, () => {
+                    return { path: loroNodePath };
                 });
             },
         },
         {
             name: 'trystero-mqtt-patch',
             setup(build) {
-                // Use patched mqtt.js that passes credentials directly to mqtt.connect()
-                // instead of relying on URL credential parsing
                 const patchedPath = require('path').resolve('src/mqtt-patched.ts');
                 build.onResolve({ filter: /^trystero\/mqtt$/ }, () => {
                     return { path: patchedPath };
                 });
-                // Resolve trystero internal modules needed by our patched mqtt.js
                 build.onResolve({ filter: /^trystero\/src\/strategy\.js$/ }, () => {
                     return { path: require('path').resolve('node_modules/trystero/src/strategy.js') };
                 });
                 build.onResolve({ filter: /^trystero\/src\/utils\.js$/ }, () => {
                     return { path: require('path').resolve('node_modules/trystero/src/utils.js') };
                 });
-            },
-        },
-        {
-            name: 'deduplicate-yjs',
-            setup(build) {
-                // Force all imports of yjs, y-protocols, and lib0 to resolve to
-                // the same copy, preventing "Yjs was already imported" warnings
-                const yjsPath = require.resolve('yjs');
-                const yProtocolsSyncPath = require.resolve('y-protocols/sync');
-                const yProtocolsAwarenessPath = require.resolve('y-protocols/awareness');
-                const yProtocolsAuthPath = require.resolve('y-protocols/auth');
-
-                build.onResolve({ filter: /^yjs$/ }, () => ({ path: yjsPath }));
-                build.onResolve({ filter: /^y-protocols\/sync$/ }, () => ({ path: yProtocolsSyncPath }));
-                build.onResolve({ filter: /^y-protocols\/awareness$/ }, () => ({ path: yProtocolsAwarenessPath }));
-                build.onResolve({ filter: /^y-protocols\/auth$/ }, () => ({ path: yProtocolsAuthPath }));
             },
         }
     ],

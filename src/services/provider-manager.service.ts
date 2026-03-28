@@ -1,7 +1,7 @@
-
 import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy.interface';
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
+import type { LoroDoc, EphemeralStore } from 'loro-crdt';
 
 export class ProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -28,6 +28,15 @@ export class ProviderManager {
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
     constructor() { }
+
+    /**
+     * Initialize strategies with the Loro document.
+     */
+    public initialize(doc: LoroDoc, ephemeral: EphemeralStore) {
+        this.strategies.forEach(strategy => {
+            strategy.initialize(doc, ephemeral);
+        });
+    }
 
     registerStrategy(strategy: ConnectionStrategy) {
         if (this.strategies.has(strategy.id)) {
@@ -100,46 +109,56 @@ export class ProviderManager {
         return this.aggregatedPeers;
     }
 
+    public getPeerProvider(peerId: string) {
+        // Return the provider associated with the peer if available
+        // This is used for custom actions like config sharing
+        for (const strategy of this.strategies.values()) {
+            const provider = strategy.provider;
+            if (provider && provider.hasPeer(peerId)) {
+                return provider;
+            }
+        }
+        return null;
+    }
+
     /**
      * Aggregates peers from all strategies and merges duplicate clients.
      * Determines 'source' (local, internet, both) based on which strategies see the client.
      */
     private recalculateAggregatedPeers() {
-        // Map of ClientID -> Set of StrategyIds that see this client
-        const clientNoticedBy = new Map<number, Set<StrategyId>>();
-        // Map of ClientID -> Basic Peer Info (name, ip, isHost) - keep latest
-        const clientData = new Map<number, Omit<PeerInfo, 'source'>>();
+        // Map of PeerId -> Set of StrategyIds that see this client
+        const peerNoticedBy = new Map<string, Set<StrategyId>>();
+        // Map of PeerId -> Basic Peer Info (name, ip, isHost) - keep latest
+        const peerData = new Map<string, Omit<PeerInfo, 'source'>>();
 
         this.strategies.forEach((strategy, strategyId) => {
             const strategyPeers = strategy.getPeers();
             strategyPeers.forEach(peer => {
-                if (!clientNoticedBy.has(peer.clientId)) {
-                    clientNoticedBy.set(peer.clientId, new Set());
+                if (!peerNoticedBy.has(peer.id)) {
+                    peerNoticedBy.set(peer.id, new Set());
                 }
-                clientNoticedBy.get(peer.clientId)?.add(strategyId);
+                peerNoticedBy.get(peer.id)?.add(strategyId);
 
-                // Update basic data (might overwrite, which is usually fine for same client)
-                clientData.set(peer.clientId, {
-                    clientId: peer.clientId,
+                // Update basic data
+                peerData.set(peer.id, {
+                    id: peer.id,
                     name: peer.name,
                     ip: peer.ip,
                     port: peer.port,
-                    isHost: peer.isHost || clientData.get(peer.clientId)?.isHost
+                    isHost: peer.isHost || peerData.get(peer.id)?.isHost
                 });
             });
         });
 
         const newAggregatedList: PeerInfo[] = [];
 
-        clientData.forEach((info, clientId) => {
-            const seenBy = clientNoticedBy.get(clientId);
+        peerData.forEach((info, peerId) => {
+            const seenBy = peerNoticedBy.get(peerId);
             if (!seenBy) return;
 
             let source: PeerInfo['source'] = 'unknown';
             const seenByLocal = seenBy.has('local');
             const seenByMqtt = seenBy.has('mqtt');
-            // Check for standard strategy IDs or generic ones
-            // Assuming 'local' and 'mqtt' are the standard IDs used.
 
             if (seenByLocal && seenByMqtt) {
                 source = 'both';
@@ -148,10 +167,6 @@ export class ProviderManager {
             } else if (seenByMqtt) {
                 source = 'internet';
             } else {
-                // If it's some other strategy (e.g. nostr), we might need a generic fallback
-                // or just default to 'internet' if not explicitly local?
-                // For now, let's just say 'internet' if it's not local, or keep 'unknown'
-                // But the UI expects specific strings.
                 source = 'internet';
             }
 
@@ -165,9 +180,6 @@ export class ProviderManager {
         this.onPeersUpdated(this.aggregatedPeers);
     }
 
-    /**
-     * Recalculates the overall connection status across all strategies.
-     */
     private recalculateAggregatedStatus() {
         let hasConnected = false;
         let hasConnecting = false;
