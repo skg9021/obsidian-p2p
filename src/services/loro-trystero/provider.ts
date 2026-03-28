@@ -35,7 +35,7 @@ export class LoroProvider {
         });
 
         // Use custom message type for Loro updates
-        const [sendUpdate, getUpdate] = this.room.makeAction('loro-update');
+        const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
         
         getUpdate((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
@@ -43,13 +43,10 @@ export class LoroProvider {
             this.log(`Imported update from ${peerId} (${data.byteLength} bytes)`);
         });
 
-        // Subscribe to local doc changes
-        this.doc.subscribe(event => {
-            if (event.by === 'local') {
-                // event.from exists on LoroEventBatch in 1.x
-                const update = this.doc.export({ mode: 'update', from: (event as any).from });
-                sendUpdate(update);
-            }
+        // Subscribe to local doc changes for efficient P2P sync
+        this.doc.subscribeLocalUpdates(update => {
+            if (this.isDestroyed) return;
+            sendUpdate(update);
         });
     }
 
@@ -87,7 +84,7 @@ export class LoroProvider {
     private async syncWithPeer(peerId: string) {
         // Full snapshot exchange on join
         const snapshot = this.doc.export({ mode: 'snapshot' });
-        const [sendSnapshot] = this.room.makeAction('loro-snapshot-req');
+        const [sendSnapshot] = this.room.makeAction('loro-snap');
         sendSnapshot(snapshot, peerId);
     }
 

@@ -1,75 +1,164 @@
 <script lang="ts">
     import { loroState } from './loroStore';
-    const _ = loroState;
-    import { PeerInfo } from '../services/p2p-types';
+    
+    export let plugin: any;
+    export let onLeave: () => void = () => {};
 
-    // Group peers by source
-    $: peers = $loroState.peers;
+    $: peers = $loroState.peers || [];
     $: localPeers = peers.filter(p => p.source === 'local');
-    $: internetPeers = peers.filter(p => p.source === 'internet');
+
+    function getInitials(name: string) {
+        if (!name) return '?';
+        return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
+    }
 </script>
 
-<div class="p2p-room-view">
+<div class="p2p-rooms-container">
+    <div class="p2p-section-header">
+        <span class="p2p-label-sm">Active Channels</span>
+        <span class="p2p-badge mint">{peers.length} ONLINE</span>
+    </div>
+
+    <!-- Development Room Card (Example/Real) -->
+    <div class="p2p-room-card p2p-card">
+        <div class="p2p-card-header">
+            <div class="p2p-room-info">
+                <h4 class="p2p-room-name">{$loroState.roomName || 'Default Vault'}</h4>
+                <div class="p2p-room-status">
+                    <span class="p2p-status-dot"></span>
+                    <span class="p2p-label-sm" style="color: var(--da-secondary)">{peers.length} online</span>
+                </div>
+            </div>
+            <button class="p2p-action-link" on:click={onLeave}>LEAVE</button>
+        </div>
+
+        <div class="p2p-peer-avatars">
+            {#each peers.slice(0, 5) as peer}
+                <div class="p2p-mini-avatar" title={peer.name} style="background-color: var(--da-surface-highest)">
+                    {getInitials(peer.name)}
+                </div>
+            {/each}
+            {#if peers.length > 5}
+                <div class="p2p-mini-avatar more">+{peers.length - 5}</div>
+            {/if}
+        </div>
+    </div>
+
     <section class="p2p-peer-group">
         <h3 class="p2p-group-title">Local Network</h3>
         {#if localPeers.length === 0}
-            <p class="p2p-empty-state">No local peers detected.</p>
+            <div class="p2p-empty-state-mini">Searching for local peers...</div>
         {:else}
             <div class="p2p-peer-list">
                 {#each localPeers as peer}
-                    <div class="p2p-peer-card">
-                        <div class="p2p-peer-info">
-                            <span class="p2p-peer-name">{peer.name || 'Unknown'}</span>
-                            <span class="p2p-mono">{peer.id.slice(0, 8)}...</span>
+                    <div class="p2p-peer-item">
+                        <div class="p2p-avatar-sm">{getInitials(peer.name)}</div>
+                        <div class="p2p-peer-details">
+                            <span class="p2p-peer-name">{peer.name}</span>
+                            <span class="p2p-mono xs">{peer.id.slice(0, 8)}</span>
                         </div>
-                        <div class="p2p-peer-metadata">
-                            {#if peer.isHost}
-                                <span class="p2p-badge server">SERVER</span>
-                            {/if}
-                            <span class="p2p-mono">LAN</span>
-                        </div>
+                        {#if peer.isHost}
+                            <span class="p2p-badge mint">HOST</span>
+                        {/if}
                     </div>
                 {/each}
             </div>
         {/if}
     </section>
 
-    <section class="p2p-peer-group">
-        <h3 class="p2p-group-title">Cloud Mesh (MQTT)</h3>
-        {#if internetPeers.length === 0}
-            <p class="p2p-empty-state">No internet peers detected.</p>
-        {:else}
-            <div class="p2p-peer-list">
-                {#each internetPeers as peer}
-                    <div class="p2p-peer-card">
-                        <div class="p2p-peer-info">
-                            <span class="p2p-peer-name">{peer.name || 'Unknown'}</span>
-                            <span class="p2p-mono">{peer.id.slice(0, 8)}...</span>
-                        </div>
-                        <div class="p2p-peer-metadata">
-                            <span class="p2p-mono">WAN</span>
-                        </div>
-                    </div>
-                {/each}
-            </div>
-        {/if}
-    </section>
+    <button class="p2p-add-room-btn p2p-btn-tertiary" on:click={() => (plugin.app as any).setting.openTabById(plugin.manifest.id)}>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M12 5v14M5 12h14"/></svg>
+        Add new room
+    </button>
 </div>
 
 <style>
-    .p2p-room-view {
+    .p2p-rooms-container {
         display: flex;
         flex-direction: column;
-        gap: var(--da-spacing-4);
-        padding-top: var(--da-spacing-3);
+        height: 100%;
+        gap: var(--da-spacing-6);
+    }
+
+    .p2p-section-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .p2p-room-card {
+        padding: var(--da-spacing-4);
+        border: 1px solid var(--da-outline-ghost);
+    }
+
+    .p2p-card-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        margin-bottom: var(--da-spacing-4);
+    }
+
+    .p2p-room-name {
+        font-size: 1rem;
+        font-weight: 600;
+        margin: 0 0 4px 0;
+        color: var(--da-on-surface);
+    }
+
+    .p2p-room-status {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .p2p-status-dot {
+        width: 6px;
+        height: 6px;
+        background-color: var(--da-secondary);
+        border-radius: 50%;
+        box-shadow: 0 0 8px var(--da-secondary);
+    }
+
+    .p2p-action-link {
+        background: transparent;
+        border: none;
+        color: var(--da-error);
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        cursor: pointer;
+        padding: 0;
+    }
+
+    .p2p-peer-avatars {
+        display: flex;
+        margin-left: 4px;
+    }
+
+    .p2p-mini-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 2px solid var(--da-surface-container);
+        margin-left: -4px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 0.6rem;
+        font-weight: 700;
+        color: var(--da-on-surface-variant);
+    }
+
+    .p2p-mini-avatar.more {
+        background-color: var(--da-surface-high);
     }
 
     .p2p-group-title {
-        font-size: 0.7rem;
+        font-size: 0.65rem;
         text-transform: uppercase;
         letter-spacing: 0.1em;
         color: var(--da-on-surface-variant);
-        margin: 0 0 var(--da-spacing-3) 0;
+        margin: 0 0 12px 0;
         font-weight: 700;
     }
 
@@ -79,72 +168,58 @@
         gap: 8px;
     }
 
-    .p2p-peer-card {
+    .p2p-peer-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px;
+        border-radius: var(--da-radius-sm);
+        transition: background-color 0.2s;
+    }
+
+    .p2p-peer-item:hover {
+        background-color: var(--da-surface-low);
+    }
+
+    .p2p-avatar-sm {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
         background-color: var(--da-surface-container);
-        padding: var(--da-spacing-3);
-        border-radius: var(--da-radius-md);
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        transition: transform 0.2s ease, background-color 0.2s ease;
-        position: relative;
-    }
-
-    .p2p-peer-card:hover {
-        background-color: var(--da-surface-high);
-        transform: translateX(4px);
-    }
-
-    .p2p-peer-card::before {
-        content: '';
-        position: absolute;
-        left: 0;
-        top: 20%;
-        bottom: 20%;
-        width: 2px;
-        background-color: var(--da-secondary);
-        opacity: 0;
-        transition: opacity 0.2s ease;
-    }
-
-    .p2p-peer-card:hover::before {
-        opacity: 1;
-    }
-
-    .p2p-peer-info {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .p2p-peer-name {
-        font-size: 0.9rem;
-        font-weight: 500;
-        color: var(--da-on-surface);
-    }
-
-    .p2p-peer-metadata {
         display: flex;
         align-items: center;
-        gap: 8px;
-    }
-
-    .p2p-badge {
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.65rem;
+        justify-content: center;
+        font-size: 0.6rem;
         font-weight: 700;
     }
 
-    .p2p-badge.server {
-        background-color: var(--da-secondary-container);
-        color: var(--da-secondary);
+    .p2p-peer-details {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
     }
 
-    .p2p-empty-state {
-        font-size: 0.8rem;
+    .p2p-peer-name {
+        font-size: 0.85rem;
+        color: var(--da-on-surface);
+    }
+
+    .p2p-mono.xs {
+        font-size: 0.6rem;
+        opacity: 0.6;
+    }
+
+    .p2p-add-room-btn {
+        margin-top: auto;
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .p2p-empty-state-mini {
+        font-size: 0.75rem;
         color: var(--da-on-surface-variant);
         font-style: italic;
-        margin: 0;
     }
 </style>

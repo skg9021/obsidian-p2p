@@ -33,7 +33,7 @@ export default class P2PSyncPlugin extends Plugin {
         await this.loadSettings();
 
         // 0. Initialize Loro WASM
-        // Loro WASM is now initialized synchronously via esbuild loader
+        // Loro WASM is initialized synchronously via esbuild loader patch
 
         // 1. Core Services Initialization
         this.loroService = new LoroService(this.app, this.settings);
@@ -128,15 +128,32 @@ export default class P2PSyncPlugin extends Plugin {
 
     async activateView() {
         const { workspace } = this.app;
-        let leaf = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR)[0];
-        if (!leaf) {
-            leaf = workspace.getRightLeaf(false);
+        const leaves = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR);
+        
+        if (leaves.length > 0) {
+            const leaf = leaves[0];
+            // If the leaf is visible and active (the user clicked it while it was already open)
+            if (leaf.view.containerEl.isShown() && (workspace as any).activeLeaf === leaf) {
+                // In Obsidian, you usually "collapse" the sidebar split rather than detaching the leaf completely.
+                // However, the ribbon icon toggle behavior usually just hides/shows the view.
+                // A common way to "close" it is to detach if it's a dedicated sidebar leaf, 
+                // or use workspace.rightSplit.collapse() if we're in the right split.
+                if (leaf === workspace.getRightLeaf(false)) {
+                    (workspace as any).rightSplit.collapse();
+                } else {
+                    leaf.detach();
+                }
+            } else {
+                workspace.revealLeaf(leaf);
+            }
+        } else {
+            const leaf = workspace.getRightLeaf(false);
             await leaf.setViewState({
                 type: VIEW_TYPE_P2P_SIDEBAR,
                 active: true,
             });
+            workspace.revealLeaf(leaf);
         }
-        workspace.revealLeaf(leaf);
     }
 
     async initializeP2P() {
