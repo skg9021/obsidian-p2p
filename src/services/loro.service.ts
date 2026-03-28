@@ -51,20 +51,6 @@ export class LoroService {
         });
     }
 
-    /** Initialize Loro WASM - MUST be called before constructor */
-    static async initializeWasm(app: App, manifestDir: string) {
-        try {
-            const wasmPath = `${manifestDir}/loro.wasm`;
-            this.logStatic(`Loading WASM from ${wasmPath}`);
-            const wasmBytes = await app.vault.adapter.readBinary(wasmPath);
-            // Default export in loro-crdt is the init function
-            await (init as any)(wasmBytes);
-            this.logStatic(`Loro WASM initialized successfully`);
-        } catch (e) {
-            logger.error(`[P2P Loro] Failed to initialize WASM:`, e);
-            throw e;
-        }
-    }
 
     private static logStatic(msg: string) {
         logger.debug(`[P2P Loro] ${msg}`);

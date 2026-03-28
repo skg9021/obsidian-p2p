@@ -33,13 +33,7 @@ export default class P2PSyncPlugin extends Plugin {
         await this.loadSettings();
 
         // 0. Initialize Loro WASM
-        try {
-            const manifestDir = this.manifest.dir || '.obsidian/plugins/obsidian-plugin-p2p';
-            await LoroService.initializeWasm(this.app, manifestDir);
-        } catch (e) {
-            new Notice("Failed to initialize Loro WASM. Check console for details.");
-            return;
-        }
+        // Loro WASM is now initialized synchronously via esbuild loader
 
         // 1. Core Services Initialization
         this.loroService = new LoroService(this.app, this.settings);
