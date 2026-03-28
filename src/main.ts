@@ -62,8 +62,15 @@ export default class P2PSyncPlugin extends Plugin {
             (leaf) => new P2PSidebarView(leaf, this)
         );
 
-        this.addRibbonIcon('network', 'Open P2P History', () => {
+        this.addRibbonIcon('history', 'P2P History & Rooms', () => {
             this.activateView();
+        });
+
+        // Command to open sidebar
+        this.addCommand({
+            id: 'open-p2p-history-sidebar',
+            name: 'Open P2P History & Rooms',
+            callback: () => this.activateView()
         });
 
         // Bridge Loro State to Svelte
