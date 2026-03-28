@@ -29,6 +29,8 @@
             (plugin.loroService as any).leaveRoom();
         }
     }
+    // Workaround to retain components
+    [HistoryView, RoomView, NetworkStatus];
 </script>
 
 <div class="p2p-sidebar-container">

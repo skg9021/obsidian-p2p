@@ -11,6 +11,8 @@
         if (!name) return '?';
         return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
     }
+    // Workaround to retain imports
+    loroState;
 </script>
 
 <div class="p2p-rooms-container">
@@ -66,7 +68,7 @@
         {/if}
     </section>
 
-    <button class="p2p-add-room-btn p2p-btn-tertiary" on:click={() => (plugin.app as any).setting.openTabById(plugin.manifest.id)}>
+    <button class="p2p-add-room-btn p2p-btn-tertiary" on:click={() => { if(plugin?.app?.setting) plugin.app.setting.openTabById(plugin.manifest.id); }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M12 5v14M5 12h14"/></svg>
         Add new room
     </button>

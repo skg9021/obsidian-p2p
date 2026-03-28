@@ -55,6 +55,8 @@
             await plugin.loroService.checkoutToLatest();
         }
     }
+    // Workaround to retain imports
+    loroState;
 </script>
 
 <div class="p2p-history-container">
@@ -106,7 +108,7 @@
         {/each}
     </div>
 
-    <button class="p2p-view-full-btn p2p-glass" on:click={() => (plugin.loroService as any).broadcastHistory()}>
+    <button class="p2p-view-full-btn p2p-glass" on:click={() => { if(plugin?.loroService) plugin.loroService.broadcastHistory(); }}>
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px;"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
         View full history
     </button>
