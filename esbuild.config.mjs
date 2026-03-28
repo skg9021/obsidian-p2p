@@ -60,6 +60,9 @@ const context = await esbuild.context({
     },
     entryPoints: ["src/main.ts"],
     bundle: true,
+    loader: {
+        '.wasm': 'base64'
+    },
     external: [
         "obsidian",
         "electron",
@@ -113,6 +116,14 @@ const context = await esbuild.context({
                 const loroNodePath = require('path').resolve('node_modules/loro-crdt/nodejs/index.js');
                 build.onResolve({ filter: /^loro-crdt$/ }, () => {
                     return { path: loroNodePath };
+                });
+                build.onLoad({ filter: /loro_wasm\.js$/ }, async (args) => {
+                    let contents = await fs.promises.readFile(args.path, 'utf8');
+                    contents = contents.replace(
+                        "const path = require('path').join(__dirname, 'loro_wasm_bg.wasm');\nconst bytes = require('fs').readFileSync(path);",
+                        "const wasmBase64 = require('./loro_wasm_bg.wasm');\nconst bytes = Buffer.from(wasmBase64, 'base64');"
+                    );
+                    return { contents, loader: 'js' };
                 });
             },
         },
