@@ -54,7 +54,7 @@ export default class P2PSyncPlugin extends Plugin {
         this.configSharing = new ConfigSharingService(this.loroService, this.security, this.settings, this.saveSettings.bind(this));
         this.fileTransfer = new FileTransferService(this.app, this.loroService, this.settings, this.s3Sync);
         this.localServer = new LocalServerService(this.settings);
-        this.localHostElection = new LocalNetworkHostElectionService(this.app, this.settings, this.loroService);
+        this.localHostElection = new LocalNetworkHostElectionService(this, this.loroService);
 
         // Sidebar View Registration
         this.registerView(
@@ -144,9 +144,6 @@ export default class P2PSyncPlugin extends Plugin {
         
         await this.loroService.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
         
-        if (this.settings.enableLocalSync) {
-            await this.loroService.providerManager.connectStrategy('local', roomName, this.settings);
-        }
         if (this.settings.enableMqttDiscovery) {
             await this.loroService.providerManager.connectStrategy('mqtt', roomName, this.settings);
         }

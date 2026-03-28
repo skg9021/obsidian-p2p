@@ -1,4 +1,4 @@
-import { Platform } from 'obsidian';
+import { App, Platform } from 'obsidian';
 import { LANDiscoveryService, DiscoveryPeerInfo } from './lan-discovery.service';
 import { logger } from './logger.service';
 import P2PSyncPlugin from '../main';
@@ -12,11 +12,13 @@ export class LocalNetworkHostElectionService {
     public lanDiscoveryService: LANDiscoveryService;
     public isLocalHost: boolean = false;
     private leaderElectionTimeout: number | null = null;
-    private loro: LoroService;
+    private app: App;
+    private settings: any;
     private initialized = false;
 
-    constructor(private app: any, private settings: any, loro: LoroService) {
-        this.loro = loro;
+    constructor(private plugin: P2PSyncPlugin, private loro: LoroService) {
+        this.app = plugin.app;
+        this.settings = plugin.settings;
         this.lanDiscoveryService = new LANDiscoveryService();
         this.lanDiscoveryService.on('discover', (peerInfo: DiscoveryPeerInfo) => {
             this.handleDiscoveredHost(peerInfo);
@@ -93,16 +95,13 @@ export class LocalNetworkHostElectionService {
 
         try {
             const targetPort = this.settings.localSyncPort || 8080;
-
-            // Note: Accessing localServerService via generic plugin reference or passed in?
-            // For now, assume it's available or we'll need to pass it. 
-            // Better to refactor main to expose it.
-            const ips = await (this.app as any).plugins.plugins['obsidian-plugin-p2p']?.localServer.getLocalIPs() || [];
-            
+            const ips = await this.plugin.localServer.getLocalIPs();
             const ipDisplay = ips.length > 0 ? ips[0] : 'localhost';
-            this.settings.discoveredLocalAddress = `ws://${ipDisplay}:${targetPort}`;
+            
+            // Loopback is more reliable for connecting to our OWN server
+            this.settings.discoveredLocalAddress = `ws://localhost:${targetPort}`;
 
-            await (this.app as any).plugins.plugins['obsidian-plugin-p2p']?.localServer.startServer();
+            await this.plugin.localServer.startServer();
             logger.info(`Local signaling server started on port ${targetPort}`);
 
             this.lanDiscoveryService.startBroadcasting({
@@ -144,7 +143,7 @@ export class LocalNetworkHostElectionService {
                 logger.info(`[Split-Brain] Another host detected, but we are manually forced as Host. Remaining Host.`);
             } else if (host.deviceId < myId) {
                 logger.info(`[Split-Brain] Another host with lower deviceID detected. Stepping down.`);
-                (this.app as any).plugins.plugins['obsidian-plugin-p2p']?.localServer.stopServer();
+                this.plugin.localServer.stopServer();
                 this.lanDiscoveryService.stopBroadcasting();
                 this.lanDiscoveryService.startListening();
                 this.isLocalHost = false;
