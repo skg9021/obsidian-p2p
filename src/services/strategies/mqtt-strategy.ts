@@ -255,16 +255,20 @@ export class MqttStrategy implements ConnectionStrategy {
         let changed = false;
 
         // Only track peers whose awareness updates arrived via OUR provider's WebRTC channel.
-        // y-webrtc-trystero passes `room` as origin when applying awareness from WebRTC data.
-        if (origin === this.provider.room) {
+        // y-webrtc-trystero passes `{room, peerId}` as origin.
+        if (origin && origin.room === this.provider.room) {
             for (const clientId of addedOrUpdated) {
                 if (clientId === this.awareness.clientID) continue; // Skip self
                 const state = this.awareness.getStates().get(clientId);
                 if (state) {
+                    const peerId = origin.peerId;
                     const prev = this.myPeers.get(clientId);
-                    if (!prev || JSON.stringify(prev) !== JSON.stringify(state)) {
-                        logger.debug(`[MqttStrategy] Peer ${state.name || clientId} tracked via origin (clientId=${clientId})`);
-                        this.myPeers.set(clientId, state);
+                    // Inject peerId for config sharing
+                    const newState = { ...state, peerId };
+
+                    if (!prev || JSON.stringify(prev) !== JSON.stringify(newState)) {
+                        logger.debug(`[MqttStrategy] Peer ${state.name || clientId} tracked via origin (clientId=${clientId}, peerId=${peerId})`);
+                        this.myPeers.set(clientId, newState);
                         changed = true;
                     }
                 }

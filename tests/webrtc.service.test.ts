@@ -1,8 +1,16 @@
 import { WebrtcService } from '../src/services/webrtc.service';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
-import { Notice } from 'obsidian';
 
-jest.mock('obsidian');
+// Mock obsidian classes
+jest.mock('obsidian', () => ({
+    App: jest.fn(),
+    Plugin: jest.fn(),
+    PluginSettingTab: jest.fn(),
+    Setting: jest.fn(),
+    Modal: class {},
+    Notice: jest.fn(),
+}));
+import { Notice } from 'obsidian';
 
 // Mock WebRTC globals
 global.RTCPeerConnection = jest.fn().mockImplementation(() => ({

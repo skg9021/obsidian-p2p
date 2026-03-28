@@ -16,9 +16,34 @@ export interface P2PSettings {
     isPrimaryHost: boolean;
     enableQRCodeSetup: boolean;
     enableDebugLogs: boolean;
-    debugLevel: 'info' | 'debug' | 'trace'; // Added logging level
+    debugLevel: 'info' | 'debug' | 'trace';
     enableMqttDiscovery: boolean;
     userColor: string;
+
+    // Mailbox Backend (mutually exclusive: only one active at a time)
+    mailboxBackend: 'none' | 'firebase' | 'redis';
+
+    // Firebase credentials (used when mailboxBackend === 'firebase')
+    firebaseApiKey: string;
+    firebaseProjectId: string;
+    firebaseAppId: string;
+    firebaseAuthDomain: string;
+
+    // Redis credentials (used when mailboxBackend === 'redis')
+    redisUrl: string;
+    redisToken: string;
+
+    // S3 Settings
+    enableS3Sync: boolean;
+    enableHumanReadableSnapshots: boolean;
+    s3Endpoint: string;
+    s3Region: string;
+    s3AccessKeyId: string;
+    s3SecretAccessKey: string;
+    s3BucketName: string;
+
+    trashRetentionDays: number;
+    snapshotIntervalMinutes: number;
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -28,16 +53,40 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttUsername: '',
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
-    // Local Sync Settings
     enableLocalSync: false,
     localSyncPort: 8080,
     discoveredLocalAddress: null,
     isPrimaryHost: false,
     enableQRCodeSetup: false,
     enableDebugLogs: false,
-    debugLevel: 'info', // Default level
+    debugLevel: 'info',
     enableMqttDiscovery: false,
-    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0')
+    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
+
+    // Mailbox Backend
+    mailboxBackend: 'none',
+
+    // Firebase credentials
+    firebaseApiKey: '',
+    firebaseProjectId: '',
+    firebaseAppId: '',
+    firebaseAuthDomain: '',
+
+    // Redis credentials
+    redisUrl: '',
+    redisToken: '',
+
+    // S3 Settings
+    enableS3Sync: false,
+    enableHumanReadableSnapshots: false,
+    s3Endpoint: 'https://s3.us-west-004.backblazeb2.com',
+    s3Region: 'us-west-004',
+    s3AccessKeyId: '',
+    s3SecretAccessKey: '',
+    s3BucketName: '',
+
+    trashRetentionDays: 30,
+    snapshotIntervalMinutes: 30
 }
 
 export class P2PSyncSettingTab extends PluginSettingTab {
@@ -139,6 +188,26 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (p.isHost) {
                         this.renderBadge(li, '👑 Server', true);
                     }
+
+                    // --- Config Sharing Actions ---
+                    const actions = li.createEl('div');
+                    actions.style.marginLeft = 'auto';
+                    actions.style.display = 'flex';
+                    actions.style.gap = '8px';
+
+                    const reqBtn = actions.createEl('button', { text: '📥 Req Config', cls: 'mod-cta' });
+                    reqBtn.style.padding = '2px 8px';
+                    reqBtn.style.fontSize = '0.8em';
+                    reqBtn.onclick = () => {
+                        this.plugin.requestConfigFromPeer(p.clientId);
+                    };
+
+                    const shareBtn = actions.createEl('button', { text: '📤 Share Config' });
+                    shareBtn.style.padding = '2px 8px';
+                    shareBtn.style.fontSize = '0.8em';
+                    shareBtn.onclick = () => {
+                        this.plugin.shareConfigWithPeer(p.clientId);
+                    };
                 });
             };
 
@@ -370,6 +439,368 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.iceServersJSON = value;
                     await this.plugin.saveSettingsDebounced();
+                }));
+
+        // ─── Tiered Storage ───────────────────────────────────────
+        containerEl.createEl('h3', { text: 'Tiered Storage (Beta)' });
+
+        // ── Mailbox Backend Selector ──
+        containerEl.createEl('p', { text: 'Choose a Mailbox Backend for batched offline catch-up sync. Only one can be active at a time.' });
+
+        new Setting(containerEl)
+            .setName('Mailbox Backend')
+            .setDesc('Select which backend to use for batched delta storage (or none for pure P2P)')
+            .addDropdown(dropdown => dropdown
+                .addOption('none', 'None (P2P only)')
+                .addOption('firebase', 'Firebase')
+                .addOption('redis', 'Upstash Redis')
+                .setValue(this.plugin.settings.mailboxBackend)
+                .onChange(async (value: 'none' | 'firebase' | 'redis') => {
+                    this.plugin.settings.mailboxBackend = value;
+                    await this.plugin.saveSettingsDebounced();
+                    this.display();
+                }));
+
+        // ── Firebase Credentials (conditional) ──
+        if (this.plugin.settings.mailboxBackend === 'firebase') {
+            new Setting(containerEl)
+                .setName('Firebase API Key')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase API Key')
+                    .setValue(this.plugin.settings.firebaseApiKey)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseApiKey = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase Project ID')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase Project ID')
+                    .setValue(this.plugin.settings.firebaseProjectId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseProjectId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase App ID')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase App ID')
+                    .setValue(this.plugin.settings.firebaseAppId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseAppId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Firebase Auth Domain')
+                .addText(text => text
+                    .setPlaceholder('Enter Firebase Auth Domain')
+                    .setValue(this.plugin.settings.firebaseAuthDomain)
+                    .onChange(async (value) => {
+                        this.plugin.settings.firebaseAuthDomain = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Test Firebase Connection')
+                .setDesc('Verify that the provided Firebase credentials are correct and working')
+                .addButton(button => button
+                    .setButtonText('Test Connection')
+                    .onClick(async () => {
+                        button.setButtonText('Testing...').setDisabled(true);
+                        try {
+                            const { FirebaseSyncService } = await import('./services/backends/firebase-sync.service');
+                            const tempService = new FirebaseSyncService(
+                                this.plugin.settings.firebaseProjectId,
+                                this.plugin.settings.firebaseApiKey,
+                                this.plugin.settings.firebaseAuthDomain,
+                                this.plugin.settings.firebaseAppId,
+                                this.plugin.settings.secretKey,
+                                async (input) => this.plugin.security.hashString(input)
+                            );
+                            if (tempService.testConnection) {
+                                await tempService.testConnection();
+                                new Notice('Firebase connection successful! ✅');
+                            }
+                        } catch (e: any) {
+                            new Notice(`Firebase Error: ${e.message}`);
+                        } finally {
+                            button.setButtonText('Test Connection').setDisabled(false);
+                        }
+                    }));
+        }
+
+        // ── Redis Credentials (conditional) ──
+        if (this.plugin.settings.mailboxBackend === 'redis') {
+            new Setting(containerEl)
+                .setName('Upstash Redis REST URL')
+                .setDesc('The HTTPS REST URL from your Upstash Redis database')
+                .addText(text => text
+                    .setPlaceholder('https://xyz-abc.upstash.io')
+                    .setValue(this.plugin.settings.redisUrl)
+                    .onChange(async (value) => {
+                        this.plugin.settings.redisUrl = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+
+            new Setting(containerEl)
+                .setName('Upstash Redis REST Token')
+                .setDesc('The REST Token from your Upstash Redis database')
+                .addText(text => {
+                    text.inputEl.type = 'password';
+                    text.setPlaceholder('Enter Upstash REST Token')
+                        .setValue(this.plugin.settings.redisToken)
+                        .onChange(async (value) => {
+                            this.plugin.settings.redisToken = value;
+                            await this.plugin.saveSettingsDebounced();
+                        });
+                });
+
+            new Setting(containerEl)
+                .setName('Test Redis Connection')
+                .setDesc('Verify that the Upstash Redis credentials are correct and reachable')
+                .addButton(button => button
+                    .setButtonText('Test Connection')
+                    .onClick(async () => {
+                        button.setButtonText('Testing...').setDisabled(true);
+                        try {
+                            const { RedisSyncService } = await import('./services/backends/upstash-redis-sync.service');
+                            const { UpstashRestTransport } = await import('./services/backends/redis-transport');
+                            const transport = new UpstashRestTransport(this.plugin.settings.redisUrl, this.plugin.settings.redisToken);
+                            const tempService = new RedisSyncService(transport, this.plugin.settings.secretKey, this.plugin.security);
+
+                            if (tempService.testConnection) {
+                                await tempService.testConnection();
+                                new Notice('Redis connection successful! ✅');
+                            }
+                        } catch (e: any) {
+                            new Notice(`Redis Error: ${e.message}`);
+                        } finally {
+                            button.setButtonText('Test Connection').setDisabled(false);
+                        }
+                    }));
+        }
+
+        new Setting(containerEl)
+            .setName('Trash Retention Period (Days)')
+            .setDesc('Number of days before soft-deleted files are permanently removed from Firebase/S3')
+            .addText(text => text
+                .setPlaceholder('30')
+                .setValue(String(this.plugin.settings.trashRetentionDays))
+                .onChange(async (value) => {
+                    const parsed = Number(value);
+                    if (!isNaN(parsed)) {
+                        this.plugin.settings.trashRetentionDays = parsed;
+                        await this.plugin.saveSettingsDebounced();
+                    }
+                }));
+
+        new Setting(containerEl)
+            .setName('S3 Snapshot Interval (Minutes)')
+            .setDesc('How often the elected Leader should upload the full state to S3')
+            .addText(text => text
+                .setPlaceholder('30')
+                .setValue(String(this.plugin.settings.snapshotIntervalMinutes))
+                .onChange(async (value) => {
+                    const parsed = Number(value);
+                    if (!isNaN(parsed)) {
+                        this.plugin.settings.snapshotIntervalMinutes = parsed;
+                        await this.plugin.saveSettingsDebounced();
+                        if (this.plugin.s3SyncService) {
+                            await this.plugin.s3SyncService.reconfigure();
+                        }
+                    }
+                }));
+
+        // ─── S3/B2 Warm Layer Settings ───────────────────────────
+
+        containerEl.createEl('p', { text: 'Configure S3-compatible storage for Durable Snapshots and Binary Assets.' });
+
+        new Setting(containerEl)
+            .setName('Enable S3 Sync')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableS3Sync)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableS3Sync = value;
+                    await this.plugin.saveSettingsDebounced();
+                    if (this.plugin.s3SyncService) {
+                        await this.plugin.s3SyncService.reconfigure();
+                    }
+                    this.display();
+                }));
+
+        if (this.plugin.settings.enableS3Sync) {
+            new Setting(containerEl)
+                .setName('Enable Human-Readable Snapshots')
+                .setDesc('Periodically upload literal markdown files to S3 for easy browsing and emergency recovery.')
+                .addToggle(toggle => toggle
+                    .setValue(this.plugin.settings.enableHumanReadableSnapshots)
+                    .onChange(async (value) => {
+                        this.plugin.settings.enableHumanReadableSnapshots = value;
+                        await this.plugin.saveSettingsDebounced();
+                    }));
+        }
+
+        const s3DetailsContainer = containerEl.createEl('details');
+        s3DetailsContainer.style.marginTop = '1em';
+        s3DetailsContainer.style.marginBottom = '2em';
+        s3DetailsContainer.style.padding = '1em';
+        s3DetailsContainer.style.border = '1px solid var(--background-modifier-border)';
+        s3DetailsContainer.style.borderRadius = 'var(--radius-s)';
+
+        const s3Summary = s3DetailsContainer.createEl('summary');
+        s3Summary.textContent = 'S3 Connection Details';
+        s3Summary.style.cursor = 'pointer';
+        s3Summary.style.fontWeight = 'bold';
+        s3Summary.style.outline = 'none';
+
+        const s3Inner = s3DetailsContainer.createEl('div');
+        s3Inner.style.marginTop = '1em';
+
+        if (this.plugin.settings.enableS3Sync) {
+            s3DetailsContainer.setAttribute('open', '');
+        } else {
+            s3DetailsContainer.style.opacity = '0.5';
+            s3DetailsContainer.style.pointerEvents = 'none';
+        }
+
+        new Setting(s3Inner)
+            .setName('S3 Endpoint URL')
+            .addText(text => text
+                .setPlaceholder('https://s3.us-west-004.backblazeb2.com')
+                .setValue(this.plugin.settings.s3Endpoint)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3Endpoint = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('S3 Region')
+            .addText(text => text
+                .setPlaceholder('us-west-004')
+                .setValue(this.plugin.settings.s3Region)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3Region = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        let accessKeyInputEl: HTMLInputElement;
+        new Setting(s3Inner)
+            .setName('S3 Access Key ID')
+            .addText(text => {
+                text.inputEl.type = 'password';
+                accessKeyInputEl = text.inputEl;
+                text.setPlaceholder('Enter Access Key')
+                    .setValue(this.plugin.settings.s3AccessKeyId)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3AccessKeyId = value;
+                        await this.plugin.saveSettingsDebounced();
+                    });
+            })
+            .addExtraButton(button => button
+                .setIcon('eye')
+                .setTooltip('Toggle visibility')
+                .onClick(() => {
+                    if (accessKeyInputEl.type === 'password') {
+                        accessKeyInputEl.type = 'text';
+                        button.setIcon('eye-off');
+                    } else {
+                        accessKeyInputEl.type = 'password';
+                        button.setIcon('eye');
+                    }
+                }));
+
+        let secretKeyInputEl: HTMLInputElement;
+        new Setting(s3Inner)
+            .setName('S3 Secret Access Key')
+            .addText(text => {
+                text.inputEl.type = 'password';
+                secretKeyInputEl = text.inputEl;
+                text.setPlaceholder('Enter Secret Key')
+                    .setValue(this.plugin.settings.s3SecretAccessKey)
+                    .onChange(async (value) => {
+                        this.plugin.settings.s3SecretAccessKey = value;
+                        await this.plugin.saveSettingsDebounced();
+                    });
+            })
+            .addExtraButton(button => button
+                .setIcon('eye')
+                .setTooltip('Toggle visibility')
+                .onClick(() => {
+                    if (secretKeyInputEl.type === 'password') {
+                        secretKeyInputEl.type = 'text';
+                        button.setIcon('eye-off');
+                    } else {
+                        secretKeyInputEl.type = 'password';
+                        button.setIcon('eye');
+                    }
+                }));
+
+        new Setting(s3Inner)
+            .setName('S3 Bucket Name')
+            .addText(text => text
+                .setPlaceholder('my-obsidian-vaults')
+                .setValue(this.plugin.settings.s3BucketName)
+                .onChange(async (value) => {
+                    this.plugin.settings.s3BucketName = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(s3Inner)
+            .setName('Test S3 Connection')
+            .setDesc('Verify that S3 coordinates and permissions are correct')
+            .addButton(button => button
+                .setButtonText('Test Connection')
+                .onClick(async () => {
+                    button.setButtonText('Testing...').setDisabled(true);
+                    try {
+                        const { S3Client, ListObjectsV2Command } = await import('@aws-sdk/client-s3');
+                        const { ObsidianHttpHandler } = await import('./utils/obsidian-http-handler');
+
+                        const client = new S3Client({
+                            endpoint: this.plugin.settings.s3Endpoint,
+                            region: this.plugin.settings.s3Region || 'us-east-1',
+                            credentials: {
+                                accessKeyId: this.plugin.settings.s3AccessKeyId,
+                                secretAccessKey: this.plugin.settings.s3SecretAccessKey,
+                            },
+                            forcePathStyle: true,
+                            requestHandler: new ObsidianHttpHandler() as any
+                        });
+
+                        await client.send(new ListObjectsV2Command({
+                            Bucket: this.plugin.settings.s3BucketName,
+                            MaxKeys: 1
+                        }));
+
+                        new Notice('S3 connection successful! ✅');
+                    } catch (e: any) {
+                        new Notice(`S3 Error: ${e.message}`);
+                    } finally {
+                        button.setButtonText('Test Connection').setDisabled(false);
+                    }
+                }));
+
+        new Setting(s3Inner)
+            .setName('Push Snapshot Now')
+            .setDesc('Manually upload the current Y.Doc state to S3')
+            .addButton(button => button
+                .setButtonText('Push Snapshot')
+                .onClick(async () => {
+                    button.setButtonText('Pushing...').setDisabled(true);
+                    try {
+                        if (!this.plugin.s3SyncService) {
+                            throw new Error('S3 Sync Service is not initialized. Enable S3 Sync and reload.');
+                        }
+                        await this.plugin.s3SyncService.performPeriodicSnapshot(true);
+                        new Notice('S3 snapshot pushed successfully! ✅');
+                    } catch (e: any) {
+                        new Notice(`S3 Push Error: ${e.message}`);
+                    } finally {
+                        button.setButtonText('Push Snapshot').setDisabled(false);
+                    }
                 }));
 
         // ─── Connected Peers ─────────────────────────────────────

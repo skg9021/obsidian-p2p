@@ -47,5 +47,6 @@ export interface YTrysteroProviderEvents {
         trysteroConns: string[];
         bcPeers: string[];
     }) => void;
+    peerAwareness: (event: { clientId: number; peerId: string }) => void;
     destroy: () => void;
 }
