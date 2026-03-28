@@ -3,6 +3,8 @@ import { logger } from './logger.service';
 import { App, TFile, TAbstractFile, debounce, Notice, TFolder } from 'obsidian';
 import { P2PSettings } from '../settings';
 import { ProviderManager } from './provider-manager.service';
+import { LocalStrategy } from './strategies/local-strategy';
+import { MqttStrategy } from './strategies/mqtt-strategy';
 import { PeerInfo } from './p2p-types';
 
 export class LoroService {
@@ -28,6 +30,9 @@ export class LoroService {
 
         // Initialize Provider Manager
         this.providerManager = new ProviderManager();
+        this.providerManager.registerStrategy(new LocalStrategy());
+        this.providerManager.registerStrategy(new MqttStrategy());
+        
         this.providerManager.onPeersUpdated = (peers) => {
             this.log(`Peers updated: [${peers.map(p => `${p.id}(${p.source})`).join(', ')}]`);
             this.onPeersUpdated(peers);
