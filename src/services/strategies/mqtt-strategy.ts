@@ -61,7 +61,8 @@ export class MqttStrategy implements ConnectionStrategy {
                 this.ephemeral,
                 {
                     roomName: fullRoomName,
-                    clientId: this.doc.peerIdStr
+                    clientId: this.doc.peerIdStr,
+                    source: 'internet'
                 }
             );
 

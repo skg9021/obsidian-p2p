@@ -16,9 +16,12 @@ interface FileMetadata {
 
 export class FileTransferService {
     private fileRegistry!: LoroMap;
-    private transferAction: { [key: string]: any } = {}; // Map provider -> actions
+    private transferAction: { [key: string]: any } = {}; // Map strategyId -> actions
     private pendingDownloads: Set<string> = new Set();
     private pathHashCache: Map<string, string> = new Map();
+    
+    // Track when we first saw a file to handle grace period for S3 fallback
+    private firstSeenAt: Map<string, number> = new Map();
 
     constructor(
         private app: App,
@@ -40,17 +43,20 @@ export class FileTransferService {
 
         // 1. Listen for metadata changes
         this.fileRegistry.subscribe((event) => {
-            // Loro events are batched. We can just re-scan or handle diffs.
-            // For file registry, simplest is to re-sync cache and check downloads.
-            // But let's try to be efficient if possible.
             this.syncCacheAndCheckDownloads();
         });
 
-        // 2. Setup Trystero actions
+        // 2. Listen for peer updates to retry the transfers
+        this.loro.providerManager.onPeersUpdated(() => {
+            this.syncCacheAndCheckDownloads();
+        });
+
+        // 3. Setup Trystero actions
         this.setupProviderActions();
     }
 
     private syncCacheAndCheckDownloads() {
+        if (!this.fileRegistry) return;
         for (const [hash, metadata] of (this.fileRegistry as any).entries()) {
             const meta = metadata as FileMetadata;
             this.pathHashCache.set(meta.path, hash);
@@ -62,39 +68,39 @@ export class FileTransferService {
         const strategies = this.loro.providerManager.getStrategies();
 
         strategies.forEach((strategy: any) => {
-            const provider = strategy.getUnderlyingProvider();
-            const name = strategy.id;
+            const strategyId = strategy.id;
+            const provider = strategy.provider; // LoroProvider
 
-            if (provider && provider.trystero) {
-                if (!this.transferAction[name]) {
+            if (provider && provider.room) {
+                if (!this.transferAction[strategyId]) {
                     try {
-                        const room = provider.trystero;
+                        const room = provider.room;
                         const [sendRequest, getRequest] = room.makeAction('f-req');
                         const [sendChunk, getChunk] = room.makeAction('f-data');
                         const [sendComplete, getComplete] = room.makeAction('f-done');
 
-                        this.transferAction[name] = { sendRequest, sendChunk, sendComplete };
+                        this.transferAction[strategyId] = { sendRequest, sendChunk, sendComplete };
 
                         getRequest(async (hash: string, peerId: string) => {
-                            this.handleFileRequest(hash, peerId, name);
+                            this.handleFileRequest(hash, peerId, strategyId);
                         });
 
                         getChunk((data: Uint8Array, peerId: string, metadata: any) => {
                             this.handleFileChunk(data, peerId, metadata);
                         });
 
-                        logger.info(`[FileTransfer] Setup actions for ${name} provider`);
+                        logger.info(`[FileTransfer] Setup actions for ${strategyId} strategy`);
                     } catch (e) {
-                        logger.error(`[FileTransfer] Failed to setup actions for ${name}`, e);
+                        logger.error(`[FileTransfer] Failed to setup actions for ${strategyId}`, e);
                     }
                 }
-            } else if (this.transferAction[name]) {
-                delete this.transferAction[name];
+            } else if (this.transferAction[strategyId]) {
+                delete this.transferAction[strategyId];
             }
         });
     }
 
-    async handleFileRequest(hash: string, peerId: string, providerName: string) {
+    async handleFileRequest(hash: string, peerId: string, strategyId: string) {
         const metadata = this.fileRegistry.get(hash) as FileMetadata;
         if (!metadata) return;
 
@@ -104,10 +110,10 @@ export class FileTransferService {
                 const arrayBuffer = await this.app.vault.readBinary(file);
                 const buffer = new Uint8Array(arrayBuffer);
 
-                const actions = this.transferAction[providerName];
+                const actions = this.transferAction[strategyId];
                 if (actions) {
                     await actions.sendChunk(buffer, peerId, { hash });
-                    logger.info(`[FileTransfer] Sent ${metadata.name} to ${peerId}`);
+                    logger.info(`[FileTransfer] Sent ${metadata.name} to ${peerId} via ${strategyId}`);
                 }
             } catch (e) {
                 logger.error(`[FileTransfer] Failed to read ${metadata.path}`, e);
@@ -133,6 +139,7 @@ export class FileTransferService {
             }
 
             this.pendingDownloads.delete(meta.hash);
+            this.firstSeenAt.delete(meta.hash);
         } catch (e) {
             logger.error(`[FileTransfer] Failed to write ${meta.path}`, e);
             this.pendingDownloads.delete(meta.hash);
@@ -146,24 +153,42 @@ export class FileTransferService {
         const myId = this.loro.doc.peerIdStr;
         if (metadata.owners.includes(myId)) return;
 
+        // 1. Try WebRTC first
         for (const ownerId of metadata.owners) {
-            const providerName = this.loro.providerManager.getPeerProvider(ownerId);
-            if (providerName && this.transferAction[providerName]) {
-                this.pendingDownloads.add(metadata.hash);
-                this.transferAction[providerName].sendRequest(metadata.hash, ownerId);
-                return;
+            const connection = this.loro.providerManager.getPeerProvider(ownerId);
+            if (connection) {
+                const { strategyId, peer } = connection;
+                const actions = this.transferAction[strategyId];
+                if (actions && peer.peerId) {
+                    this.pendingDownloads.add(metadata.hash);
+                    actions.sendRequest(metadata.hash, peer.peerId);
+                    logger.info(`[FileTransfer] Requested ${metadata.name} from ${peer.name} (${ownerId}) via ${strategyId}`);
+                    return;
+                }
             }
         }
 
+        // 2. Fallback to S3 with grace period
         if (this.settings.enableS3Sync && this.s3Sync) {
-            this.pendingDownloads.add(metadata.hash);
-            this.s3Sync.downloadAsset(metadata.hash).then((data) => {
-                if (data) {
-                    this.handleFileChunk(data, 's3-system', { hash: metadata.hash });
-                } else {
-                    this.pendingDownloads.delete(metadata.hash);
-                }
-            }).catch(() => this.pendingDownloads.delete(metadata.hash));
+            if (!this.firstSeenAt.has(metadata.hash)) {
+                this.firstSeenAt.set(metadata.hash, Date.now());
+                return; // Wait for next sync or re-check
+            }
+
+            const elapsed = Date.now() - (this.firstSeenAt.get(metadata.hash) || 0);
+            const gracePeriod = 10000; // 10 seconds
+
+            if (elapsed > gracePeriod) {
+                this.pendingDownloads.add(metadata.hash);
+                logger.info(`[FileTransfer] WebRTC failed or timed out for ${metadata.name}. Falling back to S3.`);
+                this.s3Sync.downloadAsset(metadata.hash).then((data) => {
+                    if (data) {
+                        this.handleFileChunk(data, 's3-system', { hash: metadata.hash });
+                    } else {
+                        this.pendingDownloads.delete(metadata.hash);
+                    }
+                }).catch(() => this.pendingDownloads.delete(metadata.hash));
+            }
         }
     }
 

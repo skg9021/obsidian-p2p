@@ -15,46 +15,38 @@ let LoroTextClass: any;
 export class LoroService {
     public doc!: LoroDoc;
     public tree!: LoroTree;
-    public pathMap!: LoroMap;
     public peerMetadataMap!: LoroMap;
     public ephemeral!: EphemeralStore;
     public providerManager: ProviderManager;
     public isRemoteUpdate: boolean = false;
     
+    // Non-synced cache for fast path -> nodeId lookup
+    private localPathCache: Map<string, TreeID> = new Map();
+
     public onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
     public onHistoryUpdated: (history: any[], isDetached: boolean, frontiers: any[]) => void = () => { };
     
     private initialized: boolean = false;
 
     constructor(private app: App, private settings: P2PSettings) {
-        // Core services can be registered, but Loro Doc logic will wait for initialize()
         this.providerManager = new ProviderManager();
         this.providerManager.registerStrategy(new LocalStrategy());
         this.providerManager.registerStrategy(new MqttStrategy());
         
-        this.providerManager.onPeersUpdated = (peers) => {
-            this.log(`Peers updated: [${peers.map(p => `${p.id}(${p.source})`).join(', ')}]`);
+        this.providerManager.onPeersUpdated((peers: PeerInfo[]) => {
+            if (this.settings.enableDebugLogs) logger.debug(`[P2P Loro] Peers updated: [${peers.map(p => `${p.id}(${p.source})`).join(', ')}]`);
             this.onPeersUpdated(peers);
-        };
+        });
     }
 
-    /**
-     * Lazy initialize Loro WASM and core structures.
-     * This avoids blocking the main Obsidian thread during plugin load.
-     */
     async initialize() {
         if (this.initialized) return;
         
         try {
-            this.log('Initializing Loro Doc and EphemeralStore (Dynamic Load)...');
-            
-            // Dynamic import to avoid top-level WASM init and leverage base64 inlining
-            // @ts-ignore
+            this.log('Initializing Loro Doc and EphemeralStore...');
             const loro = await import('loro-crdt') as any;
             
-            // If we are using the optimized base64 build, we need to call the wrapped init function
             if (typeof loro.initLoro === 'function') {
-                logger.debug('[LoroService] Initializing optimized Loro WASM...');
                 await loro.initLoro();
             }
 
@@ -64,25 +56,23 @@ export class LoroService {
 
             this.doc = new LoroDocClass();
             this.tree = this.doc.getTree('obsidian-vault');
-            this.pathMap = this.doc.getMap('path-to-node');
             this.peerMetadataMap = this.doc.getMap('peer-metadata');
             
-            // Initial timeout 30s for ephemeral data
             this.ephemeral = new EphemeralStoreClass(30000);
+            this.providerManager.initialize(this.doc, this.ephemeral);
             
             this.setupSubscriptions();
             
             this.initialized = true;
             this.log('Loro initialized successfully');
 
-            // Initial presence
             this.updatePresence({
                 name: this.settings.deviceName,
                 color: this.settings.userColor,
             });
         } catch (err) {
             logger.error('Failed to initialize LoroService', err);
-            new Notice('Failed to initialize P2P Sync (Loro). Check console for details.');
+            new Notice('Failed to initialize P2P Sync (Loro).');
             throw err;
         }
     }
@@ -107,7 +97,6 @@ export class LoroService {
         this.doc.import(update);
     }
 
-
     private log(msg: string, ...args: any[]) {
         if (this.settings.enableDebugLogs) logger.debug(`[P2P Loro] ${msg}`, ...args);
     }
@@ -122,7 +111,6 @@ export class LoroService {
         const updated = { ...current, ...data };
         this.ephemeral.set(myId, updated);
 
-        // Persist metadata (like device name) so history can resolve it later
         if (data.name) {
             this.peerMetadataMap.set(myId, data.name);
             this.doc.commit();
@@ -146,9 +134,6 @@ export class LoroService {
         this.onPeersUpdated(peers);
     }
 
-    /**
-     * Helper to export document snapshot for persistence.
-     */
     exportSnapshot(): Uint8Array {
         return this.doc.export({ mode: 'snapshot' });
     }
@@ -164,7 +149,6 @@ export class LoroService {
         if (!this.doc) return [];
         const history: any[] = [];
         try {
-            // Traverse from current frontiers backwards through the entire DAG
             this.doc.travelChangeAncestors(this.doc.frontiers(), (change) => {
                 let peerName = this.peerMetadataMap.get(change.peer) as string;
                 if (!peerName) {
@@ -177,9 +161,7 @@ export class LoroService {
                     timestamp: (change.timestamp || Date.now() / 1000) * 1000, 
                     lamport: change.lamport,
                     message: change.message || 'Synchronized vault updates',
-                    // The frontier right AT this commit
                     frontiers: [{ peer: change.peer, counter: change.counter }],
-                    // The dependencies (the frontiers just BEFORE this commit)
                     deps: change.deps 
                 });
                 return true; 
@@ -187,13 +169,11 @@ export class LoroService {
         } catch (e) {
             logger.error('Failed to traverse history', e);
         }
-        // Return sorted newest first
         return history.sort((a,b) => b.timestamp - a.timestamp);
     }
 
     getDiff(fromFrontiers: any[], toFrontiers: any[]) {
         try {
-            // returns [ContainerID, JsonDiff][]
             return this.doc.diff(fromFrontiers, toFrontiers, true);
         } catch (e) {
             logger.error('Failed to compute diff', e);
@@ -202,7 +182,7 @@ export class LoroService {
     }
 
     get isDetached(): boolean {
-        // @ts-ignore - usually available in Loro 1.x
+        // @ts-ignore
         return this.doc.isDetached ? this.doc.isDetached() : false;
     }
 
@@ -210,9 +190,8 @@ export class LoroService {
         if (!frontiers || frontiers.length === 0) return;
         try {
             this.doc.checkout(frontiers);
-            this.log('Checked out to past version', frontiers);
             await this.applyToDisk();
-            this.onPeersUpdated(this.providerManager.getPeers()); // Force UI trigger
+            this.onPeersUpdated(this.providerManager.getPeers());
         } catch (e) {
             logger.error('Failed to checkout', e);
         }
@@ -221,7 +200,6 @@ export class LoroService {
     async checkoutToLatest() {
         try {
             this.doc.checkoutToLatest();
-            this.log('Returned to latest version');
             await this.applyToDisk();
             this.onPeersUpdated(this.providerManager.getPeers());
         } catch (e) {
@@ -231,10 +209,20 @@ export class LoroService {
 
     // ─── Vault ↔ Loro sync ───────────────────────────────────────
 
-    private getOrCreateNode(path: string, isFolder: boolean): LoroTreeNode | undefined {
-        const existingId = this.pathMap.get(path) as TreeID;
-        if (existingId) return this.tree.getNodeByID(existingId);
+    public getIDByPath(path: string): TreeID | undefined {
+        return this.localPathCache.get(path);
+    }
 
+    public getAllNodePaths(): Map<string, TreeID> {
+        return new Map(this.localPathCache);
+    }
+
+    private getOrCreateNode(path: string, isFolder: boolean): LoroTreeNode | undefined {
+        // Use local cache for fast lookup during vault interaction
+        const cachedId = this.localPathCache.get(path);
+        if (cachedId) return this.tree.getNodeByID(cachedId);
+
+        // Fallback or NEW creation
         const parts = path.split('/');
         const name = parts.pop()!;
         let parentId: TreeID | undefined = undefined;
@@ -254,18 +242,19 @@ export class LoroService {
             data.setContainer('content', new LoroTextClass());
         }
 
-        this.pathMap.set(path, node.id);
+        // Add to local cache immediately so we don't recreate it
+        this.localPathCache.set(path, node.id);
         return node;
     }
 
     handleLocalDelete(file: TAbstractFile) {
         if (this.isRemoteUpdate) return;
         
-        const nodeId = this.pathMap.get(file.path) as TreeID;
+        const nodeId = this.localPathCache.get(file.path);
         if (!nodeId) return;
 
         this.tree.delete(nodeId);
-        this.pathMap.delete(file.path);
+        this.localPathCache.delete(file.path);
         this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 
@@ -274,7 +263,6 @@ export class LoroService {
         if (!(file instanceof TFile) || file.extension !== 'md') return;
 
         const content = await this.app.vault.read(file);
-        
         const node = this.getOrCreateNode(file.path, false);
         if (!node) return;
         
@@ -288,22 +276,34 @@ export class LoroService {
 
     applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
-        try {
-            for (const [path, nodeId] of (this.pathMap as any).entries()) {
-                const node = this.tree.getNodeByID(nodeId as TreeID);
-                if (!node) {
-                    this.pathMap.delete(path);
-                    continue;
-                }
+        const seenPaths = new Set<string>();
+        const newNodePathCache = new Map<string, TreeID>();
 
+        try {
+            const processNode = async (node: LoroTreeNode, parentPath: string) => {
                 const data = node.data;
                 const type = data.get('type');
+                const originalName = data.get('name') as string || 'unnamed';
+                
+                let diskName = originalName;
+                let fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
+                
+                // --- Collision Disambiguation ---
+                let counter = 1;
+                while (seenPaths.has(fullPath)) {
+                    diskName = `${originalName} (Conflict ${counter})`; // TODO: improve with peer names?
+                    fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
+                    counter++;
+                }
+                seenPaths.add(fullPath);
+                newNodePathCache.set(fullPath, node.id);
+
                 if (type === 'file') {
                     const loroText = data.get('content') as LoroText;
-                    if (!loroText) continue;
+                    if (!loroText) return;
 
                     const content = loroText.toString();
-                    const file = this.app.vault.getAbstractFileByPath(path);
+                    const file = this.app.vault.getAbstractFileByPath(fullPath);
                     
                     if (file instanceof TFile) {
                         const current = await this.app.vault.read(file);
@@ -311,11 +311,30 @@ export class LoroService {
                             await this.app.vault.modify(file, content);
                         }
                     } else if (!file) {
-                        await this.ensureFolder(path);
-                        await this.app.vault.create(path, content);
+                        await this.ensureFolder(fullPath);
+                        await this.app.vault.create(fullPath, content);
+                    }
+                } else if (type === 'folder') {
+                    if (!this.app.vault.getAbstractFileByPath(fullPath)) {
+                        await this.app.vault.createFolder(fullPath);
+                    }
+                    // Recursive walk: children() is often an iterator or array
+                    const children = (node as any).children || [];
+                    for (const child of children) {
+                        await processNode(child, fullPath);
                     }
                 }
+            };
+
+            // Start traversal from roots
+            const roots = (this.tree as any).roots() || [];
+            for (const root of roots) {
+                await processNode(root, '');
             }
+
+            // Atomically update the local lookup cache
+            this.localPathCache = newNodePathCache;
+
         } catch (e) {
             logger.error("Loro Sync Write Error", e);
         } finally {
@@ -348,9 +367,11 @@ export class LoroService {
         }
     }
 
-    /**
-     * Get the peer ID of this Loro instance.
-     */
+    get peerIdStr(): string {
+        return this.doc.peerIdStr;
+    }
+
+    // Alias for compatibility
     get peerId(): string {
         return this.doc.peerIdStr;
     }

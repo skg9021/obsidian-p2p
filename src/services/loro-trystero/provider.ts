@@ -5,6 +5,7 @@ import { PeerInfo, ConnectionStatus } from '../p2p-types';
 export interface LoroProviderOptions {
     roomName: string;
     clientId: string; // our peerIdStr
+    source: PeerInfo['source'];
 }
 
 export class LoroProvider {
@@ -59,11 +60,12 @@ export class LoroProvider {
             // 1. Update Provider's internal peer list (for settings/UI)
             const peerInfo: PeerInfo = {
                 id: data.id || peerId,
+                peerId: peerId, // The Trystero ID
                 name: data.name || 'Unknown Peer',
                 ip: data.ip,
                 port: data.port,
                 isHost: data.isHost,
-                source: 'local' // Local network strategy
+                source: this.options.source
             };
             this.peers.set(peerId, peerInfo);
             
@@ -104,8 +106,11 @@ export class LoroProvider {
         });
 
         // Periodic broadcast as fallback/heartbeat
-        setInterval(() => {
-            if (this.isDestroyed) return;
+        const interval = setInterval(() => {
+            if (this.isDestroyed) {
+                clearInterval(interval);
+                return;
+            }
             const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
             if (myPresence) {
                 this.sendPresence({
@@ -134,11 +139,11 @@ export class LoroProvider {
         return Array.from(this.peers.values());
     }
 
-    public hasPeer(peerId: string): boolean {
+    public getPeerByLoroId(loroId: string): PeerInfo | undefined {
         for (const peer of this.peers.values()) {
-            if (peer.id === peerId) return true;
+            if (peer.id === loroId) return peer;
         }
-        return false;
+        return undefined;
     }
 
     /**

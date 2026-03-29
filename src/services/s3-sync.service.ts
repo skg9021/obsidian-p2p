@@ -236,14 +236,13 @@ export class S3SyncService {
         logger.info('[S3Sync] Performing optimized human-readable snapshot...');
 
         try {
-            const pathMap = this.loroService.pathMap;
-            // In Loro 1.x, we need to iterate over the path map
-            const paths = Array.from((pathMap as any).keys());
+            const nodePaths = this.loroService.getAllNodePaths();
+            const paths = Array.from(nodePaths.keys());
             let uploadCount = 0;
             let skipCount = 0;
 
             for (const path of paths) {
-                const nodeId = pathMap.get(path as string);
+                const nodeId = nodePaths.get(path as string);
                 if (!nodeId) continue;
                 
                 const node = this.loroService.tree.getNodeByID(nodeId as any);
@@ -438,9 +437,9 @@ export class S3SyncService {
 
             // Get all asset hashes referenced in the Loro Doc
             const referencedHashes = new Set<string>();
-            const pathMap = this.loroService.pathMap;
+            const nodePaths = this.loroService.getAllNodePaths();
             
-            for (const [path, nodeId] of (pathMap as any).entries()) {
+            for (const [path, nodeId] of nodePaths.entries()) {
                 const node = this.loroService.tree.getNodeByID(nodeId as any);
                 if (!node) continue;
                 

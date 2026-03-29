@@ -12,10 +12,10 @@ export class ProviderManager {
      */
     private aggregatedPeers: PeerInfo[] = [];
 
-    /**
-     * Callback for when the aggregated peer list changes.
-     */
-    public onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
+    private onPeersUpdatedCallbacks: Set<(peers: PeerInfo[]) => void> = new Set();
+    public onPeersUpdated(cb: (peers: PeerInfo[]) => void) {
+        this.onPeersUpdatedCallbacks.add(cb);
+    }
 
     /**
      * Map of strategy statuses.
@@ -118,13 +118,15 @@ export class ProviderManager {
         return this.aggregatedPeers;
     }
 
-    public getPeerProvider(peerId: string) {
-        // Return the provider associated with the peer if available
-        // This is used for custom actions like config sharing
+    public getPeerProvider(loroId: string): { provider: any, strategyId: StrategyId, peer: PeerInfo } | null {
+        // Return the provider and strategy associated with the peer if available
         for (const strategy of this.strategies.values()) {
             const provider = strategy.provider;
-            if (provider && provider.hasPeer(peerId)) {
-                return provider;
+            if (provider && (provider as any).getPeerByLoroId) {
+                const peer = (provider as any).getPeerByLoroId(loroId);
+                if (peer) {
+                    return { provider, strategyId: strategy.id, peer };
+                }
             }
         }
         return null;
@@ -191,7 +193,7 @@ export class ProviderManager {
         }
 
         this.aggregatedPeers = newAggregatedList;
-        this.onPeersUpdated(this.aggregatedPeers);
+        this.onPeersUpdatedCallbacks.forEach(cb => cb(this.aggregatedPeers));
     }, 500, true);
 
     private isPeerListEqual(listA: PeerInfo[], listB: PeerInfo[]): boolean {
