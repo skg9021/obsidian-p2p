@@ -177,19 +177,29 @@ export const joinRoom = strategy({
                         if (msg.data) {
                             // Trystero expects onMessage(topic, data, signalPeer)
                             // signalPeer is a function (topic, data) => void used to reply/signal back
-
                             const signalPeer = (targetTopic: string, payload: any) => {
                                 if (ws.readyState === 1) {
+                                    // Handle binary data for JSON relay (replies)
+                                    let finalPayload = payload;
+                                    if (payload instanceof Uint8Array) {
+                                        finalPayload = { __bin: true, data: Array.from(payload) };
+                                    }
                                     ws.send(JSON.stringify({
                                         type: 'publish',
                                         topic: targetTopic,
                                         sender: selfId,
-                                        data: payload
+                                        data: finalPayload
                                     }));
                                 }
                             };
 
-                            onMessage(msg.topic, msg.data, signalPeer);
+                            // Handle decoded binary data from JSON relay
+                            let finalData = msg.data;
+                            if (msg.data && typeof msg.data === 'object' && msg.data.__bin) {
+                                finalData = new Uint8Array(msg.data.data);
+                            }
+
+                            onMessage(msg.topic, finalData, signalPeer);
                         }
                     }
                 }
@@ -234,11 +244,17 @@ export const joinRoom = strategy({
     // 4. Publish message (Signaling)
     publish: (ws: WebSocket, topic: string, data: any) => {
         if (ws.readyState === 1) { // 1=OPEN
+            // Handle binary data for JSON relay
+            let finalData = data;
+            if (data instanceof Uint8Array) {
+                finalData = { __bin: true, data: Array.from(data) };
+            }
+
             ws.send(JSON.stringify({
                 type: 'publish',
                 topic: topic,
                 sender: selfId, // Include our selfId so receiver knows who sent it
-                data: data
+                data: finalData
             }));
         }
     },

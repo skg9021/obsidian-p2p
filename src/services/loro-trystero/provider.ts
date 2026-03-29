@@ -16,76 +16,110 @@ export class LoroProvider {
     // Mapping of internal trystero peerId to our PeerInfo
     private peers: Map<string, PeerInfo> = new Map();
 
+    private sendUpdate: any;
+    private sendSnapshot: any;
+    private sendPresence: any;
+
     constructor(
         public doc: LoroDoc,
         public room: any, // Trystero room
         public ephemeral: EphemeralStore,
         private options: LoroProviderOptions
     ) {
+        this.setupActions();
         this.setupSync();
         this.setupPresence();
     }
 
-    private setupSync() {
-        // Step 1: Subscribe to room's peer join
-        this.room.onPeerJoin((peerId: string) => {
-            this.log(`Peer joined: ${peerId}`);
-            // Trigger sync
-            this.syncWithPeer(peerId);
-        });
-
-        // Use custom message type for Loro updates
+    private setupActions() {
+        // Initialize all actions once to prevent listener leaks and state issues
         const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
-        
+        const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
+        const [sendPresence, getPresence] = this.room.makeAction('presence');
+
+        this.sendUpdate = sendUpdate;
+        this.sendSnapshot = sendSnapshot;
+        this.sendPresence = sendPresence;
+
         getUpdate((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
             this.doc.import(data);
             this.log(`Imported update from ${peerId} (${data.byteLength} bytes)`);
         });
 
-        // Subscribe to local doc changes for efficient P2P sync
+        getSnapshot((data: Uint8Array, peerId: string) => {
+            if (this.isDestroyed) return;
+            this.doc.import(data);
+            this.log(`Imported snapshot from ${peerId} (${data.byteLength} bytes)`);
+        });
+
+        getPresence((data: any, peerId: string) => {
+            if (this.isDestroyed) return;
+            
+            // 1. Update Provider's internal peer list (for settings/UI)
+            const peerInfo: PeerInfo = {
+                id: data.id || peerId,
+                name: data.name || 'Unknown Peer',
+                ip: data.ip,
+                port: data.port,
+                isHost: data.isHost,
+                source: 'local' // Local network strategy
+            };
+            this.peers.set(peerId, peerInfo);
+            
+            // 2. Update Loro's EphemeralStore (for Editor cursors)
+            // Note: use the real peerId from trystero as the key if id is missing
+            const peerIdStr = data.id || peerId;
+            this.ephemeral.set(peerIdStr, data);
+            
+            this.onPeerUpdateCallbacks.forEach(cb => cb());
+        });
+    }
+
+    private setupSync() {
+        this.room.onPeerJoin((peerId: string) => {
+            this.log(`Peer joined: ${peerId}`);
+            this.syncWithPeer(peerId);
+        });
+
+        // Subscribe to local doc changes
         this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
-            sendUpdate(update);
+            this.sendUpdate(update);
         });
     }
 
     private setupPresence() {
-        const [sendPresence, getPresence] = this.room.makeAction('presence');
-
-        getPresence((data: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            // Update local presence knowledge for this peer
-            const peerInfo: PeerInfo = {
-                id: data.id,
-                name: data.name,
-                ip: data.ip,
-                port: data.port,
-                isHost: data.isHost,
-                source: 'unknown' // Will be filled by ProviderManager
-            };
-            this.peers.set(peerId, peerInfo);
-            this.onPeerUpdateCallbacks.forEach(cb => cb());
-        });
-
-        // Periodically broadcast our presence
-        setInterval(() => {
+        // Subscribe to ALL local EphemeralStore changes (including cursors)
+        // and broadcast them immediately to all peers.
+        this.ephemeral.subscribe(() => {
             if (this.isDestroyed) return;
             const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
             if (myPresence) {
-                sendPresence({
+                this.sendPresence({
                     id: this.doc.peerIdStr,
                     ...myPresence
                 });
             }
-        }, 5000);
+        });
+
+        // Periodic broadcast as fallback/heartbeat
+        setInterval(() => {
+            if (this.isDestroyed) return;
+            const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
+            if (myPresence) {
+                this.sendPresence({
+                    id: this.doc.peerIdStr,
+                    ...myPresence
+                });
+            }
+        }, 10000);
     }
 
     private async syncWithPeer(peerId: string) {
         // Full snapshot exchange on join
         const snapshot = this.doc.export({ mode: 'snapshot' });
-        const [sendSnapshot] = this.room.makeAction('loro-snap');
-        sendSnapshot(snapshot, peerId);
+        this.sendSnapshot(snapshot, peerId);
     }
 
     public onPeerUpdate(callback: () => void) {
@@ -101,7 +135,6 @@ export class LoroProvider {
     }
 
     public hasPeer(peerId: string): boolean {
-        // Return true if we have a connection to this peerId (our string ID)
         for (const peer of this.peers.values()) {
             if (peer.id === peerId) return true;
         }
