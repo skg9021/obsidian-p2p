@@ -33,31 +33,7 @@ export default class P2PSyncPlugin extends Plugin {
         await this.loadSettings();
         updateLoggerSettings(this.settings);
 
-        // 0. Initialize Loro WASM
-        // Loro WASM is initialized synchronously via esbuild loader patch
-
-        // 1. Core Services Initialization
-        this.loroService = new LoroService(this.app, this.settings);
-        this.security = new SecurityService(this.settings.secretKey);
-        this.leaderElection = new LeaderElectionService(this.loroService);
-
-        this.loroService.onPeersUpdated = (peers) => {
-            this.connectedClients = peers;
-            // Trigger settings UI update if open
-            const settingTab = (this.app as any).setting.lastTab;
-            if (settingTab instanceof P2PSyncSettingTab) {
-                settingTab.updatePeerList();
-            }
-        };
-
-        // 2. Peripheral Services
-        this.s3Sync = new S3SyncService(this.settings, this.loroService, this.security, this.leaderElection);
-        this.configSharing = new ConfigSharingService(this.loroService, this.security, this.settings, this.saveSettings.bind(this));
-        this.fileTransfer = new FileTransferService(this.app, this.loroService, this.settings, this.s3Sync);
-        this.localServer = new LocalServerService(this.settings);
-        this.localHostElection = new LocalNetworkHostElectionService(this, this.loroService);
-
-        // Sidebar View Registration
+        // 1. UI Registration (Must be early to avoid missing UI on setup errors)
         this.registerView(
             VIEW_TYPE_P2P_SIDEBAR,
             (leaf) => new P2PSidebarView(leaf, this)
@@ -67,12 +43,23 @@ export default class P2PSyncPlugin extends Plugin {
             this.activateView();
         });
 
-        // Command to open sidebar
         this.addCommand({
             id: 'open-p2p-history-sidebar',
             name: 'Open P2P History & Rooms',
             callback: () => this.activateView()
         });
+
+        // 2. Core Services Initialization
+        this.loroService = new LoroService(this.app, this.settings);
+        this.security = new SecurityService(this.settings.secretKey);
+        this.leaderElection = new LeaderElectionService(this.loroService);
+
+        // 3. Peripheral Services
+        this.s3Sync = new S3SyncService(this.settings, this.loroService, this.security, this.leaderElection);
+        this.configSharing = new ConfigSharingService(this.loroService, this.security, this.settings, this.saveSettings.bind(this));
+        this.fileTransfer = new FileTransferService(this.app, this.loroService, this.settings, this.s3Sync);
+        this.localServer = new LocalServerService(this.settings);
+        this.localHostElection = new LocalNetworkHostElectionService(this, this.loroService);
 
         // Bridge Loro State to Svelte (deferred until initialized)
         updateLoroState({
