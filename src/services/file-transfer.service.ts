@@ -15,7 +15,7 @@ interface FileMetadata {
 }
 
 export class FileTransferService {
-    private fileRegistry: LoroMap;
+    private fileRegistry!: LoroMap;
     private transferAction: { [key: string]: any } = {}; // Map provider -> actions
     private pendingDownloads: Set<string> = new Set();
     private pathHashCache: Map<string, string> = new Map();
@@ -26,10 +26,12 @@ export class FileTransferService {
         private settings: P2PSettings,
         private s3Sync: S3SyncService
     ) {
-        this.fileRegistry = this.loro.doc.getMap('file-registry');
     }
 
     initialize() {
+        if (!this.loro.doc) return;
+        this.fileRegistry = this.loro.doc.getMap('file-registry');
+
         // 0. Populate cache from existing registry
         for (const [hash, metadata] of (this.fileRegistry as any).entries()) {
             const meta = metadata as FileMetadata;

@@ -34,6 +34,7 @@ export class LeaderElectionService {
     }
 
     private evaluateLeadership() {
+        if (!this.loroService.doc) return; // Wait until Loro is initialized
         const peers = this.loroService.providerManager.getPeers();
         const myId = this.loroService.doc.peerIdStr;
         

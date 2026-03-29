@@ -153,6 +153,11 @@ export default class P2PSyncPlugin extends Plugin {
         
         // 1. Initialize Loro (Lazy load WASM)
         await this.loroService.initialize();
+        if (!this.loroService.doc) {
+            logger.warn('P2P Initialization aborted: Loro doc is not loaded. Please make sure to download the plugin release assets (e.g. WASM).');
+            return;
+        }
+
         docStore.set(this.loroService.doc);
 
         await this.loroService.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
@@ -172,6 +177,7 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async reloadLocalStrategy() {
+        if (!this.loroService.doc) return;
         const roomName = this.settings.secretKey || 'default-room';
         await this.loroService.providerManager.disconnectStrategy('local');
         if (this.settings.enableLocalSync) {
@@ -180,6 +186,7 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async reloadMqttStrategy() {
+        if (!this.loroService.doc) return;
         const roomName = this.settings.secretKey || 'default-room';
         await this.loroService.providerManager.disconnectStrategy('mqtt');
         if (this.settings.enableMqttDiscovery) {
