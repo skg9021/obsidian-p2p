@@ -1,16 +1,16 @@
-import { App, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, Notice, debounce } from 'obsidian';
+import { App, Plugin, TFile, Notice, debounce } from 'obsidian';
 import { P2PSettings, DEFAULT_SETTINGS, P2PSyncSettingTab } from './settings';
-import { LoroService } from './services/loro.service';
+import type { LoroService } from './services/loro.service';
 import { logger, updateLoggerSettings } from './services/logger.service';
-import { S3SyncService } from './services/s3-sync.service';
-import { LeaderElectionService } from './services/leader-election.service';
-import { SecurityService } from './security';
-import { ConfigSharingService } from './services/config-sharing.service';
+import type { S3SyncService } from './services/s3-sync.service';
+import type { LeaderElectionService } from './services/leader-election.service';
+import type { SecurityService } from './security';
+import type { ConfigSharingService } from './services/config-sharing.service';
 import { buildCursorExtension } from './cursor-extension';
-import { FileTransferService } from './services/file-transfer.service';
-import { LocalServerService } from './services/local-server.service';
-import { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
-import { PeerInfo } from './services/p2p-types';
+import type { FileTransferService } from './services/file-transfer.service';
+import type { LocalServerService } from './services/local-server.service';
+import type { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
+import type { PeerInfo } from './services/p2p-types';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/SidebarView';
 import { docStore, updateLoroState } from './ui/loroStore';
 
@@ -61,7 +61,11 @@ export default class P2PSyncPlugin extends Plugin {
     private async initializePlugin() {
         logger.info('Initializing P2P background services...');
         
-        // 1. Core Services Initialization
+        // 1. Dynamic Imports for Core Services
+        const { LoroService } = await import('./services/loro.service');
+        const { SecurityService } = await import('./security');
+        const { LeaderElectionService } = await import('./services/leader-election.service');
+
         this.loroService = new LoroService(this.app, this.settings);
         this.security = new SecurityService(this.settings.secretKey);
         this.leaderElection = new LeaderElectionService(this.loroService);
@@ -148,7 +152,12 @@ export default class P2PSyncPlugin extends Plugin {
 
         docStore.set(this.loroService.doc);
 
-        // Core syncing logic
+        // Core syncing logic (Dynamic Imports)
+        const { SecurityService } = await import('./security');
+        const { ConfigSharingService } = await import('./services/config-sharing.service');
+        const { S3SyncService } = await import('./services/s3-sync.service');
+        const { FileTransferService } = await import('./services/file-transfer.service');
+
         this.security = new SecurityService(this.settings.secretKey);
         this.configSharing = new ConfigSharingService(this.loroService, this.security, this.settings, this.saveSettings.bind(this));
         this.s3Sync = new S3SyncService(this.settings, this.loroService, this.security, this.leaderElection);
@@ -168,8 +177,11 @@ export default class P2PSyncPlugin extends Plugin {
             await this.s3Sync.initialize();
         }
 
-        // Lazy Local Sync
+        // Lazy Local Sync (Dynamic Imports)
         if (this.settings.enableLocalSync) {
+            const { LocalServerService } = await import('./services/local-server.service');
+            const { LocalNetworkHostElectionService } = await import('./services/local-network-host-election.service');
+            
             this.localServer = new LocalServerService(this.settings);
             this.localHostElection = new LocalNetworkHostElectionService(this, this.loroService);
             await this.localHostElection.initialize();
@@ -188,9 +200,13 @@ export default class P2PSyncPlugin extends Plugin {
         await this.loroService.providerManager.disconnectStrategy('local');
         
         if (this.settings.enableLocalSync) {
-            // Lazy instantiate if needed
-            if (!this.localServer) this.localServer = new LocalServerService(this.settings);
+            // Lazy instantiate if needed (Dynamic Imports)
+            if (!this.localServer) {
+                const { LocalServerService } = await import('./services/local-server.service');
+                this.localServer = new LocalServerService(this.settings);
+            }
             if (!this.localHostElection) {
+                const { LocalNetworkHostElectionService } = await import('./services/local-network-host-election.service');
                 this.localHostElection = new LocalNetworkHostElectionService(this, this.loroService);
                 await this.localHostElection.initialize();
             }

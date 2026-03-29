@@ -141,6 +141,15 @@ export class LoroProvider {
         return false;
     }
 
+    /**
+     * Broadcast arbitrary data to all connected peers in the room.
+     * Fulfills the Provider interface expected by ProviderManager.
+     */
+    public broadcast(data: Uint8Array) {
+        if (this.isDestroyed) return;
+        this.sendUpdate(data);
+    }
+
     public destroy() {
         this.isDestroyed = true;
         this.onPeerUpdateCallbacks.clear();
