@@ -30,14 +30,20 @@ export default class P2PSyncPlugin extends Plugin {
     public saveSettingsDebounced = debounce(this.saveSettings.bind(this), 1000, true);
 
     async onload() {
+        performance.mark('p2p-onload-start');
+        
         await this.loadSettings();
+        performance.mark('p2p-settings-loaded');
+        
         updateLoggerSettings(this.settings);
+        performance.mark('p2p-logger-ready');
 
-        // 1. UI Registration (Must be transition-less and instant)
+        // 1. UI Registration
         this.registerView(
             VIEW_TYPE_P2P_SIDEBAR,
             (leaf) => new P2PSidebarView(leaf, this)
         );
+        performance.mark('p2p-view-registered');
 
         this.addRibbonIcon('history', 'P2P History & Rooms', () => {
             this.activateView();
@@ -48,23 +54,42 @@ export default class P2PSyncPlugin extends Plugin {
             name: 'Open P2P History & Rooms',
             callback: () => this.activateView()
         });
+        performance.mark('p2p-commands-added');
 
-        // 2. Settings Tab (Always available)
+        // 2. Settings Tab
         this.addSettingTab(new P2PSyncSettingTab(this.app, this));
+        performance.mark('p2p-tab-added');
 
         // 3. Defer Heavy Initialization
-        this.app.workspace.onLayoutReady(() => this.initializePlugin());
+        this.app.workspace.onLayoutReady(() => {
+            performance.mark('p2p-layout-ready');
+            this.initializePlugin();
+        });
 
+        performance.mark('p2p-onload-end');
+        this.reportPerformance('Onload Shell', 'p2p-onload-start', 'p2p-onload-end');
+        
         logger.info('P2P Sync Plugin shell loaded (deferred initialization)');
     }
 
+    private reportPerformance(label: string, start: string, end: string) {
+        try {
+            const measure = performance.measure(`P2P:${label}`, start, end);
+            console.log(`[P2P Perf] ${label}: ${measure.duration.toFixed(2)}ms`);
+        } catch (e) {
+            // performance.measure can fail if marks are missing
+        }
+    }
+
     private async initializePlugin() {
+        performance.mark('p2p-init-start');
         logger.info('Initializing P2P background services...');
         
         // 1. Dynamic Imports for Core Services
         const { LoroService } = await import('./services/loro.service');
         const { SecurityService } = await import('./security');
         const { LeaderElectionService } = await import('./services/leader-election.service');
+        performance.mark('p2p-core-imports-done');
 
         this.loroService = new LoroService(this.app, this.settings);
         this.security = new SecurityService(this.settings.secretKey);
@@ -96,6 +121,7 @@ export default class P2PSyncPlugin extends Plugin {
         } catch (e) {
             logger.error('Failed to initialize P2P Networking', e);
         }
+        performance.mark('p2p-p2p-init-done');
 
         // 4. Register Post-Init Listeners (File Watchers)
         this.registerEvent(this.app.vault.on('modify', (file) => this.loroService?.handleLocalModify(file)));
@@ -114,6 +140,10 @@ export default class P2PSyncPlugin extends Plugin {
 
         // 5. GUI Extensions
         this.registerEditorExtension(buildCursorExtension(this));
+
+        performance.mark('p2p-init-end');
+        this.reportPerformance('Background Initialization', 'p2p-init-start', 'p2p-init-end');
+        this.reportPerformance('Total Time to Ready', 'p2p-onload-start', 'p2p-init-end');
 
         logger.info('P2P background services ready');
     }
