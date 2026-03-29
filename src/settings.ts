@@ -200,14 +200,14 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     reqBtn.style.padding = '2px 8px';
                     reqBtn.style.fontSize = '0.8em';
                     reqBtn.onclick = () => {
-                        this.plugin.requestConfigFromPeer(p.clientId);
+                        this.plugin.requestConfigFromPeer(p.id);
                     };
 
                     const shareBtn = actions.createEl('button', { text: '📤 Share Config' });
                     shareBtn.style.padding = '2px 8px';
                     shareBtn.style.fontSize = '0.8em';
                     shareBtn.onclick = () => {
-                        this.plugin.shareConfigWithPeer(p.clientId);
+                        this.plugin.shareConfigWithPeer(p.id);
                     };
                 });
             };
@@ -378,7 +378,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (value) {
                         await this.plugin.reloadMqttStrategy();
                     } else {
-                        // Not implemented in V5
+                        await this.plugin.loroService.providerManager.disconnectStrategy('mqtt');
                     }
                     this.display();
                 }));
@@ -632,8 +632,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.enableS3Sync = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.s3SyncService) {
-                        await this.plugin.s3SyncService.reconfigure();
+                    if (this.plugin.s3Sync) {
+                        await this.plugin.s3Sync.reconfigure();
                     }
                     this.display();
                 }));
@@ -798,10 +798,10 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onClick(async () => {
                     button.setButtonText('Pushing...').setDisabled(true);
                     try {
-                        if (!this.plugin.s3SyncService) {
+                        if (!this.plugin.s3Sync) {
                             throw new Error('S3 Sync Service is not initialized. Enable S3 Sync and reload.');
                         }
-                        await this.plugin.s3SyncService.performPeriodicSnapshot(true);
+                        await this.plugin.s3Sync.performPeriodicSnapshot(true);
                         new Notice('S3 snapshot pushed successfully! ✅');
                     } catch (e: any) {
                         new Notice(`S3 Push Error: ${e.message}`);
@@ -818,11 +818,11 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         // ─── Debug & Advanced ────────────────────────────────────
         containerEl.createEl('h3', { text: 'Debug & Advanced' });
 
-        // Client ID (Yjs awareness ID) — read-only
-        const clientId = this.plugin.yjsService?.ydoc?.clientID;
+        // Client ID (Loro Peer ID) — read-only
+        const clientId = this.plugin.loroService?.doc?.peerIdStr;
         new Setting(containerEl)
             .setName('Client ID')
-            .setDesc('Yjs awareness client ID (unique per session)')
+            .setDesc('Loro CRDT peer ID (unique per session)')
             .addText(text => {
                 text.setValue(clientId != null ? String(clientId) : 'N/A')
                     .setDisabled(true);

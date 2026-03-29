@@ -1,7 +1,7 @@
 import { App, Plugin, PluginSettingTab, Setting, TFile, TAbstractFile, Notice, debounce } from 'obsidian';
 import { P2PSettings, DEFAULT_SETTINGS, P2PSyncSettingTab } from './settings';
 import { LoroService } from './services/loro.service';
-import { logger } from './services/logger.service';
+import { logger, updateLoggerSettings } from './services/logger.service';
 import { S3SyncService } from './services/s3-sync.service';
 import { LeaderElectionService } from './services/leader-election.service';
 import { SecurityService } from './security';
@@ -31,6 +31,7 @@ export default class P2PSyncPlugin extends Plugin {
 
     async onload() {
         await this.loadSettings();
+        updateLoggerSettings(this.settings);
 
         // 0. Initialize Loro WASM
         // Loro WASM is initialized synchronously via esbuild loader patch
@@ -209,5 +210,6 @@ export default class P2PSyncPlugin extends Plugin {
 
     async saveSettings() {
         await this.saveData(this.settings);
+        updateLoggerSettings(this.settings);
     }
 }

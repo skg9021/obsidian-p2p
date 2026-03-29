@@ -83,8 +83,12 @@ export class LoroService {
         });
     }
 
+    getPeers(): PeerInfo[] {
+        return this.providerManager.getPeers();
+    }
+
     refreshPeerList() {
-        const peers = this.providerManager.getPeers();
+        const peers = this.getPeers();
         this.onPeersUpdated(peers);
     }
 
