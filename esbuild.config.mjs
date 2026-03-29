@@ -17,18 +17,28 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = (process.argv[2] === "production");
 
-// Plugin to copy styles.css from src to root
+// Plugin to copy styles.css from src to root and concatenate with Svelte output
 const copyStylesPlugin = {
     name: 'copy-styles',
     setup(build) {
         build.onEnd(() => {
             try {
+                let combinedCss = '';
+                // 1. Add our theme variables and typography
                 if (fs.existsSync('src/styles.css')) {
-                    fs.copyFileSync('src/styles.css', 'styles.css');
-                    console.log('Copied src/styles.css to styles.css');
+                    combinedCss += fs.readFileSync('src/styles.css', 'utf8');
                 }
+                // 2. Add Svelte extracted component styles
+                if (fs.existsSync('main.css')) {
+                    combinedCss += '\n\n/* Svelte Component Styles */\n' + fs.readFileSync('main.css', 'utf8');
+                    // We can delete the intermediate main.css to keep root clean
+                    fs.unlinkSync('main.css');
+                }
+                
+                fs.writeFileSync('styles.css', combinedCss);
+                console.log('Merged styles to styles.css');
             } catch (e) {
-                console.error('Failed to copy styles.css:', e);
+                console.error('Failed to copy/merge styles.css:', e);
             }
         });
     },

@@ -131,28 +131,20 @@ export default class P2PSyncPlugin extends Plugin {
         const leaves = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR);
         
         if (leaves.length > 0) {
-            const leaf = leaves[0];
-            // If the leaf is visible and active (the user clicked it while it was already open)
-            if (leaf.view.containerEl.isShown() && (workspace as any).activeLeaf === leaf) {
-                // In Obsidian, you usually "collapse" the sidebar split rather than detaching the leaf completely.
-                // However, the ribbon icon toggle behavior usually just hides/shows the view.
-                // A common way to "close" it is to detach if it's a dedicated sidebar leaf, 
-                // or use workspace.rightSplit.collapse() if we're in the right split.
-                if (leaf === workspace.getRightLeaf(false)) {
-                    (workspace as any).rightSplit.collapse();
-                } else {
-                    leaf.detach();
-                }
-            } else {
-                workspace.revealLeaf(leaf);
-            }
+            // Toggle: If it exists, remove it
+            leaves.forEach(leaf => leaf.detach());
+            logger.debug('[Ribbon Toggle] Detached P2P Sidebar');
         } else {
+            // Create a new leaf in the right sidebar
             const leaf = workspace.getRightLeaf(false);
-            await leaf.setViewState({
-                type: VIEW_TYPE_P2P_SIDEBAR,
-                active: true,
-            });
-            workspace.revealLeaf(leaf);
+            if (leaf) {
+                await leaf.setViewState({
+                    type: VIEW_TYPE_P2P_SIDEBAR,
+                    active: true,
+                });
+                workspace.revealLeaf(leaf);
+                logger.debug('[Ribbon Toggle] Revealed P2P Sidebar');
+            }
         }
     }
 
