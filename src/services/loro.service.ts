@@ -16,6 +16,7 @@ export class LoroService {
     public doc!: LoroDoc;
     public tree!: LoroTree;
     public pathMap!: LoroMap;
+    public peerMetadataMap!: LoroMap;
     public ephemeral!: EphemeralStore;
     public providerManager: ProviderManager;
     public isRemoteUpdate: boolean = false;
@@ -64,6 +65,7 @@ export class LoroService {
             this.doc = new LoroDocClass();
             this.tree = this.doc.getTree('obsidian-vault');
             this.pathMap = this.doc.getMap('path-to-node');
+            this.peerMetadataMap = this.doc.getMap('peer-metadata');
             
             // Initial timeout 30s for ephemeral data
             this.ephemeral = new EphemeralStoreClass(30000);
@@ -117,7 +119,14 @@ export class LoroService {
     updatePresence(data: any) {
         const myId = this.doc.peerIdStr;
         const current = (this.ephemeral.get(myId) || {}) as Record<string, any>;
-        this.ephemeral.set(myId, { ...current, ...data });
+        const updated = { ...current, ...data };
+        this.ephemeral.set(myId, updated);
+
+        // Persist metadata (like device name) so history can resolve it later
+        if (data.name) {
+            this.peerMetadataMap.set(myId, data.name);
+            this.doc.commit();
+        }
     }
 
     setLocalNetworkMetadata(ips: string[], isHost: boolean, port?: number) {
@@ -157,16 +166,15 @@ export class LoroService {
         try {
             // Traverse from current frontiers backwards through the entire DAG
             this.doc.travelChangeAncestors(this.doc.frontiers(), (change) => {
-                const peerData = this.ephemeral.get(change.peer) as Record<string,any> || {};
-                let peerName = peerData.name;
+                let peerName = this.peerMetadataMap.get(change.peer) as string;
                 if (!peerName) {
-                    peerName = change.peer === this.doc.peerIdStr ? 'You' : 'Unknown Peer';
+                    peerName = change.peer === this.doc.peerIdStr ? 'You' : `Unknown (#${change.peer.slice(0, 6)})`;
                 }
 
                 history.push({
                     peerId: change.peer,
                     peerName: peerName,
-                    timestamp: change.timestamp * 1000, 
+                    timestamp: (change.timestamp || Date.now() / 1000) * 1000, 
                     lamport: change.lamport,
                     message: change.message || 'Synchronized vault updates',
                     // The frontier right AT this commit
@@ -258,7 +266,7 @@ export class LoroService {
 
         this.tree.delete(nodeId);
         this.pathMap.delete(file.path);
-        this.doc.commit();
+        this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 
     async handleLocalModify(file: TAbstractFile) {
@@ -274,7 +282,7 @@ export class LoroService {
         const loroText = data.get('content') as LoroText;
         if (loroText && loroText.toString() !== content) {
             loroText.update(content);
-            this.doc.commit();
+            this.doc.commit({ timestamp: Date.now() / 1000 });
         }
     }
 
@@ -327,7 +335,7 @@ export class LoroService {
                 }
             }
         }
-        this.doc.commit();
+        this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 
     async ensureFolder(path: string) {

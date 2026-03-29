@@ -90,7 +90,7 @@
                     </div>
                     <div class="p2p-commit-info">
                         <div class="p2p-peer-row">
-                            <span class="p2p-peer-name">{item.peerName}</span>
+                            <span class="p2p-peer-name">{item.peerName} <span class="p2p-peer-id-hint">#{item.peerId.slice(0, 6)}</span></span>
                             <span class="p2p-time-ago">{formatTime(item.timestamp)}</span>
                         </div>
                         <p class="p2p-commit-msg">{item.message}</p>
@@ -190,6 +190,17 @@
         font-size: 0.9rem;
         font-weight: 600;
         color: var(--da-on-surface);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+    }
+
+    .p2p-peer-id-hint {
+        font-family: var(--font-monospace);
+        font-size: 0.6rem;
+        font-weight: 400;
+        color: var(--da-on-surface-variant);
+        opacity: 0.6;
     }
 
     .p2p-time-ago {

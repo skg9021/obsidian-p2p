@@ -5,6 +5,7 @@ import process from "process";
 import builtins from "builtin-modules";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import esbuildSvelte from "esbuild-svelte";
 import { sveltePreprocess } from "svelte-preprocess";
 
@@ -54,25 +55,40 @@ const loroOptimizedBase64Plugin = {
 
         build.onLoad({ filter: /.*/, namespace: 'loro-optimized' }, async (args) => {
             const wasmSourcePath = path.resolve('node_modules/loro-crdt/bundler/loro_wasm_bg.wasm');
-            const optimizedWasmPath = path.resolve('temp_loro_optimized.wasm');
+            const cacheDir = path.resolve('.cache/loro-wasm');
             
+            if (!fs.existsSync(cacheDir)) {
+                fs.mkdirSync(cacheDir, { recursive: true });
+            }
+
+            const wasmSourceBuffer = fs.readFileSync(wasmSourcePath);
+            const hash = crypto.createHash('sha256').update(wasmSourceBuffer).digest('hex');
+            const cachedWasmPath = path.join(cacheDir, `optimized-${hash}.wasm`);
+
             let wasmBase64;
             
             if (prod) {
-                console.log('--- Optimizing Loro WASM with wasm-opt -Oz ---');
-                const { execSync } = require('child_process');
-                try {
-                    execSync(`npx wasm-opt -Oz "${wasmSourcePath}" -o "${optimizedWasmPath}"`);
-                    const wasmBuffer = fs.readFileSync(optimizedWasmPath);
-                    wasmBase64 = wasmBuffer.toString('base64');
-                    try { fs.unlinkSync(optimizedWasmPath); } catch (e) {}
-                } catch (e) {
-                    console.error('wasm-opt failed, falling back to original WASM:', e);
-                    wasmBase64 = fs.readFileSync(wasmSourcePath).toString('base64');
+                if (fs.existsSync(cachedWasmPath)) {
+                    console.log(`--- Using cached Loro WASM (${hash.slice(0, 8)}) ---`);
+                    wasmBase64 = fs.readFileSync(cachedWasmPath).toString('base64');
+                } else {
+                    console.log('--- Optimizing Loro WASM with wasm-opt -Oz ---');
+                    const { execSync } = require('child_process');
+                    const tempOptimizedPath = path.resolve('temp_loro_optimized.wasm');
+                    try {
+                        execSync(`npx wasm-opt -Oz "${wasmSourcePath}" -o "${tempOptimizedPath}"`);
+                        const wasmBuffer = fs.readFileSync(tempOptimizedPath);
+                        fs.writeFileSync(cachedWasmPath, wasmBuffer);
+                        wasmBase64 = wasmBuffer.toString('base64');
+                        try { fs.unlinkSync(tempOptimizedPath); } catch (e) {}
+                    } catch (e) {
+                        console.error('wasm-opt failed, falling back to original WASM:', e);
+                        wasmBase64 = wasmSourceBuffer.toString('base64');
+                    }
                 }
             } else {
                 // In dev, use original for speed
-                wasmBase64 = fs.readFileSync(wasmSourcePath).toString('base64');
+                wasmBase64 = wasmSourceBuffer.toString('base64');
             }
 
             let contents = fs.readFileSync(args.path, 'utf8');
