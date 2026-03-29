@@ -2,6 +2,7 @@ import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
 import type { LoroDoc, EphemeralStore } from 'loro-crdt';
+import { debounce } from 'obsidian';
 
 export class ProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -97,6 +98,14 @@ export class ProviderManager {
         this.strategies.forEach(strategy => strategy.disconnect());
     }
 
+    public broadcast(data: Uint8Array) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider) {
+                strategy.provider.broadcast(data);
+            }
+        });
+    }
+
     destroy() {
         this.strategies.forEach(strategy => strategy.destroy());
         this.strategies.clear();
@@ -125,7 +134,7 @@ export class ProviderManager {
      * Aggregates peers from all strategies and merges duplicate clients.
      * Determines 'source' (local, internet, both) based on which strategies see the client.
      */
-    private recalculateAggregatedPeers() {
+    public recalculateAggregatedPeers = debounce(() => {
         // Map of PeerId -> Set of StrategyIds that see this client
         const peerNoticedBy = new Map<string, Set<StrategyId>>();
         // Map of PeerId -> Basic Peer Info (name, ip, isHost) - keep latest
@@ -176,8 +185,30 @@ export class ProviderManager {
             });
         });
 
+        // Equality check: only emit if the list has actually changed
+        if (this.isPeerListEqual(this.aggregatedPeers, newAggregatedList)) {
+            return;
+        }
+
         this.aggregatedPeers = newAggregatedList;
         this.onPeersUpdated(this.aggregatedPeers);
+    }, 500, true);
+
+    private isPeerListEqual(listA: PeerInfo[], listB: PeerInfo[]): boolean {
+        if (listA.length !== listB.length) return false;
+        
+        // Sort both by ID to compare
+        const sortedA = [...listA].sort((a,b) => a.id.localeCompare(b.id));
+        const sortedB = [...listB].sort((a,b) => a.id.localeCompare(b.id));
+
+        for (let i = 0; i < sortedA.length; i++) {
+            const a = sortedA[i];
+            const b = sortedB[i];
+            if (a.id !== b.id || a.source !== b.source || a.name !== b.name || a.isHost !== b.isHost || a.ip !== b.ip) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private recalculateAggregatedStatus() {
