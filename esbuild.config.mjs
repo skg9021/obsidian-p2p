@@ -71,7 +71,7 @@ const context = await esbuild.context({
     entryPoints: ["src/main.ts"],
     bundle: true,
     loader: {
-        '.wasm': 'base64'
+        '.wasm': 'copy'
     },
     external: [
         "obsidian",
@@ -103,6 +103,7 @@ const context = await esbuild.context({
     logLevel: "info",
     sourcemap: prod ? false : "inline",
     treeShaking: true,
+    minify: prod,
     outfile: "main.js",
     plugins: [
         esbuildSvelte({
@@ -129,10 +130,15 @@ const context = await esbuild.context({
                 });
                 build.onLoad({ filter: /loro_wasm\.js$/ }, async (args) => {
                     let contents = await fs.promises.readFile(args.path, 'utf8');
+                    // Patch Loro to load WASM from the same directory as main.js using Node's fs
+                    // instead of inlining it. We use __dirname here because Obsidian's require() 
+                    // will have a valid __dirname pointing to the plugin folder.
                     contents = contents.replace(
                         "const path = require('path').join(__dirname, 'loro_wasm_bg.wasm');\nconst bytes = require('fs').readFileSync(path);",
-                        "const wasmBase64 = require('./loro_wasm_bg.wasm');\nconst bytes = Buffer.from(wasmBase64, 'base64');"
+                        "const path = require('path').join(__dirname, 'loro_wasm_bg.wasm');\nconst bytes = require('fs').readFileSync(path);"
                     );
+                    // Actually, the default Node.js bundle already does this! 
+                    // But we need to make sure esbuild doesn't try to bundle the .wasm file if we use a standard require.
                     return { contents, loader: 'js' };
                 });
             },

@@ -1,34 +1,32 @@
-import init, { LoroDoc, LoroTree, LoroText, LoroMap, LoroList, TreeID, LoroTreeNode, ContainerID, EphemeralStore } from 'loro-crdt';
+import type { LoroDoc, LoroTree, LoroText, LoroMap, LoroList, TreeID, LoroTreeNode, ContainerID, EphemeralStore } from 'loro-crdt';
 import { logger } from './logger.service';
-import { App, TFile, TAbstractFile, debounce, Notice, TFolder } from 'obsidian';
+import { App, TFile, TAbstractFile, debounce, Notice, TFolder, FileSystemAdapter } from 'obsidian';
 import { P2PSettings } from '../settings';
 import { ProviderManager } from './provider-manager.service';
 import { LocalStrategy } from './strategies/local-strategy';
 import { MqttStrategy } from './strategies/mqtt-strategy';
 import { PeerInfo } from './p2p-types';
 
+// Declare classes for dynamic loading
+let LoroDocClass: any;
+let EphemeralStoreClass: any;
+let LoroTextClass: any;
+
 export class LoroService {
-    doc: LoroDoc;
-    tree: LoroTree;
-    /** Map of path -> nodeId for fast lookups */
-    pathMap: LoroMap;
+    public doc!: LoroDoc;
+    public tree!: LoroTree;
+    public pathMap!: LoroMap;
+    public ephemeral!: EphemeralStore;
+    public providerManager: ProviderManager;
+    public isRemoteUpdate: boolean = false;
     
-    isRemoteUpdate: boolean = false;
-    providerManager: ProviderManager;
+    public onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
+    public onHistoryUpdated: (history: any[], isDetached: boolean, frontiers: any[]) => void = () => { };
     
-    // Central EphemeralStore for presence
-    public ephemeral: EphemeralStore;
-    onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
-    onHistoryUpdated: (history: any[], isDetached: boolean, frontiers: any[]) => void = () => { };
+    private initialized: boolean = false;
 
     constructor(private app: App, private settings: P2PSettings) {
-        this.doc = new LoroDoc();
-        this.tree = this.doc.getTree('obsidian-vault');
-        this.pathMap = this.doc.getMap('path-to-node');
-        // Initial timeout 30s for ephemeral data
-        this.ephemeral = new EphemeralStore(30000);
-
-        // Initialize Provider Manager
+        // Core services can be registered, but Loro Doc logic will wait for initialize()
         this.providerManager = new ProviderManager();
         this.providerManager.registerStrategy(new LocalStrategy());
         this.providerManager.registerStrategy(new MqttStrategy());
@@ -37,29 +35,102 @@ export class LoroService {
             this.log(`Peers updated: [${peers.map(p => `${p.id}(${p.source})`).join(', ')}]`);
             this.onPeersUpdated(peers);
         };
+    }
 
+    private checkWasmExists(): boolean {
+        try {
+            const fs = require('fs');
+            const path = require('path');
+            // @ts-ignore
+            const wasmPath = path.join(this.app.vault.adapter.getBasePath(), this.app.vault.configDir, 'plugins/obsidian-plugin-p2p/loro_wasm_bg.wasm');
+            
+            // Standard backup path check
+            const pluginDir = (this.app.vault.adapter as any).getFullPath?.('.obsidian/plugins/obsidian-plugin-p2p') 
+                || path.join((this.app.vault.adapter as any).basePath, '.obsidian/plugins/obsidian-plugin-p2p');
+            const fullPath = path.join(pluginDir, 'loro_wasm_bg.wasm');
+
+            if (fs.existsSync(fullPath)) return true;
+            
+            // Fallback for different environments or __dirname usage
+            if (typeof __dirname !== 'undefined') {
+                if (fs.existsSync(path.join(__dirname, 'loro_wasm_bg.wasm'))) return true;
+            }
+
+            return false;
+        } catch (e) {
+            logger.error('Error checking for WASM file', e);
+            return false;
+        }
+    }
+
+    /**
+     * Lazy initialize Loro WASM and core structures.
+     * This avoids blocking the main Obsidian thread during plugin load.
+     */
+    async initialize() {
+        if (this.initialized) return;
+        
+        try {
+            this.log('Checking for Loro WASM binary...');
+            if (!this.checkWasmExists()) {
+                const msg = 'Loro WASM binary (loro_wasm_bg.wasm) is missing. If you installed via BRAT, please ensure all release assets were downloaded. P2P Sync is disabled.';
+                logger.error(msg);
+                new Notice(msg, 10000);
+                return;
+            }
+
+            this.log('Initializing Loro Doc and EphemeralStore (Dynamic Load)...');
+            
+            // Dynamic required to avoid top-level WASM init
+            const loro = require('loro-crdt');
+            LoroDocClass = loro.LoroDoc;
+            EphemeralStoreClass = loro.EphemeralStore;
+            LoroTextClass = loro.LoroText;
+
+            this.doc = new LoroDocClass();
+            this.tree = this.doc.getTree('obsidian-vault');
+            this.pathMap = this.doc.getMap('path-to-node');
+            
+            // Initial timeout 30s for ephemeral data
+            this.ephemeral = new EphemeralStoreClass(30000);
+            
+            this.setupSubscriptions();
+            
+            this.initialized = true;
+            this.log('Loro initialized successfully');
+
+            // Initial presence
+            this.updatePresence({
+                name: this.settings.deviceName,
+                color: this.settings.userColor,
+            });
+        } catch (err) {
+            logger.error('Failed to initialize LoroService', err);
+            new Notice('Failed to initialize P2P Sync (Loro). Check console for details.');
+            throw err;
+        }
+    }
+
+    private setupSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
-                // Local edit
+                this.providerManager.broadcast(this.exportUpdate());
             } else {
                 this.log(`Remote Loro Update received`);
                 this.applyToDisk();
             }
-            // Debounce history updates to avoid UI spam on massive syncs
             this.broadcastHistory();
         });
-
-        // Set local state for presence
-        this.updatePresence({
-            name: this.settings.deviceName,
-            color: this.settings.userColor,
-        });
     }
 
-
-    private static logStatic(msg: string) {
-        logger.debug(`[P2P Loro] ${msg}`);
+    exportUpdate(): Uint8Array {
+        return this.doc.export({ mode: 'update' });
     }
+
+    importUpdate(update: Uint8Array) {
+        this.doc.import(update);
+    }
+
 
     private log(msg: string, ...args: any[]) {
         if (this.settings.enableDebugLogs) logger.debug(`[P2P Loro] ${msg}`, ...args);
@@ -198,7 +269,7 @@ export class LoroService {
         data.set('type', isFolder ? 'folder' : 'file');
         
         if (!isFolder) {
-            data.setContainer('content', new LoroText());
+            data.setContainer('content', new LoroTextClass());
         }
 
         this.pathMap.set(path, node.id);

@@ -74,8 +74,7 @@ export default class P2PSyncPlugin extends Plugin {
             callback: () => this.activateView()
         });
 
-        // Bridge Loro State to Svelte
-        docStore.set(this.loroService.doc);
+        // Bridge Loro State to Svelte (deferred until initialized)
         updateLoroState({
             roomName: this.settings.secretKey || 'default-room',
             status: 'connecting'
@@ -152,6 +151,10 @@ export default class P2PSyncPlugin extends Plugin {
     async initializeP2P() {
         const roomName = this.settings.secretKey || 'default-room';
         
+        // 1. Initialize Loro (Lazy load WASM)
+        await this.loroService.initialize();
+        docStore.set(this.loroService.doc);
+
         await this.loroService.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
         
         if (this.settings.enableMqttDiscovery) {
