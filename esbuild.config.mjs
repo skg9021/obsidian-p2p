@@ -44,22 +44,78 @@ const copyStylesPlugin = {
     },
 };
 
-// Plugin to copy Loro WASM to root
-const copyLoroWasmPlugin = {
-    name: 'copy-loro-wasm',
+// Plugin to optimize Loro WASM and inline as base64
+const loroOptimizedBase64Plugin = {
+    name: 'loro-optimized-base64',
     setup(build) {
-        build.onEnd(() => {
-            try {
-                const wasmSource = path.resolve('node_modules/loro-crdt/nodejs/loro_wasm_bg.wasm');
-                if (fs.existsSync(wasmSource)) {
-                    fs.copyFileSync(wasmSource, 'loro_wasm_bg.wasm');
-                    console.log('Copied loro-crdt WASM to loro_wasm_bg.wasm');
-                } else {
-                    console.warn('loro-crdt WASM not found at:', wasmSource);
+        build.onResolve({ filter: /^loro-crdt$/ }, (args) => {
+            return { path: path.resolve('node_modules/loro-crdt/base64/index.js'), namespace: 'loro-optimized' };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: 'loro-optimized' }, async (args) => {
+            const wasmSourcePath = path.resolve('node_modules/loro-crdt/bundler/loro_wasm_bg.wasm');
+            const optimizedWasmPath = path.resolve('temp_loro_optimized.wasm');
+            
+            let wasmBase64;
+            
+            if (prod) {
+                console.log('--- Optimizing Loro WASM with wasm-opt -Oz ---');
+                const { execSync } = require('child_process');
+                try {
+                    execSync(`npx wasm-opt -Oz "${wasmSourcePath}" -o "${optimizedWasmPath}"`);
+                    const wasmBuffer = fs.readFileSync(optimizedWasmPath);
+                    wasmBase64 = wasmBuffer.toString('base64');
+                    try { fs.unlinkSync(optimizedWasmPath); } catch (e) {}
+                } catch (e) {
+                    console.error('wasm-opt failed, falling back to original WASM:', e);
+                    wasmBase64 = fs.readFileSync(wasmSourcePath).toString('base64');
                 }
-            } catch (e) {
-                console.error('Failed to copy loro.wasm:', e);
+            } else {
+                // In dev, use original for speed
+                wasmBase64 = fs.readFileSync(wasmSourcePath).toString('base64');
             }
+
+            let contents = fs.readFileSync(args.path, 'utf8');
+            
+            // 1. Replace the optimized WASM base64 string
+            const startMarker = "'AGFzbV";
+            const startIndex = contents.indexOf(startMarker);
+            if (startIndex !== -1) {
+                const endIndex = contents.indexOf("'", startIndex + 1);
+                if (endIndex !== -1) {
+                    contents = contents.slice(0, startIndex + 1) + wasmBase64 + contents.slice(endIndex);
+                }
+            }
+
+            // 2. Wrap top-level await block into an exported async function
+            // The block starts around 'if (wasmModuleOrExports && wasmModuleOrExports.__wbindgen_start) {'
+            // and ends before the first JSDoc comment '/**'
+            const awaitBlockStart = 'if (wasmModuleOrExports && wasmModuleOrExports.__wbindgen_start) {';
+            const awaitBlockEndMarker = '/**';
+            
+            const awaitStartIndex = contents.indexOf(awaitBlockStart);
+            const awaitEndIndex = contents.indexOf(awaitBlockEndMarker, awaitStartIndex);
+            
+            if (awaitStartIndex !== -1 && awaitEndIndex !== -1) {
+                const blockContent = contents.slice(awaitStartIndex, awaitEndIndex).trim();
+                const wrappedBlock = `async function __initializeLoroWasm() {\n  ${blockContent}\n}\nmodule.exports.initLoro = __initializeLoroWasm;`;
+                contents = contents.slice(0, awaitStartIndex) + wrappedBlock + '\n\n' + contents.slice(awaitEndIndex);
+            }
+
+            // 3. Transform ESM exports to CommonJS
+            // The file ends with 'export { ... };'
+            const exportMatch = contents.match(/export\s+\{([^}]+)\};/);
+            if (exportMatch) {
+                const exports = exportMatch[1].trim();
+                const cjsExports = `module.exports = { ...module.exports, ${exports} };`;
+                contents = contents.replace(exportMatch[0], cjsExports);
+            }
+            
+            return {
+                contents,
+                loader: 'js',
+                resolveDir: path.dirname(args.path)
+            };
         });
     },
 };
@@ -70,9 +126,6 @@ const context = await esbuild.context({
     },
     entryPoints: ["src/main.ts"],
     bundle: true,
-    loader: {
-        '.wasm': 'copy'
-    },
     external: [
         "obsidian",
         "electron",
@@ -109,37 +162,19 @@ const context = await esbuild.context({
         esbuildSvelte({
             compilerOptions: { css: "external" },
             preprocess: sveltePreprocess(),
+            onwarn: (warning, handler) => {
+                if (warning.code.includes('a11y')) return;
+                handler(warning);
+            }
         }),
         copyStylesPlugin,
-        copyLoroWasmPlugin,
+        loroOptimizedBase64Plugin,
         {
             name: 'ws-node-resolution',
             setup(build) {
                 const wsPath = require('path').resolve('node_modules/ws/index.js');
                 build.onResolve({ filter: /^ws$/ }, (args) => {
                     return { path: wsPath };
-                });
-            },
-        },
-        {
-            name: 'loro-nodejs-resolution',
-            setup(build) {
-                const loroNodePath = require('path').resolve('node_modules/loro-crdt/nodejs/index.js');
-                build.onResolve({ filter: /^loro-crdt$/ }, () => {
-                    return { path: loroNodePath };
-                });
-                build.onLoad({ filter: /loro_wasm\.js$/ }, async (args) => {
-                    let contents = await fs.promises.readFile(args.path, 'utf8');
-                    // Patch Loro to load WASM from the same directory as main.js using Node's fs
-                    // instead of inlining it. We use __dirname here because Obsidian's require() 
-                    // will have a valid __dirname pointing to the plugin folder.
-                    contents = contents.replace(
-                        "const path = require('path').join(__dirname, 'loro_wasm_bg.wasm');\nconst bytes = require('fs').readFileSync(path);",
-                        "const path = require('path').join(__dirname, 'loro_wasm_bg.wasm');\nconst bytes = require('fs').readFileSync(path);"
-                    );
-                    // Actually, the default Node.js bundle already does this! 
-                    // But we need to make sure esbuild doesn't try to bundle the .wasm file if we use a standard require.
-                    return { contents, loader: 'js' };
                 });
             },
         },

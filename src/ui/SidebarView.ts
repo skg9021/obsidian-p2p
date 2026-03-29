@@ -1,12 +1,11 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
-import Sidebar from './Sidebar.svelte';
 import { docStore, loroState } from './loroStore';
 import type P2PSyncPlugin from '../main';
 
 export const VIEW_TYPE_P2P_SIDEBAR = "p2p-sidebar-view";
 
 export class P2PSidebarView extends ItemView {
-    component: Sidebar;
+    component: any;
     plugin: P2PSyncPlugin;
 
     constructor(leaf: WorkspaceLeaf, plugin: P2PSyncPlugin) {
@@ -27,14 +26,37 @@ export class P2PSidebarView extends ItemView {
     }
 
     async onOpen() {
-        // Mount Svelte component
-        this.component = new Sidebar({
-            target: this.contentEl,
-            props: { plugin: this.plugin }
-        });
+        const container = this.contentEl;
+        container.empty();
+        
+        // Show loading state if plugin is not yet fully initialized or if component is loading
+        const loadingEl = container.createEl('div', { cls: 'p2p-loading' });
+        loadingEl.createEl('span', { text: 'Connecting & Initializing P2P Sync...' });
+        loadingEl.style.display = 'flex';
+        loadingEl.style.flexDirection = 'column';
+        loadingEl.style.alignItems = 'center';
+        loadingEl.style.justifyContent = 'center';
+        loadingEl.style.height = '100%';
+        loadingEl.style.color = 'var(--text-muted)';
+        
+        try {
+            // Mount Svelte component dynamically
+            const { default: Sidebar } = await import('./Sidebar.svelte');
+            
+            container.empty();
+            this.component = new Sidebar({
+                target: container,
+                props: { plugin: this.plugin }
+            });
+        } catch (e) {
+            console.error('Failed to load P2P Sidebar component', e);
+            loadingEl.setText('Failed to load P2P Sidebar.');
+        }
     }
 
     async onClose() {
-        this.component.$destroy();
+        if (this.component) {
+            this.component.$destroy();
+        }
     }
 }

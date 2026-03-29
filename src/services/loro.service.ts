@@ -37,32 +37,6 @@ export class LoroService {
         };
     }
 
-    private checkWasmExists(): boolean {
-        try {
-            const fs = require('fs');
-            const path = require('path');
-            // @ts-ignore
-            const wasmPath = path.join(this.app.vault.adapter.getBasePath(), this.app.vault.configDir, 'plugins/obsidian-plugin-p2p/loro_wasm_bg.wasm');
-            
-            // Standard backup path check
-            const pluginDir = (this.app.vault.adapter as any).getFullPath?.('.obsidian/plugins/obsidian-plugin-p2p') 
-                || path.join((this.app.vault.adapter as any).basePath, '.obsidian/plugins/obsidian-plugin-p2p');
-            const fullPath = path.join(pluginDir, 'loro_wasm_bg.wasm');
-
-            if (fs.existsSync(fullPath)) return true;
-            
-            // Fallback for different environments or __dirname usage
-            if (typeof __dirname !== 'undefined') {
-                if (fs.existsSync(path.join(__dirname, 'loro_wasm_bg.wasm'))) return true;
-            }
-
-            return false;
-        } catch (e) {
-            logger.error('Error checking for WASM file', e);
-            return false;
-        }
-    }
-
     /**
      * Lazy initialize Loro WASM and core structures.
      * This avoids blocking the main Obsidian thread during plugin load.
@@ -71,18 +45,18 @@ export class LoroService {
         if (this.initialized) return;
         
         try {
-            this.log('Checking for Loro WASM binary...');
-            if (!this.checkWasmExists()) {
-                const msg = 'Loro WASM binary (loro_wasm_bg.wasm) is missing. If you installed via BRAT, please ensure all release assets were downloaded. P2P Sync is disabled.';
-                logger.error(msg);
-                new Notice(msg, 10000);
-                return;
-            }
-
             this.log('Initializing Loro Doc and EphemeralStore (Dynamic Load)...');
             
-            // Dynamic required to avoid top-level WASM init
-            const loro = require('loro-crdt');
+            // Dynamic import to avoid top-level WASM init and leverage base64 inlining
+            // @ts-ignore
+            const loro = await import('loro-crdt') as any;
+            
+            // If we are using the optimized base64 build, we need to call the wrapped init function
+            if (typeof loro.initLoro === 'function') {
+                logger.debug('[LoroService] Initializing optimized Loro WASM...');
+                await loro.initLoro();
+            }
+
             LoroDocClass = loro.LoroDoc;
             EphemeralStoreClass = loro.EphemeralStore;
             LoroTextClass = loro.LoroText;

@@ -78,7 +78,13 @@
                     <div class="p2p-active-marker"></div>
                 {/if}
                 
-                <div class="p2p-card-header" on:click={() => toggleDiff(item)} role="button" tabindex="0">
+                <div 
+                    class="p2p-card-header" 
+                    on:click={() => toggleDiff(item)} 
+                    on:keydown={(e) => e.key === 'Enter' && toggleDiff(item)}
+                    role="button" 
+                    tabindex="0"
+                >
                     <div class="p2p-avatar" style="background-color: var(--da-surface-highest)">
                         {getInitials(item.peerName)}
                     </div>

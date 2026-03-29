@@ -1,8 +1,6 @@
-// @ts-nocheck
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
-import P2PSyncPlugin from './main';
+import P2PSyncPlugin, { ENABLE_QR_FUNCTIONALITY } from './main';
 import { logger } from './services/logger.service';
-import { QRCodeModal, QRScannerModal, ManualConnectModal } from './ui/qr-modals';
 
 export interface P2PSettings {
     deviceName: string;
@@ -142,7 +140,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         selfHeader.createEl('span', { text: 'You (This Device)', cls: 'self-peer-title' })
             .style.fontWeight = 'bold';
 
-        const myAwareness = this.plugin.loroService ? this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) : {};
+        const myAwareness = (this.plugin.loroService && this.plugin.loroService.doc) ? (this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any) : {};
         if (myAwareness?.isHost) {
             this.renderBadge(selfHeader, '👑 Server', true);
         }
@@ -159,7 +157,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
 
         // --- Render Other Peers ---
-        const peers = this.plugin.loroService ? this.plugin.loroService.getPeers() : [];
+        const peers = (this.plugin.loroService && this.plugin.loroService.doc) ? this.plugin.loroService.getPeers() : [];
         logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
             container.createEl('p', { text: 'No peers connected.' });
@@ -234,9 +232,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.deviceName = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.loroService) {
+                    if (this.plugin.loroService && this.plugin.loroService.doc) {
                         try {
-                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr);
+                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
                             this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, name: value });
                         } catch(e) {}
                     }
@@ -261,9 +259,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.userColor = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.loroService) {
+                    if (this.plugin.loroService && this.plugin.loroService.doc) {
                         try {
-                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr);
+                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
                             this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, color: value });
                         } catch(e) {}
                     }
@@ -303,13 +301,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .setName('Host IP Address')
                         .setDesc('Loading your local IP address...');
 
-                    this.plugin.localServerService.getLocalIPs().then(ips => {
-                        if (ips.length > 0) {
-                            ipSetting.setDesc(`${ips.join(', ')}`);
-                        } else {
-                            ipSetting.setDesc('Could not detect local IP.');
-                        }
-                    });
+                    if (this.plugin.localServer) {
+                        this.plugin.localServer.getLocalIPs().then(ips => {
+                            if (ips.length > 0) {
+                                ipSetting.setDesc(`${ips.join(', ')}`);
+                            } else {
+                                ipSetting.setDesc('Could not detect local IP.');
+                            }
+                        });
+                    } else {
+                        ipSetting.setDesc('Local Server not initialized.');
+                    }
 
                     new Setting(containerEl)
                         .setName('Sync Port')
@@ -332,34 +334,39 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 noteEl.innerHTML = '<strong>Note:</strong> Automatic LAN Discovery is not supported on mobile. Please use <strong>Connect Manually</strong> or <strong>Scan QR</strong> to join a Desktop Host.';
             }
 
-            new Setting(containerEl)
-                .setName('Connect Manually')
-                .setDesc('Manually connect to a host using an IP and Port')
-                .addButton(button => button
-                    .setButtonText('Enter IP')
-                    .onClick(() => {
-                        new ManualConnectModal(this.app, this.plugin).open();
-                    }));
+            if (ENABLE_QR_FUNCTIONALITY) {
+                new Setting(containerEl)
+                    .setName('Connect Manually')
+                    .setDesc('Manually connect to a host using an IP and Port')
+                    .addButton(button => button
+                        .setButtonText('Enter IP')
+                        .onClick(async () => {
+                            const { ManualConnectModal } = await import('./ui/qr-modals');
+                            new ManualConnectModal(this.app, this.plugin).open();
+                        }));
 
-            if (!Platform.isMobile) {
-                new Setting(containerEl)
-                    .setName('Show Connection QR Code')
-                    .setDesc('Display a QR code for mobile devices to quickly connect to this desktop')
-                    .addButton(button => button
-                        .setButtonText('Show QR')
-                        .onClick(() => {
-                            new QRCodeModal(this.app, this.plugin).open();
-                        }));
-            } else {
-                new Setting(containerEl)
-                    .setName('Scan Connection QR Code')
-                    .setDesc('Scan a desktop QR code to instantly connect')
-                    .addButton(button => button
-                        .setButtonText('Scan QR')
-                        .setCta()
-                        .onClick(() => {
-                            new QRScannerModal(this.app, this.plugin).open();
-                        }));
+                if (!Platform.isMobile) {
+                    new Setting(containerEl)
+                        .setName('Show Connection QR Code')
+                        .setDesc('Display a QR code for mobile devices to quickly connect to this desktop')
+                        .addButton(button => button
+                            .setButtonText('Show QR')
+                            .onClick(async () => {
+                                const { QRCodeModal } = await import('./ui/qr-modals');
+                                new QRCodeModal(this.app, this.plugin).open();
+                            }));
+                } else {
+                    new Setting(containerEl)
+                        .setName('Scan Connection QR Code')
+                        .setDesc('Scan a desktop QR code to instantly connect')
+                        .addButton(button => button
+                            .setButtonText('Scan QR')
+                            .setCta()
+                            .onClick(async () => {
+                                const { QRScannerModal } = await import('./ui/qr-modals');
+                                new QRScannerModal(this.app, this.plugin).open();
+                            }));
+                }
             }
         }
 
@@ -615,8 +622,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (!isNaN(parsed)) {
                         this.plugin.settings.snapshotIntervalMinutes = parsed;
                         await this.plugin.saveSettingsDebounced();
-                        if (this.plugin.s3SyncService) {
-                            await this.plugin.s3SyncService.reconfigure();
+                        if (this.plugin.s3Sync) {
+                            await this.plugin.s3Sync.reconfigure();
                         }
                     }
                 }));
@@ -877,7 +884,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             .addButton(button => button
                 .setButtonText('Reconnect')
                 .onClick(() => {
-                    this.plugin.connect();
+                    this.plugin.initializeP2P();
                     new Notice('Reconnecting...');
                 }));
     }
