@@ -23,4 +23,14 @@ export interface FileMetadata {
     owners: string[]; // Loro Peer IDs that have this file
 }
 
+export interface NoteUpdatePayload {
+    nodeId: string;
+    update: Uint8Array;
+}
+
+export interface NoteSyncRequestPayload {
+    nodeId: string;
+    frontiers: any[]; // Loro Frontiers
+}
+
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

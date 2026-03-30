@@ -24,6 +24,7 @@ export class LoroService {
     
     // Non-synced cache for fast path -> nodeId lookup
     private localPathCache: Map<string, TreeID> = new Map();
+    private checkpointTimers: Map<string, any> = new Map();
 
     private broadcastLocalUpdate = debounce(() => {
         if (!this.doc) return;
@@ -73,6 +74,8 @@ export class LoroService {
             this.setupSubscriptions();
             
             await this.noteBlobService.initialize();
+            this.noteBlobService.setMainPeerId(this.doc.peerIdStr);
+            this.setupNoteSync();
 
             this.initialized = true;
             this.log('Loro initialized successfully');
@@ -97,6 +100,41 @@ export class LoroService {
                 this.applyToDisk();
             }
             this.broadcastHistory();
+        });
+    }
+
+    private setupNoteSync() {
+        // 1. Handle local updates from notes -> Broadcast to providers
+        this.noteBlobService.setOnLocalUpdate((nodeId, update) => {
+            if (this.isRemoteUpdate) return;
+            this.providerManager.getStrategies().forEach(strategy => {
+                if (strategy.provider) {
+                    strategy.provider.broadcastNoteUpdate(nodeId, update);
+                }
+            });
+        });
+
+        // 2. Handle remote updates from providers -> Import into NoteBlob
+        this.providerManager.onPeersUpdated(() => {
+            this.providerManager.getStrategies().forEach(strategy => {
+                if (strategy.provider) {
+                    strategy.provider.setNoteSyncCallbacks(
+                        async (nodeId, update) => {
+                            this.isRemoteUpdate = true;
+                            await this.noteBlobService.importRemoteUpdate(nodeId, update);
+                            this.isRemoteUpdate = false;
+                            this.applyToDisk();
+                        },
+                        async (nodeId, remoteFrontiers, peerId) => {
+                            const noteDoc = await this.noteBlobService.getDoc(nodeId);
+                            const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
+                            if (delta.length > 0 && strategy.provider) {
+                                strategy.provider.sendNoteSyncResponse(nodeId, delta, peerId);
+                            }
+                        }
+                    );
+                }
+            });
         });
     }
 
@@ -312,15 +350,9 @@ export class LoroService {
                 text.update(content);
                 noteDoc.commit();
                 
-                const snapshot = noteDoc.export({ mode: 'snapshot' });
-                const hash = await this.noteBlobService.computeHash(snapshot);
-                
-                // Update common doc with hash only
-                data.set('hash', hash);
-                this.doc.commit({ timestamp: Date.now() / 1000 });
-                
-                // Store result in local IndexedDB for replication
-                await this.noteBlobService.storeExternalSnapshot(hash, snapshot);
+                // Real-time sync is handled by the subscription in NoteBlobService
+                // We just need to trigger a debounced checkpoint for the hash
+                this.scheduleCheckpoint(node, noteDoc);
             }
         } else {
             // --- Legacy In-CRDT logic ---
@@ -416,6 +448,29 @@ export class LoroService {
             this.isRemoteUpdate = false;
         }
     }, 500, true);
+
+    private scheduleCheckpoint(node: LoroTreeNode, noteDoc: LoroDoc) {
+        const nodeId = node.id.toString();
+        if (this.checkpointTimers.has(nodeId)) {
+            clearTimeout(this.checkpointTimers.get(nodeId));
+        }
+
+        const timer = setTimeout(async () => {
+            const snapshot = noteDoc.export({ mode: 'snapshot' });
+            const hash = await this.noteBlobService.computeHash(snapshot);
+            
+            const data = node.data;
+            if (data.get('hash') !== hash) {
+                data.set('hash', hash);
+                this.doc.commit({ timestamp: Date.now() / 1000 });
+                await this.noteBlobService.storeExternalSnapshot(hash, snapshot);
+                this.log(`Checkpoint saved for ${nodeId} (${hash.substring(0,8)})`);
+            }
+            this.checkpointTimers.delete(nodeId);
+        }, 5000); // 5 second debounce for hash checkpoint
+
+        this.checkpointTimers.set(nodeId, timer);
+    }
 
     async syncLocalToLoro() {
         const files = this.app.vault.getMarkdownFiles();

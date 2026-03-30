@@ -84,6 +84,9 @@ export class FileTransferService {
                 const metadata = this.fileRegistry.get(hash) as FileMetadata;
                 if (metadata) {
                     this.queueDownload(path, hash, metadata);
+                } else {
+                    // Self-healing: If we have the file locally but it's missing from the registry, add it.
+                    this.repairRegistryEntry(path, hash);
                 }
             }
 
@@ -115,21 +118,10 @@ export class FileTransferService {
                         const [sendRequest, getRequest] = room.makeAction('f-req');
                         const [sendChunk, getChunk] = room.makeAction('f-data');
                         const [sendComplete, getComplete] = room.makeAction('f-done');
-                        const [sendDeltaRequest, getDeltaRequest] = room.makeAction('nd-req');
-                        const [sendDelta, getDelta] = room.makeAction('nd-data');
 
                         this.transferAction[strategyId] = { 
-                            sendRequest, sendChunk, sendComplete, 
-                            sendDeltaRequest, sendDelta 
+                            sendRequest, sendChunk, sendComplete
                         };
-
-                        getDeltaRequest(async (payload: { id: string, frontiers: any[] }, peerId: string) => {
-                            this.handleNoteDeltaRequest(payload.id, payload.frontiers, peerId, strategyId);
-                        });
-
-                        getDelta(async (payload: { id: string, delta: Uint8Array }, peerId: string) => {
-                            this.handleNoteDelta(payload.id, payload.delta);
-                        });
 
                         getRequest(async (hash: string, peerId: string) => {
                             this.handleFileRequest(hash, peerId, strategyId);
@@ -189,44 +181,6 @@ export class FileTransferService {
             } catch (e) {
                 logger.error(`[FileTransfer] Failed to read/send ${path}`, e);
             }
-        }
-    }
-
-    async handleNoteDeltaRequest(nodeId: string, remoteFrontiers: any[], peerId: string, strategyId: string) {
-        const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
-        if (!noteDoc) return;
-
-        try {
-            const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
-            if (delta.length > 0) {
-                const actions = this.transferAction[strategyId];
-                if (actions) {
-                    await actions.sendDelta({ id: nodeId, delta }, peerId);
-                    logger.info(`[FileTransfer] Sent ${delta.length} bytes delta for note ${nodeId} to ${peerId} via ${strategyId}`);
-                }
-            }
-        } catch (e) {
-            logger.error(`[FileTransfer] Failed to generate delta for ${nodeId}`, e);
-        }
-    }
-
-    async handleNoteDelta(nodeId: string, delta: Uint8Array) {
-        const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
-        if (!noteDoc) return;
-
-        try {
-            noteDoc.import(delta);
-            noteDoc.commit();
-            
-            // After applying delta, compute new hash and update Registry if needed
-            const newSnapshot = noteDoc.export({ mode: 'snapshot' });
-            const newHash = await this.loro.noteBlobService.computeHash(newSnapshot);
-            await this.loro.noteBlobService.storeExternalSnapshot(newHash, newSnapshot);
-            
-            this.loro.applyToDisk();
-            logger.info(`[FileTransfer] Applied ${delta.length} bytes delta for note ${nodeId}`);
-        } catch (e) {
-            logger.error(`[FileTransfer] Failed to apply delta for ${nodeId}`, e);
         }
     }
 
@@ -366,11 +320,19 @@ export class FileTransferService {
 
     private checkAndDownload(path: string, hash: string, metadata: FileMetadata) {
         // --- Tiered Sync for MD Files ---
+        // 1. Delta Sync for MD Files (Handled via LoroProvider actions)
         if (this.settings.enableMdOffloading && path.endsWith('.md')) {
             const nodeIds = this.hashToNodeId.get(hash);
             if (nodeIds && nodeIds.size > 0) {
                 const nodeId = nodeIds.values().next().value.toString();
-                this.tryDeltaSync(nodeId, hash, metadata);
+                this.loro.providerManager.getStrategies().forEach(strategy => {
+                    if (strategy.provider) {
+                        const noteDoc = this.loro.noteBlobService.getDoc(nodeId);
+                        noteDoc.then(doc => {
+                            strategy.provider.requestNoteSync(nodeId, doc.frontiers());
+                        });
+                    }
+                });
             }
         }
 
@@ -446,7 +408,7 @@ export class FileTransferService {
 
         try {
             const arrayBuffer = await this.app.vault.readBinary(file);
-            const hash = await this.computeHash(arrayBuffer);
+            const hash = await this.loro.noteBlobService.computeHash(new Uint8Array(arrayBuffer));
             const myId = this.loro.doc.peerIdStr;
 
             // 1. Update/Ensure Tree Node has the hash
@@ -510,24 +472,21 @@ export class FileTransferService {
         logger.info('Pending Downloads:', Array.from(this.pendingDownloads));
     }
 
-    async computeHash(buffer: ArrayBuffer): Promise<string> {
-        const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    private async tryDeltaSync(nodeId: string, targetHash: string, metadata: FileMetadata) {
-        for (const ownerId of metadata.owners) {
-            const connection = this.loro.providerManager.getPeerProvider(ownerId);
-            if (connection) {
-                const { strategyId, peer } = connection;
-                const actions = this.transferAction[strategyId];
-                if (actions && peer.peerId) {
-                    const localDoc = await this.loro.noteBlobService.getDoc(nodeId);
-                    const localFrontiers = localDoc.frontiers();
-                    actions.sendDeltaRequest({ id: nodeId, frontiers: localFrontiers }, peer.peerId);
-                    logger.debug(`[FileTransfer] Requested delta for note ${nodeId} from ${peer.name}`);
+    private async repairRegistryEntry(path: string, hash: string) {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (file instanceof TFile) {
+            try {
+                // If it's a note but we don't have it in CAS, we can't repair yet. 
+                // But for regular binary files, we can just hash the actual file.
+                if (file.extension === 'md' && this.settings.enableMdOffloading) {
+                    const snap = await this.loro.noteBlobService.loadFromDisk(hash);
+                    if (!snap) return; 
                 }
+
+                logger.info(`[FileTransfer] Self-healing registry for ${path} (${hash.substring(0,8)})`);
+                await this.handleLocalFile(file);
+            } catch (e) {
+                // Ignore failures during background repair
             }
         }
     }

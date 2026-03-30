@@ -12,6 +12,8 @@ export class NoteBlobService {
     private lruQueue: string[] = []; // nodeId queue
     private db: IDBDatabase | null = null;
     private initialized = false;
+    private mainPeerId: string | null = null;
+    private onLocalUpdate: ((nodeId: string, update: Uint8Array) => void) | null = null;
 
     constructor(private app: App, private settings: P2PSettings) {}
 
@@ -38,6 +40,14 @@ export class NoteBlobService {
         });
     }
 
+    setMainPeerId(peerId: string) {
+        this.mainPeerId = peerId;
+    }
+
+    setOnLocalUpdate(cb: (nodeId: string, update: Uint8Array) => void) {
+        this.onLocalUpdate = cb;
+    }
+
     /**
      * Gets or creates a LoroDoc for a specific note.
      * Loads from IndexedDB if not in RAM.
@@ -56,7 +66,18 @@ export class NoteBlobService {
         }
 
         // 3. Create Doc
+        // Note: We use the same PeerID as the main doc to ensure stable authorship
         const doc = new LoroDoc();
+        if (this.mainPeerId) {
+            try {
+                // @ts-ignore - setPeerId is available in modern Loro-WASM
+                if (doc.setPeerId) doc.setPeerId(this.mainPeerId);
+                else if (doc.set_peer_id) doc.set_peer_id(this.mainPeerId);
+            } catch (e) {
+                logger.warn('[NoteBlob] Could not set stable PeerID on note doc', e);
+            }
+        }
+
         if (snapshot) {
             try {
                 doc.import(snapshot);
@@ -64,6 +85,13 @@ export class NoteBlobService {
                 logger.error(`[NoteBlob] Failed to import snapshot for ${nodeId}`, e);
             }
         }
+
+        // 4. Subscribe to Local Updates
+        doc.subscribeLocalUpdates(update => {
+            if (this.onLocalUpdate) {
+                this.onLocalUpdate(nodeId, update);
+            }
+        });
 
         // 4. Add to LRU
         this.ramCache.set(nodeId, doc);
@@ -133,6 +161,20 @@ export class NoteBlobService {
         const hashBuffer = await crypto.subtle.digest('SHA-256', data as any);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    /**
+     * Imports a remote update for a specific note.
+     * Loads the doc into RAM if needed.
+     */
+    async importRemoteUpdate(nodeId: string, update: Uint8Array) {
+        const doc = await this.getDoc(nodeId);
+        try {
+            doc.import(update);
+            doc.commit();
+        } catch (e) {
+            logger.error(`[NoteBlob] Failed to import remote update for ${nodeId}`, e);
+        }
     }
 
     destroy() {

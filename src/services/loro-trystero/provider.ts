@@ -1,11 +1,12 @@
 import { LoroDoc, EphemeralStore, LoroEventBatch } from 'loro-crdt';
 import { logger } from '../logger.service';
-import { PeerInfo, ConnectionStatus } from '../p2p-types';
+import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
 
 export interface LoroProviderOptions {
     roomName: string;
     clientId: string; // our peerIdStr
     source: PeerInfo['source'];
+    enableDebugLogs?: boolean;
 }
 
 export class LoroProvider {
@@ -20,6 +21,15 @@ export class LoroProvider {
     private sendUpdate: any;
     private sendSnapshot: any;
     private sendPresence: any;
+    private sendNoteUpdate: any;
+    private sendNoteSyncReq: any;
+    private sendNoteSyncRes: any;
+
+    private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    private onNoteSyncReqCallback: ((nodeId: string, frontiers: any[], peerId: string) => void) | null = null;
+
+    private logStats = { updates: 0, bytes: 0 };
+    private lastLogTime = Date.now();
 
     constructor(
         public doc: LoroDoc,
@@ -37,21 +47,43 @@ export class LoroProvider {
         const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
         const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
+        const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
+        const [sendNoteSyncReq, getNoteSyncReq] = this.room.makeAction('n-sync-req');
+        const [sendNoteSyncRes, getNoteSyncRes] = this.room.makeAction('n-sync-res');
 
         this.sendUpdate = sendUpdate;
         this.sendSnapshot = sendSnapshot;
         this.sendPresence = sendPresence;
+        this.sendNoteUpdate = sendNoteUpdate;
+        this.sendNoteSyncReq = sendNoteSyncReq;
+        this.sendNoteSyncRes = sendNoteSyncRes;
 
         getUpdate((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
             this.doc.import(data);
-            this.log(`Imported update from ${peerId} (${data.byteLength} bytes)`);
+            this.throttledLog(data.byteLength);
         });
 
         getSnapshot((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
             this.doc.import(data);
             this.log(`Imported snapshot from ${peerId} (${data.byteLength} bytes)`);
+        });
+
+        getNoteUpdate((payload: NoteUpdatePayload, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+            this.onNoteUpdateCallback(payload.nodeId, payload.update);
+        });
+
+        getNoteSyncReq((payload: NoteSyncRequestPayload, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteSyncReqCallback) return;
+            this.onNoteSyncReqCallback(payload.nodeId, payload.frontiers, peerId);
+        });
+
+        getNoteSyncRes((payload: NoteUpdatePayload, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+            // A sync response is just a large update (delta)
+            this.onNoteUpdateCallback(payload.nodeId, payload.update);
         });
 
         getPresence((data: any, peerId: string) => {
@@ -146,6 +178,35 @@ export class LoroProvider {
         return undefined;
     }
 
+    // --- Note Sync Multiplexing ---
+
+    public setNoteSyncCallbacks(
+        onUpdate: (nodeId: string, update: Uint8Array) => void,
+        onSyncReq: (nodeId: string, frontiers: any[], peerId: string) => void
+    ) {
+        this.onNoteUpdateCallback = onUpdate;
+        this.onNoteSyncReqCallback = onSyncReq;
+    }
+
+    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
+        if (this.isDestroyed) return;
+        this.sendNoteUpdate({ nodeId, update });
+    }
+
+    public requestNoteSync(nodeId: string, frontiers: any[], targetPeerId?: string) {
+        if (this.isDestroyed) return;
+        if (targetPeerId) {
+            this.sendNoteSyncReq({ nodeId, frontiers }, targetPeerId);
+        } else {
+            this.sendNoteSyncReq({ nodeId, frontiers });
+        }
+    }
+
+    public sendNoteSyncResponse(nodeId: string, update: Uint8Array, targetPeerId: string) {
+        if (this.isDestroyed) return;
+        this.sendNoteSyncRes({ nodeId, update }, targetPeerId);
+    }
+
     /**
      * Broadcast arbitrary data to all connected peers in the room.
      * Fulfills the Provider interface expected by ProviderManager.
@@ -162,7 +223,21 @@ export class LoroProvider {
         this.room.leave();
     }
 
+    private throttledLog(bytes: number) {
+        this.logStats.updates++;
+        this.logStats.bytes += bytes;
+        
+        const now = Date.now();
+        if (now - this.lastLogTime > 5000) {
+            this.log(`Received ${this.logStats.updates} updates (${(this.logStats.bytes / 1024).toFixed(2)} KB) in last 5s`);
+            this.logStats = { updates: 0, bytes: 0 };
+            this.lastLogTime = now;
+        }
+    }
+
     private log(msg: string) {
-        logger.debug(`[LoroProvider] ${msg}`);
+        if (this.options.enableDebugLogs) {
+            logger.debug(`[LoroProvider] ${msg}`);
+        }
     }
 }

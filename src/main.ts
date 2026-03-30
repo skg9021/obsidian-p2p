@@ -124,7 +124,15 @@ export default class P2PSyncPlugin extends Plugin {
         performance.mark('p2p-p2p-init-done');
 
         // 4. Register Post-Init Listeners (File Watchers)
-        this.registerEvent(this.app.vault.on('modify', (file) => this.loroService?.handleLocalModify(file)));
+        this.registerEvent(this.app.vault.on('modify', (file) => {
+            if (file instanceof TFile) {
+                if (file.extension === 'md') {
+                    this.loroService?.handleLocalModify(file);
+                } else if (this.fileTransfer) {
+                    this.fileTransfer.handleLocalFile(file);
+                }
+            }
+        }));
         this.registerEvent(this.app.vault.on('delete', (file) => this.loroService?.handleLocalDelete(file)));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
             if (file instanceof TFile) {
