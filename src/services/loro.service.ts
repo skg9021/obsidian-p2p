@@ -12,6 +12,7 @@ import { NoteBlobService } from './note-blob.service';
 let LoroDocClass: any;
 let EphemeralStoreClass: any;
 let LoroTextClass: any;
+let encodeFrontiersFn: any;
 
 export class LoroService {
     public doc!: LoroDoc;
@@ -63,6 +64,7 @@ export class LoroService {
             LoroDocClass = loro.LoroDoc;
             EphemeralStoreClass = loro.EphemeralStore;
             LoroTextClass = loro.LoroText;
+            encodeFrontiersFn = loro.encodeFrontiers;
 
             this.doc = new LoroDocClass();
             this.tree = this.doc.getTree('obsidian-vault');
@@ -107,11 +109,15 @@ export class LoroService {
         // 1. Handle local updates from notes -> Broadcast to providers
         this.noteBlobService.setOnLocalUpdate((nodeId, update) => {
             if (this.isRemoteUpdate) return;
-            this.providerManager.getStrategies().forEach(strategy => {
-                if (strategy.provider) {
-                    strategy.provider.broadcastNoteUpdate(nodeId, update);
-                }
-            });
+            try {
+                this.providerManager.getStrategies().forEach(strategy => {
+                    if (strategy.provider) {
+                        strategy.provider.broadcastNoteUpdate(nodeId, update);
+                    }
+                });
+            } catch (e) {
+                logger.error(`[LoroService] Failed to broadcast note update for ${nodeId}`, e);
+            }
         });
 
         // 2. Handle remote updates from providers -> Import into NoteBlob
@@ -119,23 +125,45 @@ export class LoroService {
             this.providerManager.getStrategies().forEach(strategy => {
                 if (strategy.provider) {
                     strategy.provider.setNoteSyncCallbacks(
-                        async (nodeId, update) => {
-                            this.isRemoteUpdate = true;
-                            await this.noteBlobService.importRemoteUpdate(nodeId, update);
-                            this.isRemoteUpdate = false;
-                            this.applyToDisk();
+                        async (nodeId: string, update: Uint8Array) => {
+                            try {
+                                this.isRemoteUpdate = true;
+                                await this.noteBlobService.importRemoteUpdate(nodeId, update);
+                                this.isRemoteUpdate = false;
+                                this.applyToDisk();
+                            } catch (e) {
+                                logger.error(`[LoroService] Failed to import remote note update for ${nodeId}`, e);
+                            } finally {
+                                this.isRemoteUpdate = false;
+                            }
                         },
-                        async (nodeId, remoteFrontiers, peerId) => {
-                            const noteDoc = await this.noteBlobService.getDoc(nodeId);
-                            const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
-                            if (delta.length > 0 && strategy.provider) {
-                                strategy.provider.sendNoteSyncResponse(nodeId, delta, peerId);
+                        async (nodeId: string, remoteFrontiers: Uint8Array, peerId: string) => {
+                            try {
+                                const noteDoc = await this.noteBlobService.getDoc(nodeId);
+                                if (!noteDoc) return;
+                                
+                                const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
+                                if (delta.length > 0 && strategy.provider) {
+                                    strategy.provider.sendNoteSyncResponse(nodeId, delta, peerId);
+                                }
+                            } catch (e) {
+                                logger.error(`[LoroService] Failed to handle note sync request for ${nodeId}`, e);
                             }
                         }
                     );
                 }
             });
         });
+    }
+
+    public encodeFrontiers(frontiers: any[]): Uint8Array {
+        if (!encodeFrontiersFn) return new Uint8Array(0);
+        try {
+            return encodeFrontiersFn(frontiers);
+        } catch (e) {
+            logger.error(`[LoroService] Failed to encode frontiers`, e);
+            return new Uint8Array(0);
+        }
     }
 
     exportUpdate(): Uint8Array {

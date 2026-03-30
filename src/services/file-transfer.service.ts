@@ -327,9 +327,17 @@ export class FileTransferService {
                 const nodeId = nodeIds.values().next().value.toString();
                 this.loro.providerManager.getStrategies().forEach(strategy => {
                     if (strategy.provider) {
-                        const noteDoc = this.loro.noteBlobService.getDoc(nodeId);
-                        noteDoc.then(doc => {
-                            strategy.provider.requestNoteSync(nodeId, doc.frontiers());
+                        const noteDocPromise = this.loro.noteBlobService.getDoc(nodeId);
+                        noteDocPromise.then(doc => {
+                            try {
+                                const frontiers = doc.frontiers();
+                                const encoded = this.loro.encodeFrontiers(frontiers);
+                                strategy.provider.requestNoteSync(nodeId, encoded);
+                            } catch (e) {
+                                logger.error(`[FileTransfer] Failed to request note sync for ${nodeId}`, e);
+                            }
+                        }).catch(e => {
+                            logger.error(`[FileTransfer] Failed to load note doc ${nodeId} for delta sync`, e);
                         });
                     }
                 });

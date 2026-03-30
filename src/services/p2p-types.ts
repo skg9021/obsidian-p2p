@@ -30,7 +30,7 @@ export interface NoteUpdatePayload {
 
 export interface NoteSyncRequestPayload {
     nodeId: string;
-    frontiers: any[]; // Loro Frontiers
+    frontiers: Uint8Array; // Encoded Loro Frontiers
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

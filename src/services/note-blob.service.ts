@@ -107,7 +107,7 @@ export class NoteBlobService {
     }
 
     private async evictIfNecessary() {
-        const max = this.settings.maxLruNoteDocs || 10;
+        const max = this.settings.maxLruNoteDocs || 30; // Increased default from 10 to 30
         while (this.lruQueue.length > max) {
             const victimId = this.lruQueue.shift();
             if (victimId) {
@@ -116,7 +116,7 @@ export class NoteBlobService {
                     logger.debug(`[NoteBlob] Evicting ${victimId} from RAM to IndexedDB`);
                     const snapshot = doc.export({ mode: 'snapshot' });
                     await this.saveToDisk(victimId, snapshot);
-                    doc.detach(); // Free Loro resources
+                    // doc.detach(); // Potentially unsafe due to async checkpoint timers
                     this.ramCache.delete(victimId);
                 }
             }
