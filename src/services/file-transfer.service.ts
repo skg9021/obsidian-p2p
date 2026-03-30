@@ -12,10 +12,14 @@ export class FileTransferService {
     private pendingDownloads: Set<string> = new Set();
     
     // O(1) Lookup: Hash -> Set of Loro Node IDs
-    private hashToNodeId: Map<string, Set<TreeID>> = new Map();
+    private hashToNodeId: Map<string, Set<string>> = new Map();
     
     // Chunk reassembly: Hash -> { Map(index -> data), totalChunks, received }
     private incomingChunks: Map<string, { chunks: Map<number, Uint8Array>, total: number, received: number }> = new Map();
+    
+    // Lightweight cache for local file hashes to avoid redundant hashing
+    // Map<path, { hash: string, mtime: number }>
+    private localFileHashCache: Map<string, { hash: string, mtime: number }> = new Map();
 
     // Concurrency control
     private activeDownloads = 0;
@@ -62,14 +66,14 @@ export class FileTransferService {
     /**
      * Builds the hash-to-node cache and checks for missing files.
      */
-    private reconcileTreeWithDisk(fullScan: boolean = false) {
+    private async reconcileTreeWithDisk(fullScan: boolean = false) {
         if (!this.loro.tree) return;
         
         if (fullScan) {
             this.hashToNodeId.clear();
         }
         
-        const processNode = (node: LoroTreeNode) => {
+        const processNode = async (node: LoroTreeNode) => {
             const data = node.data;
             const hash = data.get('hash') as string;
             
@@ -80,27 +84,56 @@ export class FileTransferService {
                     nodes = new Set();
                     this.hashToNodeId.set(hash, nodes);
                 }
-                nodes.add(node.id);
+                nodes.add(node.id.toString());
 
                 const path = this.loro.getPath(node);
                 const metadata = this.fileRegistry.get(hash) as FileMetadata;
-                if (metadata) {
-                    this.queueDownload(path, hash, metadata);
-                } else {
-                    // Self-healing: If we have the file locally but it's missing from the registry, add it.
-                    this.repairRegistryEntry(path, hash);
+                
+                // --- Hash-Aware Sync Logic ---
+                const file = this.app.vault.getAbstractFileByPath(path);
+                let needsDownload = false;
+
+                if (!file) {
+                    // Scenario 1: File is missing from disk
+                    needsDownload = true;
+                } else if (file instanceof TFile) {
+                    // Scenario 2: File exists but might be outdated
+                    const cached = this.localFileHashCache.get(path);
+                    if (!cached || cached.mtime !== file.stat.mtime || cached.hash !== hash) {
+                        // Skip expensive hashing if mtime matches and we already know the hash
+                        if (cached && cached.mtime === file.stat.mtime && cached.hash !== hash) {
+                            needsDownload = true;
+                        } else if (!cached || cached.mtime !== file.stat.mtime) {
+                            // Re-verify hash on disk if mtime changed or not in cache
+                            const arrayBuffer = await this.app.vault.readBinary(file);
+                            const actualHash = await this.loro.noteBlobService.computeHash(new Uint8Array(arrayBuffer));
+                            this.localFileHashCache.set(path, { hash: actualHash, mtime: file.stat.mtime });
+                            if (actualHash !== hash) {
+                                needsDownload = true;
+                            }
+                        }
+                    }
+                }
+
+                if (needsDownload) {
+                    if (metadata) {
+                        this.queueDownload(path, hash, metadata, true); // Force bypass owners
+                    } else {
+                        // Metadata missing: Ask peers for it (will eventually trigger queueDownload)
+                        this.requestMetadata(hash);
+                    }
                 }
             }
 
             const children = (node as any).children ? ((node as any).children() || []) : [];
             for (const child of children) {
-                processNode(child);
+                await processNode(child);
             }
         };
 
         const roots = (this.loro.tree as any).roots() || [];
         for (const root of roots) {
-            processNode(root);
+            await processNode(root);
         }
 
         this.processQueue();
@@ -245,34 +278,43 @@ export class FileTransferService {
             return;
         }
 
-        // O(1) Lookup for path resolution
-        const nodeIds = this.hashToNodeId.get(hash);
-        if (!nodeIds || nodeIds.size === 0) {
-            logger.warn(`[FileTransfer] No Loro nodes point to hash: ${hash}`);
-            return;
-        }
-        
-        const nodeId = nodeIds.values().next().value;
+        const nodes = this.hashToNodeId.get(hash);
+        if (!nodes || nodes.size === 0) return;
+
+        const nodeId = nodes.values().next().value;
         const node = this.loro.tree.getNodeByID(nodeId);
         if (!node) return;
+
         const path = this.loro.getPath(node);
+        const folderPath = path.substring(0, path.lastIndexOf('/'));
+        
+        if (folderPath && !this.app.vault.getAbstractFileByPath(folderPath)) {
+            await this.app.vault.createFolder(folderPath);
+        }
 
         try {
-            await this.app.vault.adapter.writeBinary(path, combinedData.buffer as ArrayBuffer);
-            new Notice(`Received file: ${path.split('/').pop()}`);
+            const existingFile = this.app.vault.getAbstractFileByPath(path);
+            if (existingFile instanceof TFile) {
+                await this.app.vault.modifyBinary(existingFile, combinedData.buffer as any);
+            } else {
+                await this.app.vault.createBinary(path, combinedData.buffer as any);
+            }
+            
+            // Update local hash cache immediately to prevent redundant re-sync
+            const file = this.app.vault.getAbstractFileByPath(path) as TFile;
+            if (file) {
+                this.localFileHashCache.set(path, { hash, mtime: file.stat.mtime });
+            }
 
-            // Mark ourselves as owner
             const myId = this.loro.doc.peerIdStr;
             if (!meta.owners.includes(myId)) {
                 meta.owners.push(myId);
                 this.fileRegistry.set(hash, meta);
                 this.loro.doc.commit();
             }
-
-            this.pendingDownloads.delete(hash);
-            this.firstSeenAt.delete(hash);
-            this.activeDownloads--;
-            this.processQueue();
+            
+            logger.info(`[FileTransfer] File finalized: ${path}`);
+            new Notice(`P2P Sync: Received ${path.split('/').pop()}`);
         } catch (e) {
             logger.error(`[FileTransfer] Failed to write ${path}`, e);
             this.pendingDownloads.delete(hash);
@@ -291,17 +333,21 @@ export class FileTransferService {
         this.processQueue();
     }
 
-    private queueDownload(path: string, hash: string, metadata: FileMetadata) {
+    private queueDownload(path: string, hash: string, metadata: FileMetadata, force: boolean = false) {
         const isMdNote = path.endsWith('.md') && this.settings.enableMdOffloading;
-        
-        if (!isMdNote && this.app.vault.getAbstractFileByPath(path)) return;
+        const myId = this.loro.doc.peerIdStr;
+        const existingFile = this.app.vault.getAbstractFileByPath(path);
+
+        // Bypass checks if hash mismatch or missing file
+        if (!force) {
+            if (!isMdNote && existingFile) return;
+            if (metadata.owners.includes(myId)) return;
+        }
+
         if (this.pendingDownloads.has(hash)) return;
 
-        const myId = this.loro.doc.peerIdStr;
-        if (metadata.owners.includes(myId)) return;
-
-        // Aggressive Replication Guard
-        if (!this.settings.enableAggressiveReplication && !isMdNote) {
+        // Aggressive Replication Guard (only applies if we are NOT viewing it AND it exists)
+        if (!this.settings.enableAggressiveReplication && !isMdNote && existingFile) {
             if (!this.app.workspace.getActiveFile() || this.app.workspace.getActiveFile()?.path !== path) {
                 return; 
             }
@@ -461,6 +507,9 @@ export class FileTransferService {
             }
             this.loro.doc.commit();
 
+            // Cache current state locally
+            this.localFileHashCache.set(file.path, { hash, mtime: file.stat.mtime });
+
             if (this.settings.enableMdOffloading && file.extension === 'md') {
                 const nodeId = this.loro.getIDByPath(file.path)?.toString();
                 if (nodeId) {
@@ -509,5 +558,11 @@ export class FileTransferService {
                 // Ignore failures during background repair
             }
         }
+    }
+
+    private async requestMetadata(hash: string) {
+        // Metadata is primarily populated by Loro's CRDT replication of the file-registry map.
+        // This method serves as a hook for future active metadata polling if needed.
+        logger.debug(`[FileTransfer] Metadata missing for ${hash}, waiting for Loro sync.`);
     }
 }
