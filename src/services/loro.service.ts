@@ -458,6 +458,11 @@ export class LoroService {
 
     applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
+        
+        // 1. Deterministically resolve any name collisions in the Loro Doc itself
+        // This ensures all peers agree on unique names before we touch the disk.
+        await this.resolveSemanticConflicts();
+
         const seenPaths = new Set<string>();
         const pathToHash = new Map<string, string>(); // Track hash of the first node that claimed a path
         const newNodePathCache = new Map<string, string>();
@@ -469,31 +474,19 @@ export class LoroService {
                 const originalName = data.get('name') as string || 'unnamed';
                 const hash = data.get('hash') as string || '';
                 
-                let diskName = originalName;
-                let fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
+                let fullPath = parentPath ? `${parentPath}/${originalName}` : originalName;
                 
-                // --- Hash-Aware Deduplication & Collision Disambiguation ---
+                // --- Atomic Deduplication ---
                 if (seenPaths.has(fullPath)) {
                     const existingHash = pathToHash.get(fullPath);
                     if (hash && hash === existingHash) {
-                        // ATOMIC DEDUPLICATION: Redundant node for the same content
                         logger.info(`[P2P Loro] Scrubbing redundant node for ${fullPath} (identical hashes)`);
                         this.tree.delete(node.id.toString() as any);
                         return; // Skip processing this node
                     } else {
-                        // TRUE DATA COLLISION: Different hashes or missing hash, must create conflict copy
-                        logger.warn(`[P2P Loro] Data collision for ${fullPath}. Different hashes detected. Disambiguating...`);
-                        let counter = 1;
-                        while (seenPaths.has(fullPath)) {
-                            // Safety Guard: Stop if conflicts are nesting too deep (Infinite loop prevention)
-                            if (counter > 10 || fullPath.length > 200) {
-                                logger.error(`[P2P Loro] Conflict explosion detected for ${fullPath}. Aborting rename.`);
-                                break;
-                            }
-                            diskName = `${originalName} (Conflict ${counter})`; 
-                            fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
-                            counter++;
-                        }
+                        // This should theoretically be handled by resolveSemanticConflicts, 
+                        // but we keep a safety check just in case of transient state.
+                        logger.warn(`[P2P Loro] Unexpected collision for ${fullPath} in applyToDisk. Ensure resolveSemanticConflicts ran.`);
                     }
                 }
                 
@@ -697,5 +690,63 @@ export class LoroService {
         }
         
         return lines.join('\n');
+    }
+    /**
+     * Deterministically resolves name collisions in the Loro Tree.
+     * If two nodes under the same parent have the same name, they are renamed
+     * with a conflict suffix based on their TreeID.
+     */
+    private async resolveSemanticConflicts() {
+        if (!this.tree) return;
+        
+        const processLevel = (nodes: LoroTreeNode[]) => {
+            const nameGroups = new Map<string, LoroTreeNode[]>();
+            
+            for (const node of nodes) {
+                const name = node.data.get('name') as string || 'unnamed';
+                if (!nameGroups.has(name)) nameGroups.set(name, []);
+                nameGroups.get(name)!.push(node);
+            }
+
+            for (const [name, group] of nameGroups.entries()) {
+                if (group.length > 1) {
+                    // Sort by TreeID for deterministic ordering (PeerID:Counter)
+                    group.sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+                    
+                    // First one keeps the name (index 0 is the winner)
+                    for (let i = 1; i < group.length; i++) {
+                        const node = group[i];
+                        const nodeIdStr = node.id.toString();
+                        const peerId = nodeIdStr.split(':')[0] || 'unknown';
+                        const peerName = this.peerMetadataMap.get(peerId) as string || peerId.substring(0, 6);
+                        
+                        // Strip any existing conflict suffix to prevent nesting
+                        const baseName = name.replace(/ \(Conflict - [^)]+\)(?=\.[^.]+$|$)/, '');
+                        const extMatch = baseName.match(/\.[^.]+$/);
+                        const ext = extMatch ? extMatch[0] : '';
+                        const nameWithoutExt = baseName.replace(/\.[^.]+$/, '');
+                        
+                        const newName = `${nameWithoutExt} (Conflict - ${peerName})${ext}`;
+                        
+                        if (node.data.get('name') !== newName) {
+                            logger.warn(`[P2P Loro] Deterministic conflict resolved: ${name} -> ${newName} for node ${node.id}`);
+                            node.data.set('name', newName);
+                        }
+                    }
+                }
+                
+                // Recurse into children
+                for (const node of group) {
+                    const children = (node as any).children ? ((node as any).children() || []) : [];
+                    if (children.length > 0) processLevel(children);
+                }
+            }
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        processLevel(roots);
+        
+        // Final commit if any meta renames happened
+        this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 }
