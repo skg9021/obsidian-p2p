@@ -298,7 +298,7 @@ export class LoroService {
         return new Map(this.localPathCache);
     }
 
-    public getOrCreateNode(path: string, isFolder: boolean, hash?: string): LoroTreeNode | undefined {
+    public getOrCreateNode(path: string, isFolderArg: boolean, hash?: string): LoroTreeNode | undefined {
         if (!this.tree) return undefined;
         
         // 1. Try Cache First for performance
@@ -317,21 +317,20 @@ export class LoroService {
             }
         }
 
-        // 3. Create Node if still missing
-        if (!node) {
-            const parts = path.split('/');
-            const name = parts.pop() || 'unnamed';
-            let parentId: TreeID | undefined = undefined;
+        const isFolder = path.endsWith('/') || (!path.includes('.') && isFolderArg); 
+        const name = path.split('/').pop() || 'unnamed';
 
-            if (parts.length > 0) {
-                const parentPath = parts.join('/');
+        // 3. Create Node if still not found
+        if (!node) {
+            const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
+            let parentId: string | undefined;
+
+            if (parentPath) {
                 const parentNode = this.getOrCreateNode(parentPath, true);
-                if (parentNode) {
-                    parentId = parentNode.id;
-                }
+                parentId = parentNode?.id.toString();
             }
 
-            node = this.tree.createNode(parentId);
+            node = this.tree.createNode((parentId as any) || undefined);
             const data = node.data;
             data.set('name', name);
             data.set('type', isFolder ? 'folder' : 'file');
@@ -376,15 +375,51 @@ export class LoroService {
         return search(roots, 0);
     }
 
-    handleLocalDelete(file: TAbstractFile) {
-        if (this.isRemoteUpdate) return;
+    public async handleLocalRename(oldPath: string, newPath: string) {
+        const nodeId = this.localPathCache.get(oldPath);
+        if (!nodeId) {
+            // Fallback: If not in cache, find by walking (though rename should have it)
+            const node = this.findNodeByPath(oldPath);
+            if (!node) return this.getOrCreateNode(newPath, false);
+            this.localPathCache.set(oldPath, node.id.toString());
+        }
+
+        const node = this.tree.getNodeByID(this.localPathCache.get(oldPath) as any);
+        if (!node) return;
+
+        const newParentPath = newPath.includes('/') ? newPath.substring(0, newPath.lastIndexOf('/')) : '';
+        const newName = newPath.split('/').pop() || 'unnamed';
         
-        const nodeId = this.localPathCache.get(file.path);
+        let newParentId: string | undefined;
+        if (newParentPath) {
+            newParentId = this.getOrCreateNode(newParentPath, true)?.id.toString();
+        }
+
+        // Update Tree Position
+        this.tree.move((node.id.toString() as any), (newParentId as any) || undefined);
+        
+        // Update Name metadata
+        node.data.set('name', newName);
+
+        // Update Caches
+        this.localPathCache.delete(oldPath);
+        this.localPathCache.set(newPath, node.id.toString());
+
+        this.doc.commit({ timestamp: Date.now() / 1000 });
+        logger.info(`[P2P Loro] Renamed node ${oldPath} -> ${newPath}`);
+    }
+
+    public async handleLocalDelete(path: string) {
+        const nodeId = this.localPathCache.get(path);
         if (!nodeId) return;
 
+        const node = this.tree.getNodeByID(nodeId as any);
+        if (!node) return;
+
         this.tree.delete(nodeId as any);
-        this.localPathCache.delete(file.path);
+        this.localPathCache.delete(path);
         this.doc.commit({ timestamp: Date.now() / 1000 });
+        logger.info(`[P2P Loro] Deleted node ${path}`);
     }
 
     async handleLocalModify(file: TAbstractFile) {
@@ -438,7 +473,12 @@ export class LoroService {
                 // --- Collision Disambiguation ---
                 let counter = 1;
                 while (seenPaths.has(fullPath)) {
-                    diskName = `${originalName} (Conflict ${counter})`; // TODO: improve with peer names?
+                    // Safety Guard: Stop if conflicts are nesting too deep (Infinite loop prevention)
+                    if (counter > 10 || fullPath.length > 200) {
+                        logger.error(`[P2P Loro] Conflict explosion detected for ${fullPath}. Aborting rename.`);
+                        break;
+                    }
+                    diskName = `${originalName} (Conflict ${counter})`; 
                     fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
                     counter++;
                 }

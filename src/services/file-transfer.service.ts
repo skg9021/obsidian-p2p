@@ -597,11 +597,17 @@ export class FileTransferService {
     }
 
     async handleLocalRename(file: TFile, oldPath: string) {
+        await this.loro.handleLocalRename(oldPath, file.path);
         await this.handleLocalFile(file);
     }
 
     async handleLocalDelete(file: TFile) {
-        // hashes are shared, so we only remove if no more tree nodes point to it
+        await this.loro.handleLocalDelete(file.path);
+        // Remove from hash index
+        this.hashToNodeId.forEach((nodes, hash) => {
+            nodes.delete(file.path);
+            if (nodes.size === 0) this.hashToNodeId.delete(hash);
+        });
     }
 
     debugState() {
