@@ -139,4 +139,25 @@ describe('LoroTree Synchronization', () => {
         expect(Array.from(bPaths.keys())).toContain('NewA/B/Note.md');
         expect(Array.from(bPaths.keys())).not.toContain('A/B/Note.md');
     });
+
+    it('should sync binary files using hashes in the tree', async () => {
+        const hash = 'sha256-mock-hash';
+        
+        // 1. Peer A creates a binary node with a hash
+        // @ts-ignore
+        serviceA.getOrCreateNode('image.png', false, hash);
+        serviceA.doc.commit();
+
+        // 2. Sync A -> B
+        serviceB.importUpdate(serviceA.exportUpdate());
+        
+        // 3. Verify B has the node with the correct hash
+        const bAllPaths = serviceB.getAllNodePaths();
+        const nodeId = bAllPaths.get('image.png');
+        expect(nodeId).toBeDefined();
+
+        const nodeB = serviceB.tree.getNodeByID(nodeId!);
+        expect(nodeB?.data.get('hash')).toBe(hash);
+        expect(nodeB?.data.get('type')).toBe('file');
+    });
 });

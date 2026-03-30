@@ -43,6 +43,7 @@ export interface P2PSettings {
 
     trashRetentionDays: number;
     snapshotIntervalMinutes: number;
+    maxSyncFileSize: number; // in MB
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -85,7 +86,8 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     s3BucketName: '',
 
     trashRetentionDays: 30,
-    snapshotIntervalMinutes: 30
+    snapshotIntervalMinutes: 30,
+    maxSyncFileSize: 10
 }
 
 export class P2PSyncSettingTab extends PluginSettingTab {
@@ -248,6 +250,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.secretKey)
                 .onChange(async (value) => {
                     this.plugin.settings.secretKey = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(containerEl)
+            .setName('Max Sync File Size (MB)')
+            .setDesc('Files larger than this limit will not be indexed or synced. Prevents main-thread lag with large media.')
+            .addText(text => text
+                .setPlaceholder('10')
+                .setValue(String(this.plugin.settings.maxSyncFileSize))
+                .onChange(async (value) => {
+                    this.plugin.settings.maxSyncFileSize = Number(value) || 10;
                     await this.plugin.saveSettingsDebounced();
                 }));
 

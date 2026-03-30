@@ -23,6 +23,11 @@ export class LoroService {
     // Non-synced cache for fast path -> nodeId lookup
     private localPathCache: Map<string, TreeID> = new Map();
 
+    private broadcastLocalUpdate = debounce(() => {
+        if (!this.doc) return;
+        this.providerManager.broadcast(this.exportUpdate());
+    }, 200, true);
+
     public onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
     public onHistoryUpdated: (history: any[], isDetached: boolean, frontiers: any[]) => void = () => { };
     
@@ -80,7 +85,7 @@ export class LoroService {
     private setupSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
-                this.providerManager.broadcast(this.exportUpdate());
+                this.broadcastLocalUpdate();
             } else {
                 this.log(`Remote Loro Update received`);
                 this.applyToDisk();
@@ -209,6 +214,17 @@ export class LoroService {
 
     // ─── Vault ↔ Loro sync ───────────────────────────────────────
 
+    public getPath(node: LoroTreeNode): string {
+        const parts: string[] = [];
+        let current: LoroTreeNode | undefined = node;
+        while (current) {
+            const name = current.data.get('name') as string;
+            if (name) parts.unshift(name);
+            current = current.parent();
+        }
+        return parts.join('/');
+    }
+
     public getIDByPath(path: string): TreeID | undefined {
         return this.localPathCache.get(path);
     }
@@ -217,10 +233,16 @@ export class LoroService {
         return new Map(this.localPathCache);
     }
 
-    private getOrCreateNode(path: string, isFolder: boolean): LoroTreeNode | undefined {
+    public getOrCreateNode(path: string, isFolder: boolean, hash?: string): LoroTreeNode | undefined {
         // Use local cache for fast lookup during vault interaction
         const cachedId = this.localPathCache.get(path);
-        if (cachedId) return this.tree.getNodeByID(cachedId);
+        if (cachedId) {
+            const node = this.tree.getNodeByID(cachedId);
+            if (node && hash) {
+                node.data.set('hash', hash);
+            }
+            return node;
+        }
 
         // Fallback or NEW creation
         const parts = path.split('/');
@@ -237,8 +259,11 @@ export class LoroService {
         const data = node.data;
         data.set('name', name);
         data.set('type', isFolder ? 'folder' : 'file');
+        if (hash) {
+            data.set('hash', hash);
+        }
         
-        if (!isFolder) {
+        if (!isFolder && !hash) {
             data.setContainer('content', new LoroTextClass());
         }
 

@@ -49,3 +49,24 @@ This document outlines the manual verification steps for the LoroTree-based sync
 2.  Add `Note.md` inside `Child`.
 3.  **Peer A**: Rename `Parent` to `Grandparent`.
 4.  **Peer B**: Verify that the file path updates to `Grandparent/Child/Note.md` without duplication.
+
+## 5. CAS Resilience (Rename/Move Binary)
+**Goal**: Verify that renaming a binary file doesn't require a re-download.
+
+**Steps**:
+1.  **Peer A**: Add `photo.jpg`.
+2.  **Peer B**: Wait for sync to complete (image appears).
+3.  **Peer A**: Rename `photo.jpg` to `vacation.jpg`.
+4.  **Peer B**:
+    -   Check logs.
+    -   **Verify**: The file is renamed instantly on disk.
+    -   **Verify**: NO "Requested vacation.jpg from Peer A" log appears (because the hash was already known).
+
+## 6. Shared Content (Duplicate Binary)
+**Goal**: Verify that multiple tree nodes can share the same binary content hash.
+
+**Steps**:
+1.  **Peer A**: Copy `photo.jpg` to `copy-of-photo.jpg` inside Obsidian.
+2.  **Peer B**: 
+    -   **Verify**: Both files appear.
+    -   **Verify**: Only one set of bytes was transferred (check logs for single download).

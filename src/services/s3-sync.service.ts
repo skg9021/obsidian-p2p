@@ -439,18 +439,6 @@ export class S3SyncService {
             const referencedHashes = new Set<string>();
             const nodePaths = this.loroService.getAllNodePaths();
             
-            for (const [path, nodeId] of nodePaths.entries()) {
-                const node = this.loroService.tree.getNodeByID(nodeId as any);
-                if (!node) continue;
-                
-                const contentNode = node.data.get('content') as LoroText;
-                const text = contentNode ? contentNode.toString() : '';
-                // Extract hashes from content (e.g., ![image](assets/hash))
-                const hashMatches = text.matchAll(/assets\/([a-f0-9]{64})/g);
-                for (const match of hashMatches) {
-                    referencedHashes.add(match[1]);
-                }
-            }
 
             // Find orphans
             let orphanCount = 0;
