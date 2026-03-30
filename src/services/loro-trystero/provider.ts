@@ -1,4 +1,4 @@
-import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers } from 'loro-crdt';
+import { LoroDoc, EphemeralStore, LoroEventBatch } from 'loro-crdt';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
 
@@ -26,7 +26,7 @@ export class LoroProvider {
     private sendNoteSyncRes: any;
 
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
-    private onNoteSyncReqCallback: ((nodeId: string, frontiers: Uint8Array, peerId: string) => void) | null = null;
+    private onNoteSyncReqCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
 
     private logStats = { updates: 0, bytes: 0 };
     private lastLogTime = Date.now();
@@ -77,7 +77,7 @@ export class LoroProvider {
 
         getNoteSyncReq((payload: NoteSyncRequestPayload, peerId: string) => {
             if (this.isDestroyed || !this.onNoteSyncReqCallback) return;
-            this.onNoteSyncReqCallback(payload.nodeId, payload.frontiers, peerId);
+            this.onNoteSyncReqCallback(payload.nodeId, payload.vv, peerId);
         });
 
         getNoteSyncRes((payload: NoteUpdatePayload, peerId: string) => {
@@ -182,7 +182,7 @@ export class LoroProvider {
 
     public setNoteSyncCallbacks(
         onUpdate: (nodeId: string, update: Uint8Array) => void,
-        onSyncReq: (nodeId: string, frontiers: Uint8Array, peerId: string) => void
+        onSyncReq: (nodeId: string, vv: Uint8Array, peerId: string) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
         this.onNoteSyncReqCallback = onSyncReq;
@@ -193,12 +193,12 @@ export class LoroProvider {
         this.sendNoteUpdate({ nodeId, update });
     }
 
-    public requestNoteSync(nodeId: string, frontiers: Uint8Array, targetPeerId?: string) {
+    public requestNoteSync(nodeId: string, vv: Uint8Array, targetPeerId?: string) {
         if (this.isDestroyed) return;
         if (targetPeerId) {
-            this.sendNoteSyncReq({ nodeId, frontiers }, targetPeerId);
+            this.sendNoteSyncReq({ nodeId, vv }, targetPeerId);
         } else {
-            this.sendNoteSyncReq({ nodeId, frontiers });
+            this.sendNoteSyncReq({ nodeId, vv });
         }
     }
 

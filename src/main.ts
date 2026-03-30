@@ -136,7 +136,11 @@ export default class P2PSyncPlugin extends Plugin {
         this.registerEvent(this.app.vault.on('delete', (file) => this.loroService?.handleLocalDelete(file)));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
             if (file instanceof TFile) {
-                this.loroService?.handleLocalModify(file);
+                if (file.extension === 'md') {
+                    this.loroService?.handleLocalModify(file);
+                } else if (this.fileTransfer) {
+                    this.fileTransfer.handleLocalFile(file);
+                }
             }
         }));
 

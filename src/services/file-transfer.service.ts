@@ -330,9 +330,9 @@ export class FileTransferService {
                         const noteDocPromise = this.loro.noteBlobService.getDoc(nodeId);
                         noteDocPromise.then(doc => {
                             try {
-                                const frontiers = doc.frontiers();
-                                const encoded = this.loro.encodeFrontiers(frontiers);
-                                strategy.provider.requestNoteSync(nodeId, encoded);
+                                // Use VersionVector for delta sync
+                                const vv = doc.version().encode();
+                                strategy.provider.requestNoteSync(nodeId, vv);
                             } catch (e) {
                                 logger.error(`[FileTransfer] Failed to request note sync for ${nodeId}`, e);
                             }
@@ -341,6 +341,13 @@ export class FileTransferService {
                         });
                     }
                 });
+
+                // IMPORTANT: Note sync is a "hot" push/pull path handled by LoroProvider callbacks.
+                // We don't want it to occupy a binary download slot or fall through to binary f-req.
+                this.pendingDownloads.delete(hash);
+                this.activeDownloads--;
+                this.processQueue();
+                return; // Fix Gap 2: prevent fall-through to binary f-req
             }
         }
 

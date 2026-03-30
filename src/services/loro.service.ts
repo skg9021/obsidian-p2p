@@ -12,7 +12,7 @@ import { NoteBlobService } from './note-blob.service';
 let LoroDocClass: any;
 let EphemeralStoreClass: any;
 let LoroTextClass: any;
-let encodeFrontiersFn: any;
+let VersionVectorClass: any;
 
 export class LoroService {
     public doc!: LoroDoc;
@@ -64,7 +64,7 @@ export class LoroService {
             LoroDocClass = loro.LoroDoc;
             EphemeralStoreClass = loro.EphemeralStore;
             LoroTextClass = loro.LoroText;
-            encodeFrontiersFn = loro.encodeFrontiers;
+            VersionVectorClass = loro.VersionVector;
 
             this.doc = new LoroDocClass();
             this.tree = this.doc.getTree('obsidian-vault');
@@ -137,12 +137,14 @@ export class LoroService {
                                 this.isRemoteUpdate = false;
                             }
                         },
-                        async (nodeId: string, remoteFrontiers: Uint8Array, peerId: string) => {
+                        async (nodeId: string, remoteVV: Uint8Array, peerId: string) => {
                             try {
                                 const noteDoc = await this.noteBlobService.getDoc(nodeId);
                                 if (!noteDoc) return;
                                 
-                                const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
+                                // WASM Crash Fix: We MUST decode the VersionVector before passing to export()
+                                const decodedVV = VersionVectorClass.decode(remoteVV);
+                                const delta = noteDoc.export({ mode: 'update', from: decodedVV });
                                 if (delta.length > 0 && strategy.provider) {
                                     strategy.provider.sendNoteSyncResponse(nodeId, delta, peerId);
                                 }
@@ -156,15 +158,6 @@ export class LoroService {
         });
     }
 
-    public encodeFrontiers(frontiers: any[]): Uint8Array {
-        if (!encodeFrontiersFn) return new Uint8Array(0);
-        try {
-            return encodeFrontiersFn(frontiers);
-        } catch (e) {
-            logger.error(`[LoroService] Failed to encode frontiers`, e);
-            return new Uint8Array(0);
-        }
-    }
 
     exportUpdate(): Uint8Array {
         return this.doc.export({ mode: 'update' });
