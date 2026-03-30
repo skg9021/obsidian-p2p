@@ -476,18 +476,10 @@ export class LoroService {
                 
                 let fullPath = parentPath ? `${parentPath}/${originalName}` : originalName;
                 
-                // --- Atomic Deduplication ---
+                // Final safety check for collisions that might have escaped resolveSemanticConflicts
                 if (seenPaths.has(fullPath)) {
-                    const existingHash = pathToHash.get(fullPath);
-                    if (hash && hash === existingHash) {
-                        logger.info(`[P2P Loro] Scrubbing redundant node for ${fullPath} (identical hashes)`);
-                        this.tree.delete(node.id.toString() as any);
-                        return; // Skip processing this node
-                    } else {
-                        // This should theoretically be handled by resolveSemanticConflicts, 
-                        // but we keep a safety check just in case of transient state.
-                        logger.warn(`[P2P Loro] Unexpected collision for ${fullPath} in applyToDisk. Ensure resolveSemanticConflicts ran.`);
-                    }
+                    logger.warn(`[P2P Loro] Unexpected path collision in applyToDisk for ${fullPath}. Skipping.`);
+                    return; 
                 }
                 
                 seenPaths.add(fullPath);
@@ -693,8 +685,8 @@ export class LoroService {
     }
     /**
      * Deterministically resolves name collisions in the Loro Tree.
-     * If two nodes under the same parent have the same name, they are renamed
-     * with a conflict suffix based on their TreeID.
+     * 1. Silent Deduplication: Merges nodes with the same name AND same hash.
+     * 2. Friendly Renaming: Renames nodes with different hashes using device names.
      */
     private async resolveSemanticConflicts() {
         if (!this.tree) return;
@@ -709,18 +701,42 @@ export class LoroService {
             }
 
             for (const [name, group] of nameGroups.entries()) {
-                if (group.length > 1) {
-                    // Sort by TreeID for deterministic ordering (PeerID:Counter)
-                    group.sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
-                    
+                // Sort nodes by TreeID for deterministic ordering (PeerID:Counter)
+                group.sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+
+                // --- Phase 1: Silent Hash Deduplication ---
+                // If nodes have the same name and the same content hash, they represent the same file.
+                // We keep only the first one (the winner) and delete the others.
+                const hashToWinner = new Map<string, LoroTreeNode>();
+                const survivingGroup: LoroTreeNode[] = [];
+
+                for (const node of group) {
+                    const hash = node.data.get('hash') as string;
+                    if (hash) {
+                        if (hashToWinner.has(hash)) {
+                            logger.info(`[P2P Loro] Silent deduplication: Removing redundant node for ${name} (identical hash: ${hash.substring(0, 8)})`);
+                            this.tree.delete(node.id.toString() as any);
+                            continue; // Skip this node, it was deleted
+                        } else {
+                            hashToWinner.set(hash, node);
+                        }
+                    }
+                    survivingGroup.push(node);
+                }
+
+                // --- Phase 2: Human-Friendly Renaming ---
+                // All remaining nodes in survivingGroup have different hashes but share the same name.
+                if (survivingGroup.length > 1) {
                     // First one keeps the name (index 0 is the winner)
-                    for (let i = 1; i < group.length; i++) {
-                        const node = group[i];
+                    for (let i = 1; i < survivingGroup.length; i++) {
+                        const node = survivingGroup[i];
                         const nodeIdStr = node.id.toString();
                         const peerId = nodeIdStr.split(':')[0] || 'unknown';
+                        
+                        // Use peer metadata name (e.g. "Macbook") for a friendly suffix
                         const peerName = this.peerMetadataMap.get(peerId) as string || peerId.substring(0, 6);
                         
-                        // Strip any existing conflict suffix to prevent nesting
+                        // Strip any existing conflict suffix to prevent nesting (Conflict - A) (Conflict - B)
                         const baseName = name.replace(/ \(Conflict - [^)]+\)(?=\.[^.]+$|$)/, '');
                         const extMatch = baseName.match(/\.[^.]+$/);
                         const ext = extMatch ? extMatch[0] : '';
@@ -729,14 +745,14 @@ export class LoroService {
                         const newName = `${nameWithoutExt} (Conflict - ${peerName})${ext}`;
                         
                         if (node.data.get('name') !== newName) {
-                            logger.warn(`[P2P Loro] Deterministic conflict resolved: ${name} -> ${newName} for node ${node.id}`);
+                            logger.warn(`[P2P Loro] Semantic conflict resolved: ${name} -> ${newName} for node ${node.id}`);
                             node.data.set('name', newName);
                         }
                     }
                 }
                 
-                // Recurse into children
-                for (const node of group) {
+                // Recurse into children of surviving nodes
+                for (const node of survivingGroup) {
                     const children = (node as any).children ? ((node as any).children() || []) : [];
                     if (children.length > 0) processLevel(children);
                 }
@@ -746,7 +762,7 @@ export class LoroService {
         const roots = (this.tree as any).roots() || [];
         processLevel(roots);
         
-        // Final commit if any meta renames happened
+        // Commit any meta renames or deletions
         this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 }
