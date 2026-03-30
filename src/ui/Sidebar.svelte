@@ -3,6 +3,7 @@
     import HistoryView from './HistoryView.svelte';
     import RoomView from './RoomView.svelte';
     import NetworkStatus from './NetworkStatus.svelte';
+    import SyncHealth from './SyncHealth.svelte';
 
     export let plugin: any;
 
@@ -30,7 +31,7 @@
         }
     }
     // Workaround to retain components
-    [HistoryView, RoomView, NetworkStatus];
+    [HistoryView, RoomView, NetworkStatus, SyncHealth];
 </script>
 
 <div class="p2p-sidebar-container">
@@ -67,6 +68,8 @@
 
     <!-- Content: No borders, tonal shift -->
     <main class="p2p-main">
+        <SyncHealth {plugin} />
+        
         {#if activeTab === 'history'}
             <HistoryView {plugin} />
         {:else if activeTab === 'rooms'}

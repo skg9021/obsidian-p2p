@@ -6,6 +6,7 @@ import { ProviderManager } from './provider-manager.service';
 import { LocalStrategy } from './strategies/local-strategy';
 import { MqttStrategy } from './strategies/mqtt-strategy';
 import { PeerInfo } from './p2p-types';
+import { NoteBlobService } from './note-blob.service';
 
 // Declare classes for dynamic loading
 let LoroDocClass: any;
@@ -18,6 +19,7 @@ export class LoroService {
     public peerMetadataMap!: LoroMap;
     public ephemeral!: EphemeralStore;
     public providerManager: ProviderManager;
+    public noteBlobService: NoteBlobService;
     public isRemoteUpdate: boolean = false;
     
     // Non-synced cache for fast path -> nodeId lookup
@@ -42,6 +44,8 @@ export class LoroService {
             if (this.settings.enableDebugLogs) logger.debug(`[P2P Loro] Peers updated: [${peers.map(p => `${p.id}(${p.source})`).join(', ')}]`);
             this.onPeersUpdated(peers);
         });
+
+        this.noteBlobService = new NoteBlobService(this.app, this.settings);
     }
 
     async initialize() {
@@ -68,6 +72,8 @@ export class LoroService {
             
             this.setupSubscriptions();
             
+            await this.noteBlobService.initialize();
+
             this.initialized = true;
             this.log('Loro initialized successfully');
 
@@ -264,7 +270,10 @@ export class LoroService {
         }
         
         if (!isFolder && !hash) {
-            data.setContainer('content', new LoroTextClass());
+            // TODO: In v2.0, enforce MD offloading by default (remove settings check)
+            if (!this.settings.enableMdOffloading || !path.endsWith('.md')) {
+                data.setContainer('content', new LoroTextClass());
+            }
         }
 
         // Add to local cache immediately so we don't recreate it
@@ -292,10 +301,34 @@ export class LoroService {
         if (!node) return;
         
         const data = node.data;
-        const loroText = data.get('content') as LoroText;
-        if (loroText && loroText.toString() !== content) {
-            loroText.update(content);
-            this.doc.commit({ timestamp: Date.now() / 1000 });
+
+        if (this.settings.enableMdOffloading) {
+            // --- MD Offloading logic ---
+            const nodeId = node.id.toString();
+            const noteDoc = await this.noteBlobService.getDoc(nodeId);
+            const text = noteDoc.getText('text');
+            
+            if (text.toString() !== content) {
+                text.update(content);
+                noteDoc.commit();
+                
+                const snapshot = noteDoc.export({ mode: 'snapshot' });
+                const hash = await this.noteBlobService.computeHash(snapshot);
+                
+                // Update common doc with hash only
+                data.set('hash', hash);
+                this.doc.commit({ timestamp: Date.now() / 1000 });
+                
+                // Store result in local IndexedDB for replication
+                await this.noteBlobService.storeExternalSnapshot(hash, snapshot);
+            }
+        } else {
+            // --- Legacy In-CRDT logic ---
+            const loroText = data.get('content') as LoroText;
+            if (loroText && loroText.toString() !== content) {
+                loroText.update(content);
+                this.doc.commit({ timestamp: Date.now() / 1000 });
+            }
         }
     }
 
@@ -324,10 +357,26 @@ export class LoroService {
                 newNodePathCache.set(fullPath, node.id);
 
                 if (type === 'file') {
-                    const loroText = data.get('content') as LoroText;
-                    if (!loroText) return;
+                    let content = '';
+                    const hash = data.get('hash') as string;
 
-                    const content = loroText.toString();
+                    if (this.settings.enableMdOffloading && fullPath.endsWith('.md')) {
+                        if (!hash) return; // Wait for hash to appear
+                        const snapshot = await this.noteBlobService.loadFromDisk(hash);
+                        if (snapshot) {
+                            const noteDoc = await this.noteBlobService.getDoc(node.id.toString(), snapshot);
+                            content = noteDoc.getText('text').toString();
+                        } else {
+                            // Blob missing - will be handled by FileTransferService background queue
+                            this.log(`Blob missing for ${fullPath} (${hash.substring(0,8)}). Waiting for sync.`);
+                            return; 
+                        }
+                    } else {
+                        const loroText = data.get('content') as LoroText;
+                        if (!loroText) return;
+                        content = loroText.toString();
+                    }
+
                     const file = this.app.vault.getAbstractFileByPath(fullPath);
                     
                     if (file instanceof TFile) {
@@ -391,6 +440,48 @@ export class LoroService {
             current = current ? `${current}/${part}` : part;
             if (!this.app.vault.getAbstractFileByPath(current)) await this.app.vault.createFolder(current);
         }
+    }
+
+    getSyncMetrics() {
+        if (!this.doc || !this.tree) return null;
+
+        let totalNodes = 0;
+        let offloadedNotes = 0;
+        let inlineNotes = 0;
+        let assets = 0;
+
+        const walk = (node: LoroTreeNode) => {
+            totalNodes++;
+            const data = node.data;
+            const type = data.get('type');
+            if (type === 'file') {
+                const isMd = (data.get('name') as string || '').endsWith('.md');
+                const hasHash = data.get('hash') !== undefined;
+                const hasContent = data.get('content') !== undefined;
+
+                if (isMd) {
+                    if (hasHash && !hasContent) offloadedNotes++;
+                    else inlineNotes++;
+                } else {
+                    assets++;
+                }
+            }
+            const children = (node as any).children ? ((node as any).children() || []) : [];
+            for (const child of children) walk(child);
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        for (const root of roots) walk(root);
+
+        return {
+            mainDocSize: this.doc.export({ mode: 'update' }).byteLength,
+            totalNodes,
+            offloadedNotes,
+            inlineNotes,
+            assets,
+            peers: this.providerManager.getPeers().length,
+            isDetached: this.isDetached
+        };
     }
 
     get peerIdStr(): string {

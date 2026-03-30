@@ -123,8 +123,21 @@ export class FileTransferService {
                         const [sendRequest, getRequest] = room.makeAction('f-req');
                         const [sendChunk, getChunk] = room.makeAction('f-data');
                         const [sendComplete, getComplete] = room.makeAction('f-done');
+                        const [sendDeltaRequest, getDeltaRequest] = room.makeAction('nd-req');
+                        const [sendDelta, getDelta] = room.makeAction('nd-data');
 
-                        this.transferAction[strategyId] = { sendRequest, sendChunk, sendComplete };
+                        this.transferAction[strategyId] = { 
+                            sendRequest, sendChunk, sendComplete, 
+                            sendDeltaRequest, sendDelta 
+                        };
+
+                        getDeltaRequest(async (payload: { id: string, frontiers: any[] }, peerId: string) => {
+                            this.handleNoteDeltaRequest(payload.id, payload.frontiers, peerId, strategyId);
+                        });
+
+                        getDelta(async (payload: { id: string, delta: Uint8Array }, peerId: string) => {
+                            this.handleNoteDelta(payload.id, payload.delta);
+                        });
 
                         getRequest(async (hash: string, peerId: string) => {
                             this.handleFileRequest(hash, peerId, strategyId);
@@ -182,6 +195,44 @@ export class FileTransferService {
             } catch (e) {
                 logger.error(`[FileTransfer] Failed to read/send ${path}`, e);
             }
+        }
+    }
+
+    async handleNoteDeltaRequest(nodeId: string, remoteFrontiers: any[], peerId: string, strategyId: string) {
+        const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
+        if (!noteDoc) return;
+
+        try {
+            const delta = noteDoc.export({ mode: 'update', from: remoteFrontiers as any });
+            if (delta.length > 0) {
+                const actions = this.transferAction[strategyId];
+                if (actions) {
+                    await actions.sendDelta({ id: nodeId, delta }, peerId);
+                    logger.info(`[FileTransfer] Sent ${delta.length} bytes delta for note ${nodeId} to ${peerId}`);
+                }
+            }
+        } catch (e) {
+            logger.error(`[FileTransfer] Failed to generate delta for ${nodeId}`, e);
+        }
+    }
+
+    async handleNoteDelta(nodeId: string, delta: Uint8Array) {
+        const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
+        if (!noteDoc) return;
+
+        try {
+            noteDoc.import(delta);
+            noteDoc.commit();
+            
+            // After applying delta, compute new hash and update Registry if needed
+            const newSnapshot = noteDoc.export({ mode: 'snapshot' });
+            const newHash = await this.loro.noteBlobService.computeHash(newSnapshot);
+            await this.loro.noteBlobService.storeExternalSnapshot(newHash, newSnapshot);
+            
+            this.loro.applyToDisk();
+            logger.info(`[FileTransfer] Applied ${delta.length} bytes delta for note ${nodeId}`);
+        } catch (e) {
+            logger.error(`[FileTransfer] Failed to apply delta for ${nodeId}`, e);
         }
     }
 
@@ -258,12 +309,34 @@ export class FileTransferService {
         }
     }
 
+    private async finalizeNoteBlob(hash: string, data: Uint8Array) {
+        await this.loro.noteBlobService.storeExternalSnapshot(hash, data);
+        this.pendingDownloads.delete(hash);
+        this.activeDownloads--;
+
+        // Trigger disk update for any nodes pointing to this hash
+        this.loro.applyToDisk();
+        this.processQueue();
+    }
+
     private queueDownload(path: string, hash: string, metadata: FileMetadata) {
-        if (this.app.vault.getAbstractFileByPath(path)) return;
+        const isMdNote = path.endsWith('.md') && this.settings.enableMdOffloading;
+        
+        if (!isMdNote && this.app.vault.getAbstractFileByPath(path)) return;
         if (this.pendingDownloads.has(hash)) return;
 
         const myId = this.loro.doc.peerIdStr;
         if (metadata.owners.includes(myId)) return;
+
+        // Aggressive Replication Guard
+        if (!this.settings.enableAggressiveReplication && !isMdNote) {
+            // If not aggressive, and not a markdown note (metadata), don't queue if not opened
+            // Actually, we WANT metadata for MD files always, but maybe not binary assets.
+            // For now, let's stick to the user's "Aggressive Replication" toggle for all offloaded blobs.
+            if (!this.app.workspace.getActiveFile() || this.app.workspace.getActiveFile()?.path !== path) {
+                return; 
+            }
+        }
 
         // Check if already in queue
         if (this.downloadQueue.some(q => q.hash === hash)) return;
@@ -282,6 +355,20 @@ export class FileTransferService {
     }
 
     private checkAndDownload(path: string, hash: string, metadata: FileMetadata) {
+        // --- Tiered Sync for MD Files ---
+        // TODO: In v2.0, make MD offloading mandatory and remove setting check
+        if (this.settings.enableMdOffloading && path.endsWith('.md')) {
+            // 1. Try Delta Fetching first
+            const nodeIds = this.hashToNodeId.get(hash);
+            if (nodeIds && nodeIds.size > 0) {
+                const nodeId = nodeIds.values().next().value.toString();
+                this.tryDeltaSync(nodeId, hash, metadata);
+                // We don't return here because tryDeltaSync is async/fire-and-forget.
+                // We'll fallback to full snapshot if needed via the grace period logic below.
+            }
+        }
+
+        // 2. Full Snapshot/Asset Download
         // 1. Try WebRTC first
         for (const ownerId of metadata.owners) {
             const connection = this.loro.providerManager.getPeerProvider(ownerId);
@@ -314,7 +401,11 @@ export class FileTransferService {
                 logger.info(`[FileTransfer] WebRTC timed out for ${path}. Falling back to S3.`);
                 this.s3Sync.downloadAsset(hash).then((data) => {
                     if (data) {
-                        this.handleFileChunk(data, 's3-system', { hash: hash });
+                        if (path.endsWith('.md') && this.settings.enableMdOffloading) {
+                            this.finalizeNoteBlob(hash, data);
+                        } else {
+                            this.handleFileChunk(data, 's3-system', { hash: hash });
+                        }
                     } else {
                         this.pendingDownloads.delete(hash);
                         this.activeDownloads--;
@@ -382,6 +473,16 @@ export class FileTransferService {
             }
             this.loro.doc.commit();
 
+            if (this.settings.enableMdOffloading && file.extension === 'md') {
+                // Pin the current snapshot to IndexedDB
+                const nodeId = this.loro.getIDByPath(file.path)?.toString();
+                if (nodeId) {
+                    const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
+                    const snapshot = noteDoc.export({ mode: 'snapshot' });
+                    await this.loro.noteBlobService.storeExternalSnapshot(hash, snapshot);
+                }
+            }
+
             if (this.settings.enableS3Sync && this.s3Sync) {
                 await this.s3Sync.uploadAsset(new Uint8Array(arrayBuffer), file.extension);
             }
@@ -412,5 +513,21 @@ export class FileTransferService {
         const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    private async tryDeltaSync(nodeId: string, targetHash: string, metadata: FileMetadata) {
+        for (const ownerId of metadata.owners) {
+            const connection = this.loro.providerManager.getPeerProvider(ownerId);
+            if (connection) {
+                const { strategyId, peer } = connection;
+                const actions = this.transferAction[strategyId];
+                if (actions && peer.peerId) {
+                    const localDoc = await this.loro.noteBlobService.getDoc(nodeId);
+                    const localFrontiers = localDoc.frontiers();
+                    actions.sendDeltaRequest({ id: nodeId, frontiers: localFrontiers }, peer.peerId);
+                    logger.debug(`[FileTransfer] Requested delta for note ${nodeId} from ${peer.name}`);
+                }
+            }
+        }
     }
 }

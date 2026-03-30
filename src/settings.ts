@@ -44,6 +44,11 @@ export interface P2PSettings {
     trashRetentionDays: number;
     snapshotIntervalMinutes: number;
     maxSyncFileSize: number; // in MB
+
+    // MD Offloading (Snapshot CAS)
+    enableMdOffloading: boolean;
+    enableAggressiveReplication: boolean;
+    maxLruNoteDocs: number;
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -87,7 +92,12 @@ export const DEFAULT_SETTINGS: P2PSettings = {
 
     trashRetentionDays: 30,
     snapshotIntervalMinutes: 30,
-    maxSyncFileSize: 10
+    maxSyncFileSize: 10,
+
+    // MD Offloading
+    enableMdOffloading: true,
+    enableAggressiveReplication: false,
+    maxLruNoteDocs: 10
 }
 
 export class P2PSyncSettingTab extends PluginSettingTab {
@@ -639,6 +649,43 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             await this.plugin.s3Sync.reconfigure();
                         }
                     }
+                }));
+
+        // ─── MD Offloading (Hybrid CAS) ───────────────────────────
+        containerEl.createEl('h3', { text: 'MD Offloading & Performance' });
+
+        // TODO: Remove this toggle and make MD Offloading the default/mandatory in v2.0
+        new Setting(containerEl)
+            .setName('Enable MD Content Offloading')
+            .setDesc('Store Markdown history in specialized blobs (CAS). Drastically reduces metadata sync size for large vaults.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableMdOffloading)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableMdOffloading = value;
+                    await this.plugin.saveSettingsDebounced();
+                    new Notice('MD Offloading setting updated. Restart recommended for full effect.');
+                }));
+
+        new Setting(containerEl)
+            .setName('High Availability (Aggressive Replication)')
+            .setDesc('Background-download all note blobs even if not opened. Ensures durability if S3 is not used.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableAggressiveReplication)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableAggressiveReplication = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(containerEl)
+            .setName('Max Note Docs in RAM')
+            .setDesc('Limits how many active Loro history objects are kept in memory (LRU). Prevents RAM bloat.')
+            .addSlider(slider => slider
+                .setLimits(1, 50, 1)
+                .setValue(this.plugin.settings.maxLruNoteDocs)
+                .setDynamicTooltip()
+                .onChange(async (value) => {
+                    this.plugin.settings.maxLruNoteDocs = value;
+                    await this.plugin.saveSettingsDebounced();
                 }));
 
         // ─── S3/B2 Warm Layer Settings ───────────────────────────
