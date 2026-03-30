@@ -19,7 +19,7 @@ jobs:
           cache: "npm"
 
       - name: Cache Loro WASM
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: .cache/loro-wasm
           key: ${{ runner.os }}-loro-wasm-${{ hashFiles('package-lock.json') }}
@@ -31,3 +31,13 @@ jobs:
           npm ci
           npm run build
           npm run test
+
+      - name: Verify Cache Contents
+        run: |
+          echo "Checking .cache/loro-wasm..."
+          if [ -d ".cache/loro-wasm" ]; then
+            ls -lh .cache/loro-wasm
+          else
+            echo "Directory .cache/loro-wasm DOES NOT EXIST"
+          fi
+          echo "Lockfile hash: ${{ hashFiles('package-lock.json') }}"
