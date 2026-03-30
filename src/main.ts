@@ -67,6 +67,19 @@ export default class P2PSyncPlugin extends Plugin {
                 }
             }
         });
+        this.addCommand({
+            id: 'p2p-full-reindex',
+            name: 'P2P: Full Vault Re-indexing',
+            callback: () => {
+                if (this.fileTransfer) {
+                    this.fileTransfer.proactiveScan();
+                    new Notice('P2P Vault re-indexing started in background...');
+                } else {
+                    new Notice('P2P Service not initialized yet.');
+                }
+            }
+        });
+
         performance.mark('p2p-commands-added');
 
         // 2. Settings Tab

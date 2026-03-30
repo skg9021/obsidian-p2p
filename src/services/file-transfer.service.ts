@@ -45,19 +45,22 @@ export class FileTransferService {
         // 1. Initial full scan (debounced) to build lookup cache
         this.reconcileTreeWithDisk(true);
 
-        // 2. Listen for doc changes (incremental)
+        // 2. Start Proactive Scan of the disk (Async)
+        setTimeout(() => this.proactiveScan(), 2000); 
+
+        // 3. Listen for doc changes (incremental)
         this.loro.doc.subscribe((event) => {
             this.debouncedReconcile();
         });
 
-        // 3. Listen for peer updates to retry the transfers
+        // 4. Listen for peer updates to retry the transfers
         this.loro.providerManager.onPeersUpdated(() => {
             // Re-run setup in case rooms became available after initial init
             this.setupProviderActions();
             this.debouncedReconcile();
         });
 
-        // 4. Setup Trystero actions
+        // 5. Setup Trystero actions
         this.setupProviderActions();
     }
 
@@ -552,6 +555,45 @@ export class FileTransferService {
         } catch (e) {
             logger.error(`[FileTransfer] Failed to process local file ${file.path}`, e);
         }
+    }
+
+    /**
+     * Proactively scans the entire vault and ensures all files are indexed in Loro.
+     * Uses mtime cache to avoid redundant work.
+     */
+    async proactiveScan() {
+        logger.info(`[FileTransfer] Starting proactive vault scan...`);
+        const files = this.app.vault.getFiles();
+        let indexed = 0;
+        let skipped = 0;
+
+        for (const file of files) {
+            // Ignore hidden files or those in .obsidian 
+            if (file.path.startsWith('.') || file.path.includes('/.')) {
+                continue;
+            }
+
+            const cached = this.localFileHashCache.get(file.path);
+            if (cached && cached.mtime === file.stat.mtime && this.loro.getIDByPath(file.path)) {
+                skipped++;
+                continue;
+            }
+
+            await this.handleLocalFile(file);
+            indexed++;
+
+            // Yield occasionally to keep UI responsive
+            if (indexed % 20 === 0) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+        }
+
+        if (indexed > 0) {
+            this.loro.doc.commit();
+            this.debouncedReconcile();
+        }
+
+        logger.info(`[FileTransfer] Proactive scan complete. Indexed: ${indexed}, Skipped: ${skipped}`);
     }
 
     async handleLocalRename(file: TFile, oldPath: string) {
