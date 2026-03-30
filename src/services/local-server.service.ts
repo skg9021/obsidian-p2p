@@ -181,12 +181,37 @@ export class LocalServerService {
                                 if (receivers) {
                                     message.clients = receivers.size;
                                     const data = JSON.stringify(message);
+
+                                    // Peeking at Trystero payload if possible for better logging
+                                    let actionDesc = 'message';
+                                    try {
+                                        if (message.data && Array.isArray(message.data)) {
+                                            // Trystero action format: [type, actionName, payload]
+                                            const payload = message.data;
+                                            if (payload.length >= 2) {
+                                                const actionName = payload[1];
+                                                const content = payload[2];
+                                                
+                                                // Extract identifying content for specific actions
+                                                let context = '';
+                                                if (typeof content === 'string') {
+                                                    context = `: ${content.substring(0, 8)}`;
+                                                } else if (content && typeof content === 'object') {
+                                                    const id = content.hash || content.nodeId || content.id;
+                                                    if (id) context = `: ${id.toString().substring(0, 8)}`;
+                                                }
+                                                
+                                                actionDesc = `${actionName}${context}`;
+                                            }
+                                        }
+                                    } catch {}
+
                                     receivers.forEach((receiver: any) => {
                                         if (receiver.readyState === 1) { // OPEN
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });
-                                    this.log(`Relayed message to ${receivers.size} peer(s) on topic: ${message.topic}`);
+                                    this.log(`Relayed ${actionDesc} to ${receivers.size} peer(s) on topic: ${message.topic}`);
                                 }
                             }
                             break;

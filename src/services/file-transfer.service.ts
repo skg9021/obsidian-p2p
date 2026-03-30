@@ -168,6 +168,7 @@ export class FileTransferService {
                         });
 
                         getMetaReq((hash: string, peerId: string) => {
+                            logger.debug(`[FileTransfer] Peer ${peerId} requested metadata for ${hash.substring(0,8)}`);
                             const meta = this.fileRegistry.get(hash) as any;
                             if (meta) {
                                 sendMetaRes(meta.toJSON ? meta.toJSON() : meta, peerId);
@@ -175,6 +176,7 @@ export class FileTransferService {
                         });
 
                         getMetaRes((meta: FileMetadata, peerId: string) => {
+                            logger.info(`[FileTransfer] Received metadata response for ${meta.hash?.substring(0,8)} from peer ${peerId}`);
                             if (meta && meta.hash) {
                                 const existing = this.fileRegistry.get(meta.hash);
                                 if (!existing) {
@@ -586,7 +588,18 @@ export class FileTransferService {
         if (Date.now() - lastProbe < 5000) return; 
         this.firstSeenAt.set(hash, Date.now());
 
-        logger.debug(`[FileTransfer] Probing peers for missing metadata: ${hash.substring(0, 8)}`);
+        // Contextual Debugging: Figure out which paths point to this hash
+        const nodeIds = this.hashToNodeId.get(hash);
+        const paths: string[] = [];
+        if (nodeIds) {
+            for (const id of nodeIds) {
+                const node = this.loro.tree.getNodeByID(id as any); // Cast for diagnostic lookup
+                if (node) paths.push(this.loro.getPath(node));
+            }
+        }
+        
+        const registryStatus = this.fileRegistry.get(hash) ? 'EXISTS' : 'MISSING';
+        logger.info(`[FileTransfer] Probing metadata for hash ${hash.substring(0, 8)}. Paths: [${paths.join(', ')}]. Local Registry: ${registryStatus}`);
         
         Object.values(this.transferAction).forEach(actions => {
             if (actions.sendMetaReq) {
