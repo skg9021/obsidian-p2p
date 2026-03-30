@@ -115,13 +115,18 @@ export class FileTransferService {
                     }
                 }
 
-                if (needsDownload) {
-                    if (metadata) {
-                        this.queueDownload(path, hash, metadata, true); // Force bypass owners
+                if (!metadata) {
+                    // Scenario 3: Metadata missing from registry
+                    const file = this.app.vault.getAbstractFileByPath(path);
+                    if (file instanceof TFile) {
+                        // If we have it locally, self-heal the registry
+                        this.repairRegistryEntry(path, hash);
                     } else {
-                        // Metadata missing: Ask peers for it actively
+                        // Truly missing everywhere, probe peers
                         this.requestMetadata(hash);
                     }
+                } else if (needsDownload) {
+                    this.queueDownload(path, hash, metadata, true); // Force bypass owners
                 }
             }
 
@@ -206,7 +211,7 @@ export class FileTransferService {
 
         // Get the path from the first valid node
         const nodeId = nodeIds.values().next().value;
-        const node = this.loro.tree.getNodeByID(nodeId);
+        const node = this.loro.tree.getNodeByID(nodeId as any);
         if (!node) return;
 
         const path = this.loro.getPath(node);
@@ -304,7 +309,7 @@ export class FileTransferService {
         if (!nodes || nodes.size === 0) return;
 
         const nodeId = nodes.values().next().value;
-        const node = this.loro.tree.getNodeByID(nodeId);
+        const node = this.loro.tree.getNodeByID(nodeId as any);
         if (!node) return;
 
         const path = this.loro.getPath(node);
@@ -509,7 +514,7 @@ export class FileTransferService {
                 this.hashToNodeId.set(hash, nodes);
             }
             const nodeId = this.loro.getIDByPath(file.path);
-            if (nodeId) nodes.add(nodeId);
+            if (nodeId) nodes.add(nodeId.toString());
 
             // 3. Update File Registry
             const existing = this.fileRegistry.get(hash) as FileMetadata;

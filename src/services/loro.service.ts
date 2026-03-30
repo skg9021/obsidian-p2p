@@ -23,8 +23,8 @@ export class LoroService {
     public noteBlobService: NoteBlobService;
     public isRemoteUpdate: boolean = false;
     
-    // Non-synced cache for fast path -> nodeId lookup
-    private localPathCache: Map<string, TreeID> = new Map();
+    // Non-synced cache for fast path -> nodeId (string) lookup
+    private localPathCache: Map<string, string> = new Map();
     private checkpointTimers: Map<string, any> = new Map();
 
     private broadcastLocalUpdate = debounce(() => {
@@ -290,11 +290,11 @@ export class LoroService {
         return parts.join('/');
     }
 
-    public getIDByPath(path: string): TreeID | undefined {
+    public getIDByPath(path: string): string | undefined {
         return this.localPathCache.get(path);
     }
 
-    public getAllNodePaths(): Map<string, TreeID> {
+    public getAllNodePaths(): Map<string, string> {
         return new Map(this.localPathCache);
     }
 
@@ -306,14 +306,14 @@ export class LoroService {
         let node: LoroTreeNode | undefined;
 
         if (cachedId) {
-            node = this.tree.getNodeByID(cachedId);
+            node = this.tree.getNodeByID(cachedId as any);
         }
 
         // 2. Deep Search if Cache Cold (e.g., after restart before full scan)
         if (!node) {
             node = this.findNodeByPath(path);
             if (node) {
-                this.localPathCache.set(path, node.id);
+                this.localPathCache.set(path, node.id.toString());
             }
         }
 
@@ -337,7 +337,7 @@ export class LoroService {
             data.set('type', isFolder ? 'folder' : 'file');
             
             // Back-fill cache
-            this.localPathCache.set(path, node.id);
+            this.localPathCache.set(path, node.id.toString());
         }
 
         // 4. Update state
@@ -382,7 +382,7 @@ export class LoroService {
         const nodeId = this.localPathCache.get(file.path);
         if (!nodeId) return;
 
-        this.tree.delete(nodeId);
+        this.tree.delete(nodeId as any);
         this.localPathCache.delete(file.path);
         this.doc.commit({ timestamp: Date.now() / 1000 });
     }
@@ -424,7 +424,7 @@ export class LoroService {
     applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
         const seenPaths = new Set<string>();
-        const newNodePathCache = new Map<string, TreeID>();
+        const newNodePathCache = new Map<string, string>();
 
         try {
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
@@ -443,7 +443,7 @@ export class LoroService {
                     counter++;
                 }
                 seenPaths.add(fullPath);
-                newNodePathCache.set(fullPath, node.id);
+                newNodePathCache.set(fullPath, node.id.toString());
 
                 if (type === 'file') {
                     let content = '';
