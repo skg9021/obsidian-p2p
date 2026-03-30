@@ -459,30 +459,46 @@ export class LoroService {
     applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
         const seenPaths = new Set<string>();
+        const pathToHash = new Map<string, string>(); // Track hash of the first node that claimed a path
         const newNodePathCache = new Map<string, string>();
 
         try {
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
                 const data = node.data;
-                const type = data.get('type');
+                const type = data.get('type') as string || 'file';
                 const originalName = data.get('name') as string || 'unnamed';
+                const hash = data.get('hash') as string || '';
                 
                 let diskName = originalName;
                 let fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
                 
-                // --- Collision Disambiguation ---
-                let counter = 1;
-                while (seenPaths.has(fullPath)) {
-                    // Safety Guard: Stop if conflicts are nesting too deep (Infinite loop prevention)
-                    if (counter > 10 || fullPath.length > 200) {
-                        logger.error(`[P2P Loro] Conflict explosion detected for ${fullPath}. Aborting rename.`);
-                        break;
+                // --- Hash-Aware Deduplication & Collision Disambiguation ---
+                if (seenPaths.has(fullPath)) {
+                    const existingHash = pathToHash.get(fullPath);
+                    if (hash && hash === existingHash) {
+                        // ATOMIC DEDUPLICATION: Redundant node for the same content
+                        logger.info(`[P2P Loro] Scrubbing redundant node for ${fullPath} (identical hashes)`);
+                        this.tree.delete(node.id.toString() as any);
+                        return; // Skip processing this node
+                    } else {
+                        // TRUE DATA COLLISION: Different hashes or missing hash, must create conflict copy
+                        logger.warn(`[P2P Loro] Data collision for ${fullPath}. Different hashes detected. Disambiguating...`);
+                        let counter = 1;
+                        while (seenPaths.has(fullPath)) {
+                            // Safety Guard: Stop if conflicts are nesting too deep (Infinite loop prevention)
+                            if (counter > 10 || fullPath.length > 200) {
+                                logger.error(`[P2P Loro] Conflict explosion detected for ${fullPath}. Aborting rename.`);
+                                break;
+                            }
+                            diskName = `${originalName} (Conflict ${counter})`; 
+                            fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
+                            counter++;
+                        }
                     }
-                    diskName = `${originalName} (Conflict ${counter})`; 
-                    fullPath = parentPath ? `${parentPath}/${diskName}` : diskName;
-                    counter++;
                 }
+                
                 seenPaths.add(fullPath);
+                pathToHash.set(fullPath, hash);
                 newNodePathCache.set(fullPath, node.id.toString());
 
                 if (type === 'file') {
@@ -542,9 +558,12 @@ export class LoroService {
         } catch (e) {
             logger.error("Loro Sync Write Error", e);
         } finally {
-            this.isRemoteUpdate = false;
+            // Wait a small delay before clearing isRemoteUpdate to ensure Obsidian's events settle
+            setTimeout(() => {
+                this.isRemoteUpdate = false;
+            }, 1000);
         }
-    }, 500, true);
+    }, 1000, true);
 
     private scheduleCheckpoint(node: LoroTreeNode, noteDoc: LoroDoc) {
         const nodeId = node.id.toString();
