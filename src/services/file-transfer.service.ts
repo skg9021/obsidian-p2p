@@ -48,6 +48,8 @@ export class FileTransferService {
 
         // 3. Listen for peer updates to retry the transfers
         this.loro.providerManager.onPeersUpdated(() => {
+            // Re-run setup in case rooms became available after initial init
+            this.setupProviderActions();
             this.debouncedReconcile();
         });
 
@@ -170,12 +172,12 @@ export class FileTransferService {
                     const end = Math.min(start + this.CHUNK_SIZE, fullBuffer.length);
                     const chunk = fullBuffer.slice(start, end);
                     
-                    // Bundle metadata with chunk data in a single payload
+                    // Convert Uint8Array to Array for JSON-safe Trystero transport
                     await actions.sendChunk({ 
                         hash, 
                         index: i, 
                         total: totalChunks,
-                        chunk
+                        chunk: Array.from(chunk)
                     }, peerId);
                 }
             } catch (e) {
@@ -191,12 +193,15 @@ export class FileTransferService {
             return; 
         }
 
-        const { hash, index, total, chunk } = payload;
+        const { hash, index, total, chunk: rawChunk } = payload;
         
-        if (!hash || !chunk) {
+        if (!hash || !rawChunk) {
             logger.warn(`[FileTransfer] Received malformed chunk from ${peerId} via ${strategyId}`);
             return;
         }
+
+        // Reconstruct Uint8Array from JSON-serialized Array
+        const chunk = new Uint8Array(rawChunk);
 
         // S3 fallback sends the whole file at once (index/total might be missing)
         if (index === undefined || total === undefined) {
