@@ -95,7 +95,7 @@ export class FileTransferService {
                 }
             }
 
-            const children = (node as any).children ? (node as any).children() : [];
+            const children = (node as any).children ? ((node as any).children() || []) : [];
             for (const child of children) {
                 processNode(child);
             }

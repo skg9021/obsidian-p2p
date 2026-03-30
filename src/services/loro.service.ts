@@ -344,8 +344,8 @@ export class LoroService {
                         await this.app.vault.createFolder(fullPath);
                     }
                     
-                    // Recursive walk: children() is a method
-                    const children = (node as any).children ? (node as any).children() : [];
+                    // Recursive walk: children() is a method and can return undefined
+                    const children = (node as any).children ? ((node as any).children() || []) : [];
                     for (const child of children) {
                         await processNode(child, fullPath);
                     }
