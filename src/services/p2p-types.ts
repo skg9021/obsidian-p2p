@@ -16,4 +16,11 @@ export interface PeerState {
     [key: string]: any;
 }
 
+export interface FileMetadata {
+    hash: string;
+    size: number;
+    type: string;
+    owners: string[]; // Loro Peer IDs that have this file
+}
+
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

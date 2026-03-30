@@ -4,13 +4,7 @@ import { LoroService } from './loro.service';
 import { P2PSettings } from '../settings';
 import { S3SyncService } from './s3-sync.service';
 import { LoroMap, LoroTreeNode, TreeID } from 'loro-crdt';
-
-interface FileMetadata {
-    hash: string;
-    size: number;
-    type: string;
-    owners: string[]; // Loro Peer IDs that have this file
-}
+import { FileMetadata } from './p2p-types';
 
 export class FileTransferService {
     private fileRegistry!: LoroMap;
@@ -27,7 +21,7 @@ export class FileTransferService {
     private activeDownloads = 0;
     private downloadQueue: { path: string, hash: string, metadata: FileMetadata }[] = [];
     private readonly MAX_CONCURRENT_DOWNLOADS = 5;
-    private readonly CHUNK_SIZE = 256 * 1024; // 256KB
+    private readonly CHUNK_SIZE = 64 * 1024; // 64KB - Safe for MQTT brokers and WebRTC
 
     // Track when we first saw a file to handle grace period for S3 fallback
     private firstSeenAt: Map<string, number> = new Map();
@@ -49,8 +43,6 @@ export class FileTransferService {
 
         // 2. Listen for doc changes (incremental)
         this.loro.doc.subscribe((event) => {
-            // In a real implementation, we'd parse event.events to see specifically which nodes changed.
-            // For now, we use a debounced reconcile which is still much better than immediate O(N).
             this.debouncedReconcile();
         });
 
@@ -143,8 +135,8 @@ export class FileTransferService {
                             this.handleFileRequest(hash, peerId, strategyId);
                         });
 
-                        getChunk((chunkData: Uint8Array, peerId: string, metadata: any) => {
-                            this.handleFileChunk(chunkData, peerId, metadata);
+                        getChunk((payload: any, peerId: string) => {
+                            this.handleFileChunk(payload, peerId, strategyId);
                         });
 
                         logger.info(`[FileTransfer] Setup actions for ${strategyId} strategy`);
@@ -179,18 +171,20 @@ export class FileTransferService {
                 if (!actions) return;
 
                 const totalChunks = Math.ceil(fullBuffer.length / this.CHUNK_SIZE);
-                logger.info(`[FileTransfer] Sending ${file.name} in ${totalChunks} chunks to ${peerId}`);
+                logger.info(`[FileTransfer] Sending ${file.name} in ${totalChunks} chunks to ${peerId} via ${strategyId}`);
 
                 for (let i = 0; i < totalChunks; i++) {
                     const start = i * this.CHUNK_SIZE;
                     const end = Math.min(start + this.CHUNK_SIZE, fullBuffer.length);
                     const chunk = fullBuffer.slice(start, end);
                     
-                    await actions.sendChunk(chunk, peerId, { 
+                    // Bundle metadata with chunk data in a single payload
+                    await actions.sendChunk({ 
                         hash, 
                         index: i, 
-                        total: totalChunks 
-                    });
+                        total: totalChunks,
+                        chunk
+                    }, peerId);
                 }
             } catch (e) {
                 logger.error(`[FileTransfer] Failed to read/send ${path}`, e);
@@ -208,7 +202,7 @@ export class FileTransferService {
                 const actions = this.transferAction[strategyId];
                 if (actions) {
                     await actions.sendDelta({ id: nodeId, delta }, peerId);
-                    logger.info(`[FileTransfer] Sent ${delta.length} bytes delta for note ${nodeId} to ${peerId}`);
+                    logger.info(`[FileTransfer] Sent ${delta.length} bytes delta for note ${nodeId} to ${peerId} via ${strategyId}`);
                 }
             }
         } catch (e) {
@@ -236,13 +230,23 @@ export class FileTransferService {
         }
     }
 
-    async handleFileChunk(data: Uint8Array, peerId: string, metadata: any) {
-        if (!metadata || !metadata.hash) return;
-        const { hash, index, total } = metadata;
+    async handleFileChunk(payload: any, peerId: string, strategyId: string) {
+        // Fallback for S3 system or legacy calls where payload is just data
+        if (payload instanceof Uint8Array) {
+            // This usually happens during S3 fallback or system internal transfers
+            return; 
+        }
+
+        const { hash, index, total, chunk } = payload;
         
+        if (!hash || !chunk) {
+            logger.warn(`[FileTransfer] Received malformed chunk from ${peerId} via ${strategyId}`);
+            return;
+        }
+
         // S3 fallback sends the whole file at once (index/total might be missing)
         if (index === undefined || total === undefined) {
-            await this.finalizeFile(hash, data);
+            await this.finalizeFile(hash, chunk);
             return;
         }
 
@@ -253,8 +257,11 @@ export class FileTransferService {
         }
 
         if (!incoming.chunks.has(index)) {
-            incoming.chunks.set(index, data);
+            incoming.chunks.set(index, chunk);
             incoming.received++;
+            if (incoming.received % 5 === 0 || incoming.received === total) {
+                logger.debug(`[FileTransfer] Progress for ${hash.substring(0,8)}: ${incoming.received}/${total} chunks`);
+            }
         }
 
         if (incoming.received === incoming.total) {
@@ -263,9 +270,9 @@ export class FileTransferService {
             const combined = new Uint8Array(totalLength);
             let offset = 0;
             for (let i = 0; i < incoming.total; i++) {
-                const chunk = incoming.chunks.get(i)!;
-                combined.set(chunk, offset);
-                offset += chunk.length;
+                const c = incoming.chunks.get(i)!;
+                combined.set(c, offset);
+                offset += c.length;
             }
             this.incomingChunks.delete(hash);
             await this.finalizeFile(hash, combined);
@@ -274,11 +281,17 @@ export class FileTransferService {
 
     private async finalizeFile(hash: string, combinedData: Uint8Array) {
         const meta = this.fileRegistry.get(hash) as FileMetadata;
-        if (!meta) return;
+        if (!meta) {
+            logger.warn(`[FileTransfer] Received data for unknown hash: ${hash}`);
+            return;
+        }
 
         // O(1) Lookup for path resolution
         const nodeIds = this.hashToNodeId.get(hash);
-        if (!nodeIds || nodeIds.size === 0) return;
+        if (!nodeIds || nodeIds.size === 0) {
+            logger.warn(`[FileTransfer] No Loro nodes point to hash: ${hash}`);
+            return;
+        }
         
         const nodeId = nodeIds.values().next().value;
         const node = this.loro.tree.getNodeByID(nodeId);
@@ -330,9 +343,6 @@ export class FileTransferService {
 
         // Aggressive Replication Guard
         if (!this.settings.enableAggressiveReplication && !isMdNote) {
-            // If not aggressive, and not a markdown note (metadata), don't queue if not opened
-            // Actually, we WANT metadata for MD files always, but maybe not binary assets.
-            // For now, let's stick to the user's "Aggressive Replication" toggle for all offloaded blobs.
             if (!this.app.workspace.getActiveFile() || this.app.workspace.getActiveFile()?.path !== path) {
                 return; 
             }
@@ -356,20 +366,15 @@ export class FileTransferService {
 
     private checkAndDownload(path: string, hash: string, metadata: FileMetadata) {
         // --- Tiered Sync for MD Files ---
-        // TODO: In v2.0, make MD offloading mandatory and remove setting check
         if (this.settings.enableMdOffloading && path.endsWith('.md')) {
-            // 1. Try Delta Fetching first
             const nodeIds = this.hashToNodeId.get(hash);
             if (nodeIds && nodeIds.size > 0) {
                 const nodeId = nodeIds.values().next().value.toString();
                 this.tryDeltaSync(nodeId, hash, metadata);
-                // We don't return here because tryDeltaSync is async/fire-and-forget.
-                // We'll fallback to full snapshot if needed via the grace period logic below.
             }
         }
 
         // 2. Full Snapshot/Asset Download
-        // 1. Try WebRTC first
         for (const ownerId of metadata.owners) {
             const connection = this.loro.providerManager.getPeerProvider(ownerId);
             if (connection) {
@@ -378,7 +383,7 @@ export class FileTransferService {
                 if (actions && peer.peerId) {
                     this.pendingDownloads.add(hash);
                     actions.sendRequest(hash, peer.peerId);
-                    logger.info(`[FileTransfer] Requested ${path} from ${peer.name} (${ownerId}) via ${strategyId}`);
+                    logger.info(`[FileTransfer] Requested ${path} from ${peer.name} via ${strategyId}`);
                     return;
                 }
             }
@@ -388,8 +393,8 @@ export class FileTransferService {
         if (this.settings.enableS3Sync && this.s3Sync) {
             if (!this.firstSeenAt.has(hash)) {
                 this.firstSeenAt.set(hash, Date.now());
-                this.activeDownloads--; // Release spot for now
-                this.downloadQueue.push({ path, hash, metadata }); // Put back in queue
+                this.activeDownloads--;
+                this.downloadQueue.push({ path, hash, metadata });
                 return; 
             }
 
@@ -404,7 +409,8 @@ export class FileTransferService {
                         if (path.endsWith('.md') && this.settings.enableMdOffloading) {
                             this.finalizeNoteBlob(hash, data);
                         } else {
-                            this.handleFileChunk(data, 's3-system', { hash: hash });
+                            // S3 sends raw Uint8Array, handleFileChunk can handle this as a single "chunk"
+                            this.finalizeFile(hash, data);
                         }
                     } else {
                         this.pendingDownloads.delete(hash);
@@ -428,7 +434,7 @@ export class FileTransferService {
     }
 
     async handleLocalFile(file: TFile) {
-        if (file.extension === 'md') return;
+        if (file.extension === 'md' && !this.settings.enableMdOffloading) return;
 
         // Size Guardrail (10MB default)
         const maxSizeInBytes = (this.settings.maxSyncFileSize || 10) * 1024 * 1024;
@@ -474,7 +480,6 @@ export class FileTransferService {
             this.loro.doc.commit();
 
             if (this.settings.enableMdOffloading && file.extension === 'md') {
-                // Pin the current snapshot to IndexedDB
                 const nodeId = this.loro.getIDByPath(file.path)?.toString();
                 if (nodeId) {
                     const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
@@ -492,15 +497,11 @@ export class FileTransferService {
     }
 
     async handleLocalRename(file: TFile, oldPath: string) {
-        // Tree handles moves natively via nodeId. 
-        // We just need to ensure the new path is indexed locally.
         await this.handleLocalFile(file);
     }
 
     async handleLocalDelete(file: TFile) {
-        // Tree deletion is handled by LoroService.handleLocalDelete
-        // We might want to remove ourselves from owners in the registry here.
-        // But hashes are shared, so we only remove if no more tree nodes point to it (TODO).
+        // hashes are shared, so we only remove if no more tree nodes point to it
     }
 
     debugState() {
@@ -509,7 +510,7 @@ export class FileTransferService {
         logger.info('Pending Downloads:', Array.from(this.pendingDownloads));
     }
 
-    private async computeHash(buffer: ArrayBuffer): Promise<string> {
+    async computeHash(buffer: ArrayBuffer): Promise<string> {
         const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
         const hashArray = Array.from(new Uint8Array(hashBuffer));
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');

@@ -77,3 +77,6 @@ S3-compatible storage is used for durable full-state snapshots and binary asset 
 1. Fix restart server to make sure server can be restarted, in case there are any issues.
 2. If server/host is not up and IP is added on client, client keep on retrying at a constant frequency, there should be exponential backoff.
 3. There should be find server option for client, to try connecting to host/server. This is useful specifically if client goes in exponential backoff.
+
+### Networking
+1. **MQTT as Signal-Only**: Refactor MQTT strategy to act solely as a signaling layer (discovery/signaling) for WebRTC, moving all binary and CRDT data transfer to direct P2P connections or dedicated relays where possible.
