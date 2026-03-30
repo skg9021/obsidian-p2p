@@ -119,7 +119,7 @@ export class FileTransferService {
                     if (metadata) {
                         this.queueDownload(path, hash, metadata, true); // Force bypass owners
                     } else {
-                        // Metadata missing: Ask peers for it (will eventually trigger queueDownload)
+                        // Metadata missing: Ask peers for it actively
                         this.requestMetadata(hash);
                     }
                 }
@@ -139,23 +139,24 @@ export class FileTransferService {
         this.processQueue();
     }
 
-    setupProviderActions() {
-        const strategies = this.loro.providerManager.getStrategies();
-
-        strategies.forEach((strategy: any) => {
+    private setupProviderActions() {
+        this.loro.providerManager.getStrategies().forEach(strategy => {
+            const p = strategy.provider;
             const strategyId = strategy.id;
-            const provider = strategy.provider; // LoroProvider
-
-            if (provider && provider.room) {
+            
+            if (p && p.room) {
                 if (!this.transferAction[strategyId]) {
                     try {
-                        const room = provider.room;
+                        const room = p.room;
                         const [sendRequest, getRequest] = room.makeAction('f-req');
                         const [sendChunk, getChunk] = room.makeAction('f-data');
-                        const [sendComplete, getComplete] = room.makeAction('f-done');
+                        
+                        // Metadata Probing
+                        const [sendMetaReq, getMetaReq] = room.makeAction('f-meta-req');
+                        const [sendMetaRes, getMetaRes] = room.makeAction('f-meta-res');
 
                         this.transferAction[strategyId] = { 
-                            sendRequest, sendChunk, sendComplete
+                            sendRequest, sendChunk, sendMetaReq, sendMetaRes 
                         };
 
                         getRequest(async (hash: string, peerId: string) => {
@@ -166,7 +167,26 @@ export class FileTransferService {
                             this.handleFileChunk(payload, peerId, strategyId);
                         });
 
-                        logger.info(`[FileTransfer] Setup actions for ${strategyId} strategy`);
+                        getMetaReq((hash: string, peerId: string) => {
+                            const meta = this.fileRegistry.get(hash) as any;
+                            if (meta) {
+                                sendMetaRes(meta.toJSON ? meta.toJSON() : meta, peerId);
+                            }
+                        });
+
+                        getMetaRes((meta: FileMetadata, peerId: string) => {
+                            if (meta && meta.hash) {
+                                const existing = this.fileRegistry.get(meta.hash);
+                                if (!existing) {
+                                    this.fileRegistry.set(meta.hash, meta);
+                                    this.loro.doc.commit();
+                                    this.debouncedReconcile();
+                                    logger.info(`[FileTransfer] Resolved missing metadata for ${meta.hash.substring(0,8)} via peer ${peerId}`);
+                                }
+                            }
+                        });
+
+                        logger.info(`[FileTransfer] Setup actions for ${strategyId}`);
                     } catch (e) {
                         logger.error(`[FileTransfer] Failed to setup actions for ${strategyId}`, e);
                     }
@@ -561,8 +581,17 @@ export class FileTransferService {
     }
 
     private async requestMetadata(hash: string) {
-        // Metadata is primarily populated by Loro's CRDT replication of the file-registry map.
-        // This method serves as a hook for future active metadata polling if needed.
-        logger.debug(`[FileTransfer] Metadata missing for ${hash}, waiting for Loro sync.`);
+        // Debounce probing to avoid network storm
+        const lastProbe = this.firstSeenAt.get(hash) || 0;
+        if (Date.now() - lastProbe < 5000) return; 
+        this.firstSeenAt.set(hash, Date.now());
+
+        logger.debug(`[FileTransfer] Probing peers for missing metadata: ${hash.substring(0, 8)}`);
+        
+        Object.values(this.transferAction).forEach(actions => {
+            if (actions.sendMetaReq) {
+                actions.sendMetaReq(hash);
+            }
+        });
     }
 }

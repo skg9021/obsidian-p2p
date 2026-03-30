@@ -299,45 +299,81 @@ export class LoroService {
     }
 
     public getOrCreateNode(path: string, isFolder: boolean, hash?: string): LoroTreeNode | undefined {
-        // Use local cache for fast lookup during vault interaction
+        if (!this.tree) return undefined;
+        
+        // 1. Try Cache First for performance
         const cachedId = this.localPathCache.get(path);
+        let node: LoroTreeNode | undefined;
+
         if (cachedId) {
-            const node = this.tree.getNodeByID(cachedId);
-            if (node && hash) {
-                node.data.set('hash', hash);
+            node = this.tree.getNodeByID(cachedId);
+        }
+
+        // 2. Deep Search if Cache Cold (e.g., after restart before full scan)
+        if (!node) {
+            node = this.findNodeByPath(path);
+            if (node) {
+                this.localPathCache.set(path, node.id);
             }
-            return node;
         }
 
-        // Fallback or NEW creation
-        const parts = path.split('/');
-        const name = parts.pop()!;
-        let parentId: TreeID | undefined = undefined;
+        // 3. Create Node if still missing
+        if (!node) {
+            const parts = path.split('/');
+            const name = parts.pop() || 'unnamed';
+            let parentId: TreeID | undefined = undefined;
 
-        if (parts.length > 0) {
-            const parentPath = parts.join('/');
-            const parentNode = this.getOrCreateNode(parentPath, true);
-            if (parentNode) parentId = parentNode.id;
+            if (parts.length > 0) {
+                const parentPath = parts.join('/');
+                const parentNode = this.getOrCreateNode(parentPath, true);
+                if (parentNode) {
+                    parentId = parentNode.id;
+                }
+            }
+
+            node = this.tree.createNode(parentId);
+            const data = node.data;
+            data.set('name', name);
+            data.set('type', isFolder ? 'folder' : 'file');
+            
+            // Back-fill cache
+            this.localPathCache.set(path, node.id);
         }
 
-        const node = this.tree.createNode(parentId);
+        // 4. Update state
         const data = node.data;
-        data.set('name', name);
-        data.set('type', isFolder ? 'folder' : 'file');
-        if (hash) {
+        if (hash && data.get('hash') !== hash) {
             data.set('hash', hash);
         }
-        
-        if (!isFolder && !hash) {
-            // TODO: In v2.0, enforce MD offloading by default (remove settings check)
+
+        if (!isFolder && !data.get('content')) {
             if (!this.settings.enableMdOffloading || !path.endsWith('.md')) {
                 data.setContainer('content', new LoroTextClass());
             }
         }
 
-        // Add to local cache immediately so we don't recreate it
-        this.localPathCache.set(path, node.id);
         return node;
+    }
+
+    private findNodeByPath(path: string): LoroTreeNode | undefined {
+        if (!this.tree) return undefined;
+        const parts = path.split('/');
+        
+        const search = (nodes: any[], depth: number): LoroTreeNode | undefined => {
+            const targetName = parts[depth];
+            for (const node of nodes) {
+                if (node.data.get('name') === targetName) {
+                    if (depth === parts.length - 1) return node;
+                    const children = node.children ? (node.children() || []) : [];
+                    const found = search(children, depth + 1);
+                    if (found) return found;
+                }
+            }
+            return undefined;
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        return search(roots, 0);
     }
 
     handleLocalDelete(file: TAbstractFile) {
