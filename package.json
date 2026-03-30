@@ -16,7 +16,7 @@
     "@codemirror/state": "^6.5.4",
     "@codemirror/view": "^6.39.15",
     "@types/jest": "^30.0.0",
-    "@types/node": "^16.11.6",
+    "@types/node": "^24.0.0",
     "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.1",
     "@typescript-eslint/eslint-plugin": "5.29.0",
@@ -42,5 +42,8 @@
     "qrcode": "^1.5.4",
     "trystero": "^0.22.0",
     "ws": "^8.19.0"
+  },
+  "engines": {
+    "node": ">=24.0.0"
   }
 }

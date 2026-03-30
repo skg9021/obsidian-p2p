@@ -1,0 +1,33 @@
+name: CI Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          cache: "npm"
+
+      - name: Cache Loro WASM
+        uses: actions/cache@v3
+        with:
+          path: .cache/loro-wasm
+          key: ${{ runner.os }}-loro-wasm-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-loro-wasm-
+
+      - name: Build and Test
+        run: |
+          npm ci
+          npm run build
+          npm run test
