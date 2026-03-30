@@ -70,20 +70,24 @@ export class LoroProvider {
             this.log(`Imported snapshot from ${peerId} (${data.byteLength} bytes)`);
         });
 
-        getNoteUpdate((payload: NoteUpdatePayload, peerId: string) => {
+        // IMPORTANT: Trystero JSON-serializes object payloads, which mangles Uint8Array
+        // into plain objects like {"0":1,"1":2,...}. We must reconstruct Uint8Array on receive
+        // and convert to Array<number> on send (see broadcastNoteUpdate, requestNoteSync, etc.)
+
+        getNoteUpdate((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-            this.onNoteUpdateCallback(payload.nodeId, payload.update);
+            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
-        getNoteSyncReq((payload: NoteSyncRequestPayload, peerId: string) => {
+        getNoteSyncReq((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteSyncReqCallback) return;
-            this.onNoteSyncReqCallback(payload.nodeId, payload.vv, peerId);
+            this.onNoteSyncReqCallback(payload.nodeId, new Uint8Array(payload.vv), peerId);
         });
 
-        getNoteSyncRes((payload: NoteUpdatePayload, peerId: string) => {
+        getNoteSyncRes((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
             // A sync response is just a large update (delta)
-            this.onNoteUpdateCallback(payload.nodeId, payload.update);
+            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
         getPresence((data: any, peerId: string) => {
@@ -190,21 +194,23 @@ export class LoroProvider {
 
     public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
         if (this.isDestroyed) return;
-        this.sendNoteUpdate({ nodeId, update });
+        // Convert Uint8Array to plain Array for JSON-safe Trystero transport
+        this.sendNoteUpdate({ nodeId, update: Array.from(update) });
     }
 
     public requestNoteSync(nodeId: string, vv: Uint8Array, targetPeerId?: string) {
         if (this.isDestroyed) return;
+        const payload = { nodeId, vv: Array.from(vv) };
         if (targetPeerId) {
-            this.sendNoteSyncReq({ nodeId, vv }, targetPeerId);
+            this.sendNoteSyncReq(payload, targetPeerId);
         } else {
-            this.sendNoteSyncReq({ nodeId, vv });
+            this.sendNoteSyncReq(payload);
         }
     }
 
     public sendNoteSyncResponse(nodeId: string, update: Uint8Array, targetPeerId: string) {
         if (this.isDestroyed) return;
-        this.sendNoteSyncRes({ nodeId, update }, targetPeerId);
+        this.sendNoteSyncRes({ nodeId, update: Array.from(update) }, targetPeerId);
     }
 
     /**
