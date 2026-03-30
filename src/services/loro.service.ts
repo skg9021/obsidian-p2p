@@ -604,4 +604,39 @@ export class LoroService {
     get peerId(): string {
         return this.doc.peerIdStr;
     }
+
+    /**
+     * Recursively dumps the Loro Tree structure for debugging.
+     */
+    dumpTree(): string {
+        if (!this.tree) return 'Tree not initialized';
+        
+        const lines: string[] = ['--- Loro Tree Structure ---'];
+        
+        const processNode = (node: LoroTreeNode, depth: number) => {
+            const data = node.data;
+            const name = data.get('name') || 'unnamed';
+            const type = data.get('type') || 'unknown';
+            const hash = (data.get('hash') as string) || '';
+            const indent = '  '.repeat(depth);
+            
+            let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}`;
+            if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
+            line += ` (${node.id})`;
+            
+            lines.push(line);
+            
+            const children = node.children ? (node.children() || []) : [];
+            for (const child of children) {
+                processNode(child, depth + 1);
+            }
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        for (const root of roots) {
+            processNode(root, 0);
+        }
+        
+        return lines.join('\n');
+    }
 }

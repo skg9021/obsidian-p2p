@@ -561,6 +561,7 @@ export class FileTransferService {
         logger.info('--- FileTransferService State ---');
         logger.info('Loro PeerID:', this.loro.doc.peerIdStr);
         logger.info('Pending Downloads:', Array.from(this.pendingDownloads));
+        logger.info(this.loro.dumpTree());
     }
 
     private async repairRegistryEntry(path: string, hash: string) {

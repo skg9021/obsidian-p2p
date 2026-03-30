@@ -54,6 +54,19 @@ export default class P2PSyncPlugin extends Plugin {
             name: 'Open P2P History & Rooms',
             callback: () => this.activateView()
         });
+
+        this.addCommand({
+            id: 'p2p-dump-debug-state',
+            name: 'P2P: Dump Sync State & Loro Tree',
+            callback: () => {
+                if (this.fileTransfer) {
+                    this.fileTransfer.debugState();
+                    new Notice('P2P Sync State dumped to console (Ctrl+Shift+I)');
+                } else {
+                    new Notice('P2P Service not initialized yet.');
+                }
+            }
+        });
         performance.mark('p2p-commands-added');
 
         // 2. Settings Tab
@@ -204,6 +217,9 @@ export default class P2PSyncPlugin extends Plugin {
         this.configSharing = new ConfigSharingService(this.loroService, this.security, this.settings, this.saveSettings.bind(this));
         this.s3Sync = new S3SyncService(this.settings, this.loroService, this.security, this.leaderElection);
         this.fileTransfer = new FileTransferService(this.app, this.loroService, this.settings, this.s3Sync);
+
+        // Expose for console debugging
+        (window as any).p2p = this.fileTransfer;
 
         await this.loroService.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
         
