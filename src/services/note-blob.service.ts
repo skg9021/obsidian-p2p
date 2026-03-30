@@ -71,8 +71,8 @@ export class NoteBlobService {
         if (this.mainPeerId) {
             try {
                 // @ts-ignore - setPeerId is available in modern Loro-WASM
-                if (doc.setPeerId) doc.setPeerId(this.mainPeerId);
-                else if (doc.set_peer_id) doc.set_peer_id(this.mainPeerId);
+                if ((doc as any).setPeerId) (doc as any).setPeerId(this.mainPeerId);
+                else if ((doc as any).set_peer_id) (doc as any).set_peer_id(this.mainPeerId);
             } catch (e) {
                 logger.warn('[NoteBlob] Could not set stable PeerID on note doc', e);
             }
