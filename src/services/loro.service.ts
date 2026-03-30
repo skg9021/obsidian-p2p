@@ -345,8 +345,11 @@ export class LoroService {
             data.set('hash', hash);
         }
 
+        // Only create LoroText for MD files if offloading is off, or folders/others don't need it.
+        // Binary assets should NOT have a LoroText container as it causes blank file writes.
         if (!isFolder && !data.get('content')) {
-            if (!this.settings.enableMdOffloading || !path.endsWith('.md')) {
+            const isMd = path.toLowerCase().endsWith('.md');
+            if (isMd && !this.settings.enableMdOffloading) {
                 data.setContainer('content', new LoroTextClass());
             }
         }
@@ -487,10 +490,16 @@ export class LoroService {
                 newNodePathCache.set(fullPath, node.id.toString());
 
                 if (type === 'file') {
+                    // Safety: LoroService ONLY handles Markdown file content.
+                    // Binary assets (.png, .jpg, etc) are handled by FileTransferService.
+                    if (!fullPath.toLowerCase().endsWith('.md')) {
+                        return;
+                    }
+
                     let content = '';
                     const hash = data.get('hash') as string;
 
-                    if (this.settings.enableMdOffloading && fullPath.endsWith('.md')) {
+                    if (this.settings.enableMdOffloading) {
                         if (!hash) return; // Wait for hash to appear
                         const snapshot = await this.noteBlobService.loadFromDisk(hash);
                         if (snapshot) {
@@ -503,8 +512,13 @@ export class LoroService {
                         }
                     } else {
                         const loroText = data.get('content') as LoroText;
+                        // Avoid writing blank files if loroText is missing or truly empty on a new file
                         if (!loroText) return;
                         content = loroText.toString();
+                        if (content === '' && !this.app.vault.getAbstractFileByPath(fullPath)) {
+                            // Defer creating a brand new file if it's currently empty (might be waiting for sync)
+                            return; 
+                        }
                     }
 
                     const file = this.app.vault.getAbstractFileByPath(fullPath);
@@ -692,67 +706,78 @@ export class LoroService {
         if (!this.tree) return;
         
         const processLevel = (nodes: LoroTreeNode[]) => {
-            const nameGroups = new Map<string, LoroTreeNode[]>();
+            // --- Phase 1: Folder-Wide Silent Deduplication ---
+            // We check EVERYTHING at this level. If two nodes have the same hash, 
+            // they are the same file, even if they have different names right now 
+            // (e.g. one is a conflict file we created earlier).
+            const hashToWinner = new Map<string, LoroTreeNode>();
             
-            for (const node of nodes) {
+            // Sort nodes by TreeID for deterministic winner selection
+            const sortedNodes = [...nodes].sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
+            const survivors: LoroTreeNode[] = [];
+
+            for (const node of sortedNodes) {
+                const hash = node.data.get('hash') as string;
+                if (hash) {
+                    if (hashToWinner.has(hash)) {
+                        logger.info(`[P2P Loro] Healing sync: Merging identical files via hash ${hash.substring(0, 8)}`);
+                        this.tree.delete(node.id.toString() as any);
+                        continue; 
+                    } else {
+                        hashToWinner.set(hash, node);
+                    }
+                }
+                survivors.push(node);
+            }
+
+            // --- Phase 2: Name Collision Grouping ---
+            const nameGroups = new Map<string, LoroTreeNode[]>();
+            for (const node of survivors) {
                 const name = node.data.get('name') as string || 'unnamed';
                 if (!nameGroups.has(name)) nameGroups.set(name, []);
                 nameGroups.get(name)!.push(node);
             }
 
             for (const [name, group] of nameGroups.entries()) {
-                // Sort nodes by TreeID for deterministic ordering (PeerID:Counter)
-                group.sort((a, b) => a.id.toString().localeCompare(b.id.toString()));
-
-                // --- Phase 1: Silent Hash Deduplication ---
-                // If nodes have the same name and the same content hash, they represent the same file.
-                // We keep only the first one (the winner) and delete the others.
-                const hashToWinner = new Map<string, LoroTreeNode>();
-                const survivingGroup: LoroTreeNode[] = [];
-
-                for (const node of group) {
-                    const hash = node.data.get('hash') as string;
-                    if (hash) {
-                        if (hashToWinner.has(hash)) {
-                            logger.info(`[P2P Loro] Silent deduplication: Removing redundant node for ${name} (identical hash: ${hash.substring(0, 8)})`);
-                            this.tree.delete(node.id.toString() as any);
-                            continue; // Skip this node, it was deleted
-                        } else {
-                            hashToWinner.set(hash, node);
-                        }
-                    }
-                    survivingGroup.push(node);
+                // HASH-WAIT GUARD: Wait for all siblings to have hashes before renaming
+                const allHashesReady = group.every(n => n.data.get('hash') !== undefined);
+                if (!allHashesReady) {
+                    logger.debug(`[P2P Loro] Deferring conflict resolution for ${name} - waiting for all hashes.`);
+                    continue; 
                 }
 
-                // --- Phase 2: Human-Friendly Renaming ---
-                // All remaining nodes in survivingGroup have different hashes but share the same name.
-                if (survivingGroup.length > 1) {
-                    // First one keeps the name (index 0 is the winner)
-                    for (let i = 1; i < survivingGroup.length; i++) {
-                        const node = survivingGroup[i];
+                if (group.length > 1) {
+                    // Index 0 is the winner, keep its name.
+                    for (let i = 1; i < group.length; i++) {
+                        const node = group[i];
                         const nodeIdStr = node.id.toString();
-                        const peerId = nodeIdStr.split(':')[0] || 'unknown';
-                        
-                        // Use peer metadata name (e.g. "Macbook") for a friendly suffix
+                        const peerId = nodeIdStr.split(/[at:@]/)[0] || 'unknown'; // Handle various ID formats
                         const peerName = this.peerMetadataMap.get(peerId) as string || peerId.substring(0, 6);
                         
-                        // Strip any existing conflict suffix to prevent nesting (Conflict - A) (Conflict - B)
-                        const baseName = name.replace(/ \(Conflict - [^)]+\)(?=\.[^.]+$|$)/, '');
-                        const extMatch = baseName.match(/\.[^.]+$/);
-                        const ext = extMatch ? extMatch[0] : '';
-                        const nameWithoutExt = baseName.replace(/\.[^.]+$/, '');
+                        // Robust Extension Handling
+                        const stripRegex = / \(Conflict - [^)]+\)/g;
+                        const baseName = name.replace(stripRegex, '');
+                        
+                        const lastDot = baseName.lastIndexOf('.');
+                        let nameWithoutExt = baseName;
+                        let ext = '';
+                        
+                        if (lastDot !== -1 && lastDot > 0) { // Avoid splitting hidden files like ".gitignore"
+                            nameWithoutExt = baseName.substring(0, lastDot);
+                            ext = baseName.substring(lastDot);
+                        }
                         
                         const newName = `${nameWithoutExt} (Conflict - ${peerName})${ext}`;
                         
                         if (node.data.get('name') !== newName) {
-                            logger.warn(`[P2P Loro] Semantic conflict resolved: ${name} -> ${newName} for node ${node.id}`);
+                            logger.warn(`[P2P Loro] Semantic conflict resolved: ${name} -> ${newName}`);
                             node.data.set('name', newName);
                         }
                     }
                 }
                 
                 // Recurse into children of surviving nodes
-                for (const node of survivingGroup) {
+                for (const node of survivors) {
                     const children = (node as any).children ? ((node as any).children() || []) : [];
                     if (children.length > 0) processLevel(children);
                 }
