@@ -1,4 +1,4 @@
-import { App, Notice, TAbstractFile, Events } from 'obsidian';
+import { App, Notice, TAbstractFile, Events, Plugin } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
 import { logger } from './logger.service';
 import { P2PSettings } from '../settings';
@@ -34,6 +34,7 @@ export class LoroService {
 
     constructor(
         private app: App, 
+        private plugin: Plugin,
         private settings: P2PSettings,
         private events: Events
     ) {
@@ -58,7 +59,7 @@ export class LoroService {
 
             // 2. Initialize Sync Layer (Still needs NoteBlob for disk I/O)
             this.sync = new VaultSyncService(
-                this.app, this.settings, this.core, this.index, 
+                this.app, this.plugin, this.settings, this.core, this.index, 
                 this.conflict, noteBlobService, 
                 { LoroText: loro.LoroText }
             );

@@ -10,14 +10,16 @@ export class ConflictResolver {
 
     /**
      * Deterministically resolves name collisions in the Loro Tree.
-     * 1. Silent Deduplication: Merges nodes with the same name AND same hash.
-     * 2. Friendly Renaming: Renames nodes with different hashes using device names.
+     * Phase 1: Folder Evacuation (Top-Down)
+     * Phase 2: File Deduplication (Bottom-Up)
      */
     public async resolveSemanticConflicts() {
         if (!this.core.tree) return;
         
-        const processLevel = (nodes: LoroTreeNode[]) => {
-            // 1. Group by Path (Normalized) -> Map<name, LoroTreeNode[]>
+        logger.info('[ConflictResolver] Starting high-fidelity reconciliation...');
+
+        const processLevel = async (nodes: LoroTreeNode[]) => {
+            // Group by name for collision detection
             const nameGroups = new Map<string, LoroTreeNode[]>();
             
             for (const node of nodes) {
@@ -31,92 +33,93 @@ export class ConflictResolver {
                 nameGroups.get(name)!.push(node);
             }
 
-            // 2. Resolve collisions in each group
             for (const [originalName, group] of nameGroups.entries()) {
                 if (group.length <= 1) {
-                    // No collision, just recurse
-                    this.recurse(group[0], processLevel);
+                    await this.recurse(group[0], processLevel);
                     continue;
                 }
 
-                // Deterministic Winner Selection:
-                // Sort by: 1. lamport (desc), 2. peer_id (desc)
+                logger.debug(`[ConflictResolver] Collision detected at "${originalName}" (${group.length} nodes)`);
+
+                // Pick deterministic winner: Lowest Lamport, then Alphanumeric PeerID
                 const sortedGroup = [...group].sort((a, b) => {
                     const metaA = this.core.vaultRegistry.get(a.id.toString()) as any;
                     const metaB = this.core.vaultRegistry.get(b.id.toString()) as any;
-                    
                     const lampA = metaA?.lamport || 0;
                     const lampB = metaB?.lamport || 0;
-                    
-                    if (lampA !== lampB) return lampB - lampA; 
-                    
-                    const peerA = metaA?.peer_id || '';
-                    const peerB = metaB?.peer_id || '';
-                    return peerB.localeCompare(peerA);
+                    if (lampA !== lampB) return lampA - lampB; 
+                    return (metaA?.peer_id || '').localeCompare(metaB?.peer_id || '');
                 });
 
                 const winner = sortedGroup[0];
-                const winnerMeta = this.core.vaultRegistry.get(winner.id.toString()) as any;
-                const winnerHash = winnerMeta?.hash;
+                const winnerId = winner.id.toString();
+                const winnerMeta = this.core.vaultRegistry.get(winnerId) as any;
+                const isFolder = winnerMeta?.type === 'folder';
 
-                // Process Losers
                 for (let i = 1; i < sortedGroup.length; i++) {
                     const loser = sortedGroup[i];
                     const loserId = loser.id.toString();
                     const loserMeta = this.core.vaultRegistry.get(loserId) as any;
-                    
                     if (!loserMeta) continue;
 
-                    // --- Phase 1: Silent Deduplication (Identical Content) ---
-                    if (winnerHash && loserMeta.hash === winnerHash) {
-                        logger.info(`[ConflictResolver] Silent Merge: ${originalName} (Hash match)`);
-                        this.core.tree.delete(loserId as any);
+                    // Yield to UI thread to prevent freezing
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+
+                    // --- PASS 1: FOLDER EVACUATION ---
+                    if (isFolder && loserMeta.type === 'folder') {
+                        logger.debug(`[ConflictResolver] Folder Evacuation: Merging ${loserId} into ${winnerId}`);
+                        const children = (loser as any).children ? ((loser as any).children() || []) : [];
+                        for (const child of children) {
+                            this.core.tree.move(child.id, winner.id);
+                        }
+                        this.core.tree.delete(loser.id);
                         this.core.vaultRegistry.delete(loserId);
                         continue;
                     }
 
-                    // --- Phase 2: Conflict Naming (Divergent Content) ---
-                    const peerId = loserMeta.peer_id || 'unknown';
-                    const peerName = (this.core.presenceMap.get(peerId) as string) || 'Unknown';
-                    const conflictSuffix = ` (Conflict - ${peerName}@${peerId.substring(0, 4)})`;
+                    // --- PASS 2: FILE DEDUPLICATION (HASH) ---
+                    if (!isFolder && loserMeta.type === 'file') {
+                        if (winnerMeta?.hash && loserMeta.hash === winnerMeta.hash) {
+                            logger.info(`[ConflictResolver] Silent Merge: "${originalName}" (Identical Hashes)`);
+                            this.core.tree.delete(loser.id);
+                            this.core.vaultRegistry.delete(loserId);
+                            continue;
+                        }
 
-                    const lastDot = originalName.lastIndexOf('.');
-                    let nameWithoutExt = originalName;
-                    let ext = '';
-                    if (lastDot !== -1 && lastDot > 0) {
-                        nameWithoutExt = originalName.substring(0, lastDot);
-                        ext = originalName.substring(lastDot);
+                        // Divergent Content -> Rename
+                        const peerId = loserMeta.peer_id || 'unknown';
+                        const peerName = (this.core.presenceMap.get(peerId) as any)?.name || 'Unknown';
+                        const conflictSuffix = ` (Conflict - ${peerName}@${peerId.substring(0, 4)})`;
+
+                        if (!originalName.includes(conflictSuffix)) {
+                            const lastDot = originalName.lastIndexOf('.');
+                            const nameNoExt = lastDot > 0 ? originalName.substring(0, lastDot) : originalName;
+                            const ext = lastDot > 0 ? originalName.substring(lastDot) : '';
+                            const newName = `${nameNoExt}${conflictSuffix}${ext}`;
+                            
+                            logger.warn(`[ConflictResolver] Conflict Rename: ${originalName} -> ${newName}`);
+                            this.core.vaultRegistry.set(loserId, { ...loserMeta, filename: newName });
+                        }
                     }
-
-                    // Check if name already has this exact suffix to avoid loops
-                    if (originalName.includes(conflictSuffix)) continue;
-
-                    const newName = `${nameWithoutExt}${conflictSuffix}${ext}`;
                     
-                    logger.warn(`[ConflictResolver] Collision: ${originalName} -> ${newName}`);
-                    this.core.vaultRegistry.set(loserId, {
-                        ...loserMeta,
-                        filename: newName
-                    });
-
-                    // Recurse into the winner and losers (losers are now uniquely named)
-                    this.recurse(loser, processLevel);
+                    await this.recurse(loser, processLevel);
                 }
                 
-                this.recurse(winner, processLevel);
+                await this.recurse(winner, processLevel);
             }
         };
 
         const roots = (this.core.tree as any).roots() || [];
-        processLevel(roots);
+        await processLevel(roots);
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        logger.info('[ConflictResolver] Reconciliation complete.');
     }
 
-    private recurse(node: LoroTreeNode, cb: (nodes: LoroTreeNode[]) => void) {
-        if (!node) return;
+    private async recurse(node: LoroTreeNode, cb: (nodes: LoroTreeNode[]) => Promise<void>) {
+        if (!node || node.isDeleted()) return;
         const children = (node as any).children ? ((node as any).children() || []) : [];
         if (children.length > 0) {
-            cb(children);
+            await cb(children);
         }
     }
 }

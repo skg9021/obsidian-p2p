@@ -143,7 +143,7 @@ export default class P2PSyncPlugin extends Plugin {
         const blobStorage = new IndexedDBBlobStorage();
         this.noteBlobService = new NoteBlobService(this.app, this.settings, this.events, blobStorage);
         this.providerManager = new ProviderManager(this.events);
-        this.loroService = new LoroService(this.app, this.settings, this.events);
+        this.loroService = new LoroService(this.app, this, this.settings, this.events);
         this.syncOrchestrator = new SyncOrchestrator(
             this.loroService, 
             this.noteBlobService, 
@@ -296,6 +296,10 @@ export default class P2PSyncPlugin extends Plugin {
 
         // Expose for console debugging
         (window as any).p2p = this.fileTransfer;
+
+        // 2. Perform Eager Bootstrap (Index & Hash) BEFORE connecting to network
+        // This ensures all local files have hashes in the registry to prevent sync-conflicts.
+        await this.loroService.bootstrapGenesisVault();
 
         this.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
         

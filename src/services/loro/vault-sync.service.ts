@@ -1,4 +1,4 @@
-import { App, TFile, TAbstractFile, debounce, Notice } from 'obsidian';
+import { App, TFile, TAbstractFile, debounce, Notice, Plugin } from 'obsidian';
 import { LoroTreeNode, LoroText, LoroDoc } from 'loro-crdt';
 import { LoroCore } from './loro-core';
 import { TreeIndexService } from './tree-index.service';
@@ -14,6 +14,7 @@ export class VaultSyncService {
     public isRemoteUpdate: boolean = false;
     private checkpointTimers: Map<string, any> = new Map();
     private LoroTextClass: any;
+    private statusBar: HTMLElement | null = null;
 
     // Batching for local events
     private pendingLocalEvents: boolean = false;
@@ -24,6 +25,7 @@ export class VaultSyncService {
 
     constructor(
         private app: App,
+        private plugin: Plugin,
         private settings: P2PSettings,
         private core: LoroCore,
         private index: TreeIndexService,
@@ -223,7 +225,8 @@ export class VaultSyncService {
                 filename: name,
                 type: isFolder ? 'folder' : 'file',
                 peer_id: this.core.doc.peerIdStr,
-                lamport: Date.now() // Standard Loro doesn't expose raw ticks easily, using timestamp as proxy for now
+                lamport: Date.now(), // Standard Loro doesn't expose raw ticks easily, using timestamp as proxy for now
+                hash: hash || ''
             });
             
             this.index.updateCache(path, node.id.toString());
@@ -273,7 +276,7 @@ export class VaultSyncService {
     }
 
     public async bootstrapGenesisVault() {
-        logger.info('[VaultSync] Starting Genesis Bootstrap...');
+        logger.info('[VaultSync] Starting Genesis Bootstrap (Indexing & Hashing)...');
         
         // 1. Reset Local Mappings
         this.index.clearCache();
@@ -284,19 +287,49 @@ export class VaultSyncService {
         // Sort by path depth to ensure parents are created before children
         allFiles.sort((a, b) => a.path.split('/').length - b.path.split('/').length);
 
+        if (!this.statusBar) {
+            this.statusBar = this.plugin.addStatusBarItem();
+        }
+
+        let count = 0;
+        const total = allFiles.length;
+
         for (const file of allFiles) {
-            if (file.path === "/") continue; // Skip root
+            if (file.path === "/") continue; 
             
             // Check Exclusion List
             if (file.path.startsWith('.obsidian') || file.path.startsWith('.trash') || file.path.includes('.DS_Store')) {
                 continue;
             }
 
+            count++;
+            if (count % 50 === 0) {
+                this.statusBar.setText(`P2P Indexing: ${Math.round((count / total) * 100)}%`);
+                // Yield to UI thread occasionally
+                await new Promise(resolve => setTimeout(resolve, 0));
+            }
+
             const isFolder = file instanceof TFile ? false : true;
-            this.getOrCreateNode(file.path, isFolder);
+            let hash = '';
+            
+            if (!isFolder && file instanceof TFile) {
+                // Eager Hashing
+                try {
+                    const content = await this.app.vault.read(file);
+                    hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                } catch (e) {
+                    logger.warn(`Failed to hash ${file.path}:`, e);
+                }
+            }
+
+            this.getOrCreateNode(file.path, isFolder, hash);
         }
 
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        this.statusBar.setText('P2P Indexing: Complete');
+        setTimeout(() => this.statusBar?.remove(), 3000);
+        this.statusBar = null;
+        
         logger.info('[VaultSync] Genesis Bootstrap Complete.');
     }
 
