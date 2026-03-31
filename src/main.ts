@@ -225,8 +225,15 @@ export default class P2PSyncPlugin extends Plugin {
         }));
 
         this.registerEvent(this.app.vault.on('create', (file) => {
-            const isFolder = file instanceof TFile ? false : true;
-            this.loroService?.getOrCreateNode(file.path, isFolder);
+            if (file instanceof TFile) {
+                if (file.extension === 'md') {
+                    this.loroService?.getOrCreateNode(file.path, false);
+                } else if (this.fileTransfer) {
+                    this.fileTransfer.handleLocalFile(file);
+                }
+            } else {
+                this.loroService?.getOrCreateNode(file.path, true);
+            }
         }));
 
         // 6. GUI Extensions

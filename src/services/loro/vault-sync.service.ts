@@ -338,8 +338,8 @@ export class VaultSyncService {
             if (!isFolder && file instanceof TFile) {
                 // Eager Hashing
                 try {
-                    const content = await this.app.vault.read(file);
-                    hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                    const content = await this.app.vault.readBinary(file);
+                    hash = await this.noteBlob.computeHash(new Uint8Array(content));
                 } catch (e) {
                     logger.warn(`Failed to hash ${file.path}:`, e);
                 }
