@@ -23,6 +23,18 @@ export class MqttStrategy implements ConnectionStrategy {
     initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
         this.doc = doc;
         this.ephemeral = ephemeral;
+
+        if (this.provider) {
+            logger.info(`[MqttStrategy] Refreshing provider with new LoroDoc...`);
+            this.provider.doc = doc;
+            this.provider.ephemeral = ephemeral;
+            // Re-connect to refresh internal Trystero listeners with new doc
+            const originalRoom = this.provider.options.roomName.replace('mqtt-', '');
+            this.connect(originalRoom, { 
+                secretKey: originalRoom, 
+                enableMqttDiscovery: true 
+            });
+        }
     }
 
     async connect(roomName: string, settings: any): Promise<void> {

@@ -71,22 +71,23 @@ export default class P2PSyncPlugin extends Plugin {
 
         this.addCommand({
             id: 'p2p-dump-debug-state',
-            name: 'P2P: Dump Sync State & Loro Tree',
+            name: 'P2P: Dump Sync State (File Transfers)',
             callback: () => {
                 if (this.fileTransfer) {
                     this.fileTransfer.debugState();
-                    new Notice('P2P Sync State dumped to console (Ctrl+Shift+I)');
-                } else {
-                    new Notice('P2P Service not initialized yet.');
+                    new Notice('P2P Sync State dumped to console');
                 }
             }
         });
+
         this.addCommand({
-            id: 'p2p-genesis-bootstrap',
-            name: 'P2P: Run Genesis Bootstrap (Index Vault)',
+            id: 'p2p-dump-loro-tree',
+            name: 'P2P: Dump Loro Tree Structure (Registry)',
             callback: () => {
-                this.loroService.bootstrapGenesisVault();
-                new Notice('P2P Genesis Bootstrap started...');
+                if (this.loroService) {
+                    console.log(this.loroService.dumpTree());
+                    new Notice('Loro Tree dumped to console (Ctrl+Shift+I)');
+                }
             }
         });
 
@@ -94,7 +95,7 @@ export default class P2PSyncPlugin extends Plugin {
             id: 'p2p-full-reset',
             name: 'P2P: RESET Sync Engine (Master Clean Slate)',
             callback: async () => {
-                const confirmed = await (this.app as any).plugins.plugins['obsidian-p2p-sync'].confirmReset();
+                const confirmed = await this.confirmReset();
                 if (confirmed) {
                     await this.loroService.fullReset(this.noteBlobService, this.fileTransfer);
                 }
@@ -157,7 +158,14 @@ export default class P2PSyncPlugin extends Plugin {
             this.events
         );
 
-        // UI Polling (Refresh store with deep metrics)
+        // Event Listeners
+        this.events.on('loro:doc-replaced', (newDoc: any) => {
+            logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
+            this.providerManager?.initialize(newDoc, this.loroService.ephemeral);
+            this.fileTransfer?.initialize(); // Refresh registry references
+            docStore.set(newDoc);
+        });
+
         this.registerInterval(
             window.setInterval(() => {
                 if (this.loroService && this.fileTransfer) {
@@ -383,16 +391,8 @@ export default class P2PSyncPlugin extends Plugin {
         updateLoggerSettings(this.settings);
     }
 
-    /**
-     * Diagnostic helper: Native confirmation for dangerous reset operations
-     */
     async confirmReset(): Promise<boolean> {
-        return new Promise((resolve) => {
-            const modal = new (this.app as any).internalPlugins.getPluginById('canvas')?.instance?.constructor?.name === 'CanvasView' 
-                ? window.confirm("DANGER: This will wipe your local P2P sync history and re-index the entire vault. Continue?")
-                : window.confirm("DANGER: WIPE SYNC STATE? This clears all CRDT metadata. Physical files will NOT be deleted, but sync history will be LOST.");
-            resolve(modal);
-        });
+        return window.confirm("DANGER: WIPE SYNC STATE?\n\nThis will clear all CRDT metadata and IndexedDB caches. Physical files will NOT be deleted, but sync history will be LOST and the vault will be re-indexed.\n\nContinue?");
     }
 }
 

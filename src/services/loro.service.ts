@@ -162,6 +162,7 @@ export class LoroService {
         await this.sync.bootstrapGenesisVault();
         
         // 5. Notify network of the new state (genesis)
+        this.events.trigger('loro:doc-replaced', this.core.doc);
         this.events.trigger('loro:local-update', this.exportUpdate());
         
         new Notice('P2P Master Reset: Sync history and IndexedDB cleared.');

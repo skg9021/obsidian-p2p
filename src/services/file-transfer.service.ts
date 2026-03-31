@@ -19,7 +19,9 @@ import { S3FallbackManager } from './transfer/s3-fallback.service';
  * Follows SOLID principles by delegating logic to focused sub-services.
  */
 export class FileTransferService {
-    private assetRegistry!: LoroMap;
+    private get assetRegistry(): LoroMap {
+        return this.loro.assetRegistry;
+    }
     private transferAction: { [key: string]: any } = {};
     private pendingDownloads: Set<string> = new Set();
     private downloadQueue: { path: string, hash: string, metadata: AssetRegistryEntry }[] = [];

@@ -45,7 +45,7 @@ export class LoroProvider {
         public doc: LoroDoc,
         public room: any, // Trystero room
         public ephemeral: EphemeralStore,
-        private options: LoroProviderOptions
+        public options: LoroProviderOptions
     ) {
         this.setupActions();
         this.setupSync();

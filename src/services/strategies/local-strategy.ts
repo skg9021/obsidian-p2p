@@ -22,6 +22,20 @@ export class LocalStrategy implements ConnectionStrategy {
     initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
         this.doc = doc;
         this.ephemeral = ephemeral;
+        
+        // If we already have a provider, we must update its doc reference and re-initialize it
+        if (this.provider) {
+            logger.info(`[LocalStrategy] Refreshing provider with new LoroDoc...`);
+            this.provider.doc = doc;
+            this.provider.ephemeral = ephemeral;
+            // Note: Since LoroProvider subscriptions are tied to the doc instance,
+            // the safest path is to recreate the provider or re-run setupSync.
+            // For now, we'll re-instantiate to ensure all internal listeners are fresh.
+            this.connect(this.provider.options.roomName.replace('lan-', ''), { 
+                secretKey: this.provider.options.roomName.split('-').pop(), // Approximation
+                enableLocalSync: true 
+            });
+        }
     }
 
     async connect(roomName: string, settings: any): Promise<void> {
