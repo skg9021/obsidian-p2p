@@ -133,6 +133,13 @@ export class NoteBlobService {
         return this.getDoc(nodeId, snapshot);
     }
 
+    async clearAll() {
+        this.cache.forEach(doc => doc.detach());
+        this.cache.clear();
+        await this.storage.clear();
+        logger.info('[NoteBlob] All persistent and RAM note blobs cleared');
+    }
+
     destroy() {
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();

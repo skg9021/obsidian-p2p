@@ -307,6 +307,13 @@ export class FileTransferService {
         );
     }
 
+    public async fullReset() {
+        logger.warn('[FileTransfer] Aborting all downloads and clearing reassembly cache...');
+        this.pendingDownloads.clear();
+        this.downloadQueue = [];
+        this.chunkEngine.clearAll();
+    }
+
     public debugState() {
         // ...Existing implementation
     }

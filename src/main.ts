@@ -90,6 +90,17 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
+        this.addCommand({
+            id: 'p2p-full-reset',
+            name: 'P2P: RESET Sync Engine (Master Clean Slate)',
+            callback: async () => {
+                const confirmed = await (this.app as any).plugins.plugins['obsidian-p2p-sync'].confirmReset();
+                if (confirmed) {
+                    await this.loroService.fullReset(this.noteBlobService, this.fileTransfer);
+                }
+            }
+        });
+
         // 2. Settings Tab
         this.addSettingTab(new P2PSyncSettingTab(this.app, this));
 
@@ -370,6 +381,18 @@ export default class P2PSyncPlugin extends Plugin {
     async saveSettings() {
         await this.saveData(this.settings);
         updateLoggerSettings(this.settings);
+    }
+
+    /**
+     * Diagnostic helper: Native confirmation for dangerous reset operations
+     */
+    async confirmReset(): Promise<boolean> {
+        return new Promise((resolve) => {
+            const modal = new (this.app as any).internalPlugins.getPluginById('canvas')?.instance?.constructor?.name === 'CanvasView' 
+                ? window.confirm("DANGER: This will wipe your local P2P sync history and re-index the entire vault. Continue?")
+                : window.confirm("DANGER: WIPE SYNC STATE? This clears all CRDT metadata. Physical files will NOT be deleted, but sync history will be LOST.");
+            resolve(modal);
+        });
     }
 }
 

@@ -83,4 +83,9 @@ export class ChunkEngine {
     public clear(hash: string) {
         this.incomingChunks.delete(hash);
     }
+
+    public clearAll() {
+        this.incomingChunks.clear();
+        logger.info('[ChunkEngine] All reassembly buffers cleared');
+    }
 }

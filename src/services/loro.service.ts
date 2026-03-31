@@ -145,6 +145,28 @@ export class LoroService {
         return this.sync.bootstrapGenesisVault();
     }
 
+    async fullReset(noteBlob: any, fileTransfer: any) {
+        logger.warn('[LoroService] Orchestrating Master Reset (Metadata + IndexedDB)...');
+        
+        // 1. Wipe Persistent Caches (IndexedDB)
+        if (noteBlob) await noteBlob.clearAll();
+        if (fileTransfer) await fileTransfer.fullReset();
+
+        // 2. Factory Reset the CRDT Metadata
+        this.core.reset();
+        
+        // 3. Re-initialize subscriptions for the new document
+        this.setupSubscriptions();
+
+        // 4. Re-discover all local vault files to build the new tree
+        await this.sync.bootstrapGenesisVault();
+        
+        // 5. Notify network of the new state (genesis)
+        this.events.trigger('loro:local-update', this.exportUpdate());
+        
+        new Notice('P2P Master Reset: Sync history and IndexedDB cleared.');
+    }
+
     async syncLocalToLoro() {
         const files = this.app.vault.getMarkdownFiles();
         for (const file of files) {

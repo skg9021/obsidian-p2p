@@ -34,7 +34,7 @@ export class LoroCore {
         return this.doc.export({ mode: 'update' });
     }
 
-    importUpdate(update: Uint8Array) {
+    async importUpdate(update: Uint8Array) {
         this.doc.import(update);
     }
 
@@ -47,6 +47,16 @@ export class LoroCore {
     }
 
     destroy() {
-        this.ephemeral.destroy();
+        if (this.ephemeral) this.ephemeral.destroy();
+    }
+
+    reset() {
+        this.doc = new this.LoroDocClass();
+        this.tree = this.doc.getTree('vault_structure');
+        this.vaultRegistry = this.doc.getMap('vault_registry');
+        this.assetRegistry = this.doc.getMap('asset-registry');
+        this.presenceMap = this.doc.getMap('peer-metadata');
+        this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
+        logger.warn('[LoroCore] Factory Reset - CRDT document replaced');
     }
 }

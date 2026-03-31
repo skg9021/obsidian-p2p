@@ -76,6 +76,19 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         });
     }
 
+    async clear(): Promise<void> {
+        if (!this.db) return;
+        
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.storeName, 'readwrite');
+            const store = tx.objectStore(this.storeName);
+            store.clear();
+            
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
+    }
+
     async destroy(): Promise<void> {
         if (this.db) {
             this.db.close();
