@@ -9,6 +9,7 @@ export class LoroCore {
     public doc!: LoroDoc;
     public tree!: LoroTree;
     public vaultRegistry!: LoroMap;
+    public assetRegistry!: LoroMap;
     public presenceMap!: LoroMap;
     public ephemeral!: EphemeralStore;
 
@@ -22,6 +23,7 @@ export class LoroCore {
         this.doc = new this.LoroDocClass();
         this.tree = this.doc.getTree('vault_structure');
         this.vaultRegistry = this.doc.getMap('vault_registry');
+        this.assetRegistry = this.doc.getMap('asset-registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
         

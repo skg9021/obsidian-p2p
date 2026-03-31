@@ -16,11 +16,18 @@ export interface PeerState {
     [key: string]: any;
 }
 
-export interface FileMetadata {
+export interface AssetRegistryEntry {
     hash: string;
     size: number;
     type: string;
-    owners: string[]; // Loro Peer IDs that have this file
+}
+
+export interface RegistryMetadata {
+    filename: string;
+    hash: string;
+    type: 'file' | 'folder';
+    peer_id: string;
+    lamport: number;
 }
 
 export interface NoteUpdatePayload {
