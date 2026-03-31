@@ -14,27 +14,55 @@ A flat mapping of `TreeID` (string) to metadata objects. This allows $O(1)$ meta
 **Value Schema**:
 ```typescript
 {
-  filename: string;   // e.g., "Daily Note.md"
-  type: "file" | "folder";
-  hash?: string;      // SHA-256 of the content (for files)
-  peer_id: string;    // Loro PeerID of the node creator
-  lamport: number;    // Logical clock tick for deterministic sorting
+    - `filename`: string (e.g., "Image.png")
+    - `hash`: string (SHA-256 of content)
+    - `type`: "file" | "folder"
+    - `peer_id`: string (Creator ID)
+    - `lamport`: number (Timestamp)
 }
 ```
 
-### 3. `presenceMap` (LoroMap)
-Tracks peer identities and connection states.
+### 2. File Registry (The Byte Inventory)
+A global `LoroMap` (Content-Addressable Storage).
+- **Key**: `hash` (SHA-256)
+- **Value**: 
+    - `size`: number
+    - `type`: string (ext)
+    - *(Note: 'owners' array was removed to prevent CRDT bloat)*
 
-**Key**: `PeerID.toString()` (e.g. `doc.peerIdStr`)
-**Value Schema**:
-```typescript
-{
-  name: string;       // Human-readable Device Name
-  color?: string;     // UI accent color
-  ip?: string;        // Local IP
-  isHost?: boolean;
-  port?: number;
-}
+### 3. Presence Map (The Mesh State)
+A global `LoroMap`.
+- **Key**: `PeerID_String`
+- **Value**: `{ name: string, ip: string, isHost: boolean }`
+
+---
+
+## The Binary Discovery Protocol (Gossip)
+
+Since we no longer store "owners" in the CRDT, peers discover binary content dynamically via a two-step WebRTC handshake:
+
+1. **Probe (Broadcast)**: Peer A detects a missing hash in `vault_registry`. It broadcasts `f-probe(hash)` to the room.
+2. **Response (Direct)**: Any peer that has the file on disk replies directly with `f-probe-res(hash)`.
+3. **Transfer**: Peer A initiates a chunked stream (`f-req`) with the first responding peer.
+
+### Flow: Binary Asset Journey
+```mermaid
+sequenceDiagram
+    participant A as Peer A (Requester)
+    participant B as Peer B (Owner)
+    participant C as Loro CRDT
+
+    Note over A,B: Connected via WebRTC
+    C->>A: Update: New Node ID (Hash X)
+    A->>A: Check Disk: Hash X missing
+    A->>B: Trystero: f-probe(Hash X)
+    B->>B: Check Disk: Found Hash X
+    B-->>A: Trystero: f-probe-res(Hash X)
+    A->>B: Trystero: f-req(Hash X)
+    B-->>A: Trystero: f-data (Chunks 1..N)
+    A->>A: Reassemble & Validate Hash
+    A->>A: Query Loro: getPath(Node ID)
+    A->>A: Write to Disk (Final Path)
 ```
 
 ---

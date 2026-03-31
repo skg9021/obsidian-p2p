@@ -15,11 +15,13 @@ export class FileTransferService {
     
     // O(1) Lookup: Hash -> Set of Loro Node IDs
     private hashToNodeId: Map<string, Set<string>> = new Map();
+
+    // Non-persistent map of Hash -> Set of PeerIDs that responded to a probe
+    private dynamicOwners: Map<string, Set<string>> = new Map();
     
     // Chunk reassembly: Hash -> { Map(index -> data), totalChunks, received }
     private incomingChunks: Map<string, { chunks: Map<number, Uint8Array>, total: number, received: number }> = new Map();
     
-    // Lightweight cache for local file hashes to avoid redundant hashing
     // Map<path, { hash: string, mtime: number }>
     private localFileHashCache: Map<string, { hash: string, mtime: number }> = new Map();
 
@@ -46,7 +48,7 @@ export class FileTransferService {
         if (!this.loro.doc) return;
         this.fileRegistry = this.loro.doc.getMap('file-registry');
 
-        // 1. Initial full scan (debounced) to build lookup cache
+        // 1. Initial scan
         this.reconcileTreeWithDisk(true);
 
         // 2. Start Proactive Scan of the disk (Async)
@@ -57,22 +59,17 @@ export class FileTransferService {
             this.debouncedReconcile();
         });
 
-        // 4. Listen for peer updates to retry the transfers
+        // 4. Listen for peer updates to setup probe callbacks
         this.providerManager.onPeersUpdated(() => {
-            // Re-run setup in case rooms became available after initial init
             this.setupProviderActions();
             this.debouncedReconcile();
         });
 
-        // 5. Setup Trystero actions
         this.setupProviderActions();
     }
 
     private debouncedReconcile = debounce(() => this.reconcileTreeWithDisk(false), 1000, true);
 
-    /**
-     * Builds the hash-to-node cache and checks for missing files.
-     */
     private async reconcileTreeWithDisk(fullScan: boolean = false) {
         if (!this.loro.tree) return;
         
@@ -81,8 +78,12 @@ export class FileTransferService {
         }
         
         const processNode = async (node: LoroTreeNode) => {
-            const data = node.data;
-            const hash = data.get('hash') as string;
+            const nodeId = node.id.toString();
+            const metadata = this.loro.vaultRegistry.get(nodeId) as any;
+            if (!metadata) return;
+
+            const hash = metadata.hash;
+            const path = this.loro.getPath(node);
             
             if (hash) {
                 // Update O(1) lookup cache
@@ -91,49 +92,37 @@ export class FileTransferService {
                     nodes = new Set();
                     this.hashToNodeId.set(hash, nodes);
                 }
-                nodes.add(node.id.toString());
+                nodes.add(nodeId);
 
-                const path = this.loro.getPath(node);
-                const metadata = this.fileRegistry.get(hash) as FileMetadata;
+                const fileRegistryMeta = this.fileRegistry.get(hash) as any;
                 
                 // --- Hash-Aware Sync Logic ---
                 const file = this.app.vault.getAbstractFileByPath(path);
                 let needsDownload = false;
 
                 if (!file) {
-                    // Scenario 1: File is missing from disk
                     needsDownload = true;
                 } else if (file instanceof TFile) {
-                    // Scenario 2: File exists but might be outdated
                     const cached = this.localFileHashCache.get(path);
                     if (!cached || cached.mtime !== file.stat.mtime || cached.hash !== hash) {
-                        // Skip expensive hashing if mtime matches and we already know the hash
                         if (cached && cached.mtime === file.stat.mtime && cached.hash !== hash) {
                             needsDownload = true;
                         } else if (!cached || cached.mtime !== file.stat.mtime) {
-                            // Re-verify hash on disk if mtime changed or not in cache
                             const arrayBuffer = await this.app.vault.readBinary(file);
                             const actualHash = await this.noteBlob.computeHash(new Uint8Array(arrayBuffer));
                             this.localFileHashCache.set(path, { hash: actualHash, mtime: file.stat.mtime });
-                            if (actualHash !== hash) {
-                                needsDownload = true;
-                            }
+                            if (actualHash !== hash) needsDownload = true;
                         }
                     }
                 }
 
-                if (!metadata) {
-                    // Scenario 3: Metadata missing from registry
-                    const file = this.app.vault.getAbstractFileByPath(path);
+                if (!fileRegistryMeta) {
+                    // Logic for missing size/type meta - repair if we have it locally
                     if (file instanceof TFile) {
-                        // If we have it locally, self-heal the registry
                         this.repairRegistryEntry(path, hash);
-                    } else {
-                        // Truly missing everywhere, probe peers
-                        this.requestMetadata(hash);
                     }
                 } else if (needsDownload) {
-                    this.queueDownload(path, hash, metadata, true); // Force bypass owners
+                    this.queueDownload(path, hash, fileRegistryMeta, true);
                 }
             }
 
@@ -163,13 +152,7 @@ export class FileTransferService {
                         const [sendRequest, getRequest] = room.makeAction('f-req');
                         const [sendChunk, getChunk] = room.makeAction('f-data');
                         
-                        // Metadata Probing
-                        const [sendMetaReq, getMetaReq] = room.makeAction('f-meta-req');
-                        const [sendMetaRes, getMetaRes] = room.makeAction('f-meta-res');
-
-                        this.transferAction[strategyId] = { 
-                            sendRequest, sendChunk, sendMetaReq, sendMetaRes 
-                        };
+                        this.transferAction[strategyId] = { sendRequest, sendChunk };
 
                         getRequest(async (hash: string, peerId: string) => {
                             this.handleFileRequest(hash, peerId, strategyId);
@@ -179,36 +162,43 @@ export class FileTransferService {
                             this.handleFileChunk(payload, peerId, strategyId);
                         });
 
-                        getMetaReq((hash: string, peerId: string) => {
-                            logger.debug(`[FileTransfer] Peer ${peerId} requested metadata for ${hash.substring(0,8)}`);
-                            const meta = this.fileRegistry.get(hash) as any;
-                            if (meta) {
-                                sendMetaRes(meta.toJSON ? meta.toJSON() : meta, peerId);
-                            }
-                        });
-
-                        getMetaRes((meta: FileMetadata, peerId: string) => {
-                            logger.info(`[FileTransfer] Received metadata response for ${meta.hash?.substring(0,8)} from peer ${peerId}`);
-                            if (meta && meta.hash) {
-                                const existing = this.fileRegistry.get(meta.hash);
-                                if (!existing) {
-                                    this.fileRegistry.set(meta.hash, meta);
-                                    this.loro.doc.commit();
-                                    this.debouncedReconcile();
-                                    logger.info(`[FileTransfer] Resolved missing metadata for ${meta.hash.substring(0,8)} via peer ${peerId}`);
-                                }
-                            }
-                        });
+                        // Ephemeral Discovery Callbacks
+                        p.setProbeCallbacks(
+                            (hash: string, peerId: string) => this.onProbeReceived(hash, peerId, strategyId),
+                            (hash: string, peerId: string) => this.onProbeResponseReceived(hash, peerId)
+                        );
 
                         logger.info(`[FileTransfer] Setup actions for ${strategyId}`);
                     } catch (e) {
                         logger.error(`[FileTransfer] Failed to setup actions for ${strategyId}`, e);
                     }
                 }
-            } else if (this.transferAction[strategyId]) {
-                delete this.transferAction[strategyId];
             }
         });
+    }
+
+    private onProbeReceived(hash: string, peerId: string, strategyId: string) {
+        // Do we have this hash locally?
+        const nodes = this.hashToNodeId.get(hash);
+        if (nodes && nodes.size > 0) {
+            const strategy = this.providerManager.getStrategy(strategyId);
+            if (strategy?.provider) {
+                strategy.provider.replyToProbe(hash, peerId);
+            }
+        }
+    }
+
+    private onProbeResponseReceived(hash: string, peerId: string) {
+        logger.debug(`[FileTransfer] Discovery: Peer ${peerId} has hash ${hash.substring(0,8)}`);
+        let owners = this.dynamicOwners.get(hash);
+        if (!owners) {
+            owners = new Set();
+            this.dynamicOwners.set(hash, owners);
+        }
+        owners.add(peerId);
+        
+        // Trigger queue processing now that we have a potential source
+        this.processQueue();
     }
 
     async handleFileRequest(hash: string, peerId: string, strategyId: string) {
@@ -306,55 +296,43 @@ export class FileTransferService {
     }
 
     private async finalizeFile(hash: string, combinedData: Uint8Array) {
-        const meta = this.fileRegistry.get(hash) as FileMetadata;
-        if (!meta) {
-            logger.warn(`[FileTransfer] Received data for unknown hash: ${hash}`);
+        const nodeIds = this.hashToNodeId.get(hash);
+        if (!nodeIds || nodeIds.size === 0) {
+            logger.warn(`[FileTransfer] Finalize: No Loro nodes want hash ${hash.substring(0,8)}. Discarding.`);
             return;
         }
 
-        const nodes = this.hashToNodeId.get(hash);
-        if (!nodes || nodes.size === 0) return;
+        // Potential renaming occurred during sync. Iterate through all nodes that want this hash.
+        for (const nodeId of nodeIds) {
+            const node = this.loro.tree.getNodeByID(nodeId as any);
+            if (!node || node.isDeleted()) continue;
 
-        const nodeId = nodes.values().next().value;
-        const node = this.loro.tree.getNodeByID(nodeId as any);
-        if (!node) return;
+            const actualPath = this.loro.getPath(node);
+            const folderPath = actualPath.substring(0, actualPath.lastIndexOf('/'));
+            
+            if (folderPath && !this.app.vault.getAbstractFileByPath(folderPath)) {
+                await this.app.vault.createFolder(folderPath);
+            }
 
-        const path = this.loro.getPath(node);
-        const folderPath = path.substring(0, path.lastIndexOf('/'));
-        
-        if (folderPath && !this.app.vault.getAbstractFileByPath(folderPath)) {
-            await this.app.vault.createFolder(folderPath);
+            try {
+                const existingFile = this.app.vault.getAbstractFileByPath(actualPath);
+                if (existingFile instanceof TFile) {
+                    await this.app.vault.modifyBinary(existingFile, combinedData.buffer as any);
+                } else {
+                    await this.app.vault.createBinary(actualPath, combinedData.buffer as any);
+                }
+                
+                this.localFileHashCache.set(actualPath, { hash, mtime: (this.app.vault.getAbstractFileByPath(actualPath) as TFile).stat.mtime });
+                logger.info(`[FileTransfer] File finalized: ${actualPath}`);
+            } catch (e) {
+                logger.error(`[FileTransfer] Failed to write ${actualPath}`, e);
+            }
         }
 
-        try {
-            const existingFile = this.app.vault.getAbstractFileByPath(path);
-            if (existingFile instanceof TFile) {
-                await this.app.vault.modifyBinary(existingFile, combinedData.buffer as any);
-            } else {
-                await this.app.vault.createBinary(path, combinedData.buffer as any);
-            }
-            
-            // Update local hash cache immediately to prevent redundant re-sync
-            const file = this.app.vault.getAbstractFileByPath(path) as TFile;
-            if (file) {
-                this.localFileHashCache.set(path, { hash, mtime: file.stat.mtime });
-            }
-
-            const myId = this.loro.doc.peerIdStr;
-            if (!meta.owners.includes(myId)) {
-                meta.owners.push(myId);
-                this.fileRegistry.set(hash, meta);
-                this.loro.doc.commit();
-            }
-            
-            logger.info(`[FileTransfer] File finalized: ${path}`);
-            new Notice(`P2P Sync: Received ${path.split('/').pop()}`);
-        } catch (e) {
-            logger.error(`[FileTransfer] Failed to write ${path}`, e);
-            this.pendingDownloads.delete(hash);
-            this.activeDownloads--;
-            this.processQueue();
-        }
+        this.pendingDownloads.delete(hash);
+        this.activeDownloads--;
+        this.processQueue();
+        new Notice(`P2P Sync: Content synchronized for ${hash.substring(0,8)}`);
     }
 
     private async finalizeNoteBlob(hash: string, data: Uint8Array) {
@@ -436,8 +414,10 @@ export class FileTransferService {
             }
         }
 
-        // 2. Full Snapshot/Asset Download
-        for (const ownerId of metadata.owners) {
+        // 2. Full Snapshot/Asset Download (via Ephemeral Discovery)
+        const owners = this.dynamicOwners.get(hash);
+        if (owners && owners.size > 0) {
+            const ownerId = owners.values().next().value;
             const connection = this.providerManager.getPeerProvider(ownerId);
             if (connection) {
                 const { strategyId, peer } = connection;
@@ -445,10 +425,17 @@ export class FileTransferService {
                 if (actions && peer.peerId) {
                     this.pendingDownloads.add(hash);
                     actions.sendRequest(hash, peer.peerId);
-                    logger.info(`[FileTransfer] Requested ${path} from ${peer.name} via ${strategyId}`);
+                    logger.info(`[FileTransfer] Requested ${path} from ${peer.name} via discovery`);
                     return;
                 }
             }
+        }
+
+        // No known owners? Broadcast a probe.
+        const lastProbe = this.firstSeenAt.get(hash) || 0;
+        if (Date.now() - lastProbe > 2000) {
+            this.firstSeenAt.set(hash, Date.now());
+            this.providerManager.getStrategies().forEach(s => s.provider?.broadcastProbe(hash));
         }
 
         // 2. Fallback to S3 with grace period
@@ -511,34 +498,16 @@ export class FileTransferService {
             const hash = await this.noteBlob.computeHash(new Uint8Array(arrayBuffer));
             const myId = this.loro.doc.peerIdStr;
 
-            // 1. Update/Ensure Tree Node has the hash
+            // 1. Update/Ensure Tree Node has the hash in Registry
             this.loro.getOrCreateNode(file.path, false, hash);
 
-            // 2. Index the hash locally for O(1) lookup
-            let nodes = this.hashToNodeId.get(hash);
-            if (!nodes) {
-                nodes = new Set();
-                this.hashToNodeId.set(hash, nodes);
-            }
-            const nodeId = this.loro.getIDByPath(file.path);
-            if (nodeId) nodes.add(nodeId.toString());
-
-            // 3. Update File Registry
-            const existing = this.fileRegistry.get(hash) as FileMetadata;
-            if (existing) {
-                if (!existing.owners.includes(myId)) {
-                    existing.owners.push(myId);
-                    this.fileRegistry.set(hash, existing);
-                }
-            } else {
-                const metadata: FileMetadata = {
-                    hash,
-                    size: file.stat.size,
-                    type: file.extension,
-                    owners: [myId]
-                };
-                this.fileRegistry.set(hash, metadata);
-            }
+            // 2. Update File Registry (CAS) - No owners stored here anymore
+            const metadata: any = {
+                hash,
+                size: file.stat.size,
+                type: file.extension
+            };
+            this.fileRegistry.set(hash, metadata);
             this.loro.doc.commit();
 
             // Cache current state locally
@@ -638,31 +607,5 @@ export class FileTransferService {
                 // Ignore failures during background repair
             }
         }
-    }
-
-    private async requestMetadata(hash: string) {
-        // Debounce probing to avoid network storm
-        const lastProbe = this.firstSeenAt.get(hash) || 0;
-        if (Date.now() - lastProbe < 5000) return; 
-        this.firstSeenAt.set(hash, Date.now());
-
-        // Contextual Debugging: Figure out which paths point to this hash
-        const nodeIds = this.hashToNodeId.get(hash);
-        const paths: string[] = [];
-        if (nodeIds) {
-            for (const id of nodeIds) {
-                const node = this.loro.tree.getNodeByID(id as any); // Cast for diagnostic lookup
-                if (node) paths.push(this.loro.getPath(node));
-            }
-        }
-        
-        const registryStatus = this.fileRegistry.get(hash) ? 'EXISTS' : 'MISSING';
-        logger.info(`[FileTransfer] Probing metadata for hash ${hash.substring(0, 8)}. Paths: [${paths.join(', ')}]. Local Registry: ${registryStatus}`);
-        
-        Object.values(this.transferAction).forEach(actions => {
-            if (actions.sendMetaReq) {
-                actions.sendMetaReq(hash);
-            }
-        });
     }
 }

@@ -24,6 +24,8 @@ export class LoroProvider {
     private sendPresence: any;
     private sendHandshake: any;
     private sendPanic: any;
+    private sendProbe: any;
+    private sendProbeRes: any;
     private sendNoteUpdate: any;
     private sendNoteSyncReq: any;
     private sendNoteSyncRes: any;
@@ -56,6 +58,8 @@ export class LoroProvider {
         const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
         const [sendHandshake, getHandshake] = this.room.makeAction('loro-sync-h');
         const [sendPanic, getPanic] = this.room.makeAction('loro-sync-p');
+        const [sendProbe, getProbe] = this.room.makeAction('f-probe');
+        const [sendProbeRes, getProbeRes] = this.room.makeAction('f-probe-res');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
         const [sendNoteSyncReq, getNoteSyncReq] = this.room.makeAction('n-sync-req');
@@ -65,6 +69,8 @@ export class LoroProvider {
         this.sendSnapshot = sendSnapshot;
         this.sendHandshake = sendHandshake;
         this.sendPanic = sendPanic;
+        this.sendProbe = sendProbe;
+        this.sendProbeRes = sendProbeRes;
         this.sendPresence = sendPresence;
         this.sendNoteUpdate = sendNoteUpdate;
         this.sendNoteSyncReq = sendNoteSyncReq;
@@ -116,6 +122,16 @@ export class LoroProvider {
             if (this.isDestroyed) return;
             this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
             this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
+        });
+
+        getProbe((hash: string, peerId: string) => {
+            if (this.isDestroyed || !this.onProbeCallback) return;
+            this.onProbeCallback(hash, peerId);
+        });
+
+        getProbeRes((hash: string, peerId: string) => {
+            if (this.isDestroyed || !this.onProbeResCallback) return;
+            this.onProbeResCallback(hash, peerId);
         });
 
         // IMPORTANT: Trystero JSON-serializes object payloads, which mangles Uint8Array
@@ -263,6 +279,22 @@ export class LoroProvider {
 
     public onStatusChanged(callback: (status: ConnectionStatus) => void) {
         this.onStatusChangedCallbacks.add(callback);
+    }
+
+    private onProbeCallback: ((hash: string, peerId: string) => void) | null = null;
+    private onProbeResCallback: ((hash: string, peerId: string) => void) | null = null;
+
+    public setProbeCallbacks(onProbe: (hash: string, peerId: string) => void, onProbeRes: (hash: string, peerId: string) => void) {
+        this.onProbeCallback = onProbe;
+        this.onProbeResCallback = onProbeRes;
+    }
+
+    public broadcastProbe(hash: string) {
+        this.sendProbe(hash);
+    }
+
+    public replyToProbe(hash: string, peerId: string) {
+        this.sendProbeRes(hash, peerId);
     }
 
     public getPeers(): PeerInfo[] {

@@ -17,6 +17,7 @@ export class LoroService {
     public get doc(): LoroDoc { return this.core.doc; }
     public get tree(): LoroTree { return this.core.tree; }
     public get presenceMap(): LoroMap { return this.core.presenceMap; }
+    public get vaultRegistry(): LoroMap { return this.core.vaultRegistry; }
     public get ephemeral(): EphemeralStore { return this.core.ephemeral; }
 
     // Sub-service instances
