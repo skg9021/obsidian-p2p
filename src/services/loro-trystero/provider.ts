@@ -7,6 +7,7 @@ export interface LoroProviderOptions {
     clientId: string; // our peerIdStr
     source: PeerInfo['source'];
     enableDebugLogs?: boolean;
+    syncDeltaFrequency?: number;
 }
 
 export class LoroProvider {
@@ -21,9 +22,16 @@ export class LoroProvider {
     private sendUpdate: any;
     private sendSnapshot: any;
     private sendPresence: any;
+    private sendHandshake: any;
+    private sendPanic: any;
     private sendNoteUpdate: any;
     private sendNoteSyncReq: any;
     private sendNoteSyncRes: any;
+
+    private peerFrontiers: Map<string, Uint8Array> = new Map();
+    private updateBuffer: Uint8Array[] = [];
+    private bufferSize: number = 0;
+    private throttleTimer: any = null;
 
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
     private onNoteSyncReqCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
@@ -46,6 +54,8 @@ export class LoroProvider {
         // Initialize all actions once to prevent listener leaks and state issues
         const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
         const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
+        const [sendHandshake, getHandshake] = this.room.makeAction('loro-sync-h');
+        const [sendPanic, getPanic] = this.room.makeAction('loro-sync-p');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
         const [sendNoteSyncReq, getNoteSyncReq] = this.room.makeAction('n-sync-req');
@@ -53,6 +63,8 @@ export class LoroProvider {
 
         this.sendUpdate = sendUpdate;
         this.sendSnapshot = sendSnapshot;
+        this.sendHandshake = sendHandshake;
+        this.sendPanic = sendPanic;
         this.sendPresence = sendPresence;
         this.sendNoteUpdate = sendNoteUpdate;
         this.sendNoteSyncReq = sendNoteSyncReq;
@@ -60,14 +72,50 @@ export class LoroProvider {
 
         getUpdate((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
-            this.doc.import(data);
-            this.throttledLog(data.byteLength);
+            try {
+                this.doc.import(data);
+                this.throttledLog(data.byteLength);
+            } catch (err) {
+                logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
+                this.sendPanic({}, peerId);
+            }
         });
 
         getSnapshot((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
-            this.doc.import(data);
-            this.log(`Imported snapshot from ${peerId} (${data.byteLength} bytes)`);
+            try {
+                this.doc.import(data);
+                this.log(`Imported full snapshot from ${peerId} (${data.byteLength} bytes)`);
+            } catch (err) {
+                logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
+            }
+        });
+
+        getHandshake((receivedFrontier: any, peerId: string) => {
+            if (this.isDestroyed) return;
+            this.log(`Handshake received from ${peerId}`);
+            
+            // Loro doc.frontiers() returns Frontiers (an array of IDs)
+            // Trystero's JSON serialization is perfect for this.
+            this.peerFrontiers.set(peerId, receivedFrontier);
+            
+            // Calculate and send missing delta
+            try {
+                const deltaBuffer = this.doc.export({ mode: 'update', from: receivedFrontier });
+                if (deltaBuffer.byteLength > 0) {
+                    this.sendUpdate(deltaBuffer, peerId);
+                }
+            } catch (e) {
+                // If frontier is incompatible or from a different world, send full snapshot
+                logger.warn(`[LoroProvider] Handshake failed from ${peerId}, sending snapshot.`, e);
+                this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
+            }
+        });
+
+        getPanic((_, peerId: string) => {
+            if (this.isDestroyed) return;
+            this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
+            this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
         });
 
         // IMPORTANT: Trystero JSON-serializes object payloads, which mangles Uint8Array
@@ -117,14 +165,62 @@ export class LoroProvider {
     private setupSync() {
         this.room.onPeerJoin((peerId: string) => {
             this.log(`Peer joined: ${peerId}`);
-            this.syncWithPeer(peerId);
+            // Mode 1: Handshake
+            const myFrontier = this.doc.frontiers();
+            this.sendHandshake(myFrontier, peerId);
         });
 
-        // Subscribe to local doc changes
+        // Mode 2: Optimized Live Stream (Throttled)
         this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
-            this.sendUpdate(update);
+            this.updateBuffer.push(update);
+            this.bufferSize += update.byteLength;
+            
+            // Critical Flush: If buffer > 50KB, flush immediately
+            if (this.bufferSize > 50 * 1024) {
+                this.flushUpdates();
+            } else if (!this.throttleTimer) {
+                const interval = (this.options as any).syncDeltaFrequency || 1000;
+                this.throttleTimer = setTimeout(() => this.flushUpdates(), interval);
+            }
         });
+    }
+
+    private flushUpdates() {
+        if (this.isDestroyed || this.updateBuffer.length === 0) return;
+        
+        if (this.throttleTimer) {
+            clearTimeout(this.throttleTimer);
+            this.throttleTimer = null;
+        }
+
+        // Loro often produces multiple small updates. 
+        // We can join them or just send them in sequence.
+        // Joining is safer for Loro's atomicity if they are from one commit.
+        try {
+            const combined = this.updateBuffer.length === 1 
+                ? this.updateBuffer[0] 
+                : this.joinUpdates(this.updateBuffer);
+            
+            this.sendUpdate(combined);
+        } catch (e) {
+            logger.error('[LoroProvider] Update Flush failed', e);
+        } finally {
+            this.updateBuffer = [];
+            this.bufferSize = 0;
+        }
+    }
+
+    private joinUpdates(updates: Uint8Array[]): Uint8Array {
+        // Simple concat for multiple binary updates
+        const totalSize = updates.reduce((acc, u) => acc + u.byteLength, 0);
+        const result = new Uint8Array(totalSize);
+        let offset = 0;
+        for (const u of updates) {
+            result.set(u, offset);
+            offset += u.byteLength;
+        }
+        return result;
     }
 
     private setupPresence() {
@@ -158,9 +254,7 @@ export class LoroProvider {
     }
 
     private async syncWithPeer(peerId: string) {
-        // Full snapshot exchange on join
-        const snapshot = this.doc.export({ mode: 'snapshot' });
-        this.sendSnapshot(snapshot, peerId);
+        // No longer used, replaced by Handshake flow
     }
 
     public onPeerUpdate(callback: () => void) {

@@ -62,7 +62,8 @@ export class MqttStrategy implements ConnectionStrategy {
                 {
                     roomName: fullRoomName,
                     clientId: this.doc.peerIdStr,
-                    source: 'internet'
+                    source: 'internet',
+                    syncDeltaFrequency: settings.syncDeltaFrequency
                 }
             );
 

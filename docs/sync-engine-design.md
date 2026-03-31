@@ -10,14 +10,30 @@ Tracks the hierarchy of files and folders. Each node in the tree represents a ph
 ### 2. `vault_registry` (LoroMap)
 A flat mapping of `TreeID` (string) to metadata objects. This allows $O(1)$ metadata lookups without traversing the tree.
 
-**Metadata Schema:**
+**Key**: `TreeID.toString()` (e.g. `"123@0"`)
+**Value Schema**:
 ```typescript
 {
-  filename: string;   // e.g., "Note.md" or "Folder"
+  filename: string;   // e.g., "Daily Note.md"
   type: "file" | "folder";
   hash?: string;      // SHA-256 of the content (for files)
   peer_id: string;    // Loro PeerID of the node creator
   lamport: number;    // Logical clock tick for deterministic sorting
+}
+```
+
+### 3. `presenceMap` (LoroMap)
+Tracks peer identities and connection states.
+
+**Key**: `PeerID.toString()` (e.g. `doc.peerIdStr`)
+**Value Schema**:
+```typescript
+{
+  name: string;       // Human-readable Device Name
+  color?: string;     // UI accent color
+  ip?: string;        // Local IP
+  isHost?: boolean;
+  port?: number;
 }
 ```
 

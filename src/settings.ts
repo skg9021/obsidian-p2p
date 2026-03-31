@@ -11,6 +11,7 @@ export interface P2PSettings {
     iceServersJSON: string;
     enableLocalSync: boolean;
     localSyncPort: number;
+    syncDeltaFrequency: number;
     discoveredLocalAddress: string | null;
     isPrimaryHost: boolean;
     enableQRCodeSetup: boolean;
@@ -59,7 +60,8 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
     enableLocalSync: false,
-    localSyncPort: 8080,
+    localSyncPort: 3030,
+    syncDeltaFrequency: 1000,
     discoveredLocalAddress: null,
     isPrimaryHost: false,
     enableQRCodeSetup: false,
@@ -289,6 +291,18 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         } catch(e) {}
                     }
                 }));
+
+        new Setting(containerEl)
+            .setName('Sync Delta Frequency (ms)')
+            .setDesc('How often to broadcast changes to peers. Lower is faster but more network intensive. Default: 1000ms.')
+            .addSlider(slider => slider
+                .setLimits(500, 5000, 100)
+                .setValue(this.plugin.settings.syncDeltaFrequency)
+                .onChange(async (value) => {
+                    this.plugin.settings.syncDeltaFrequency = value;
+                    await this.plugin.saveSettings();
+                })
+            );
 
         // ─── Local Network ───────────────────────────────────────
         containerEl.createEl('h3', { text: 'Local Network' });
