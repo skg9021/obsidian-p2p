@@ -276,16 +276,38 @@ export class FileTransferService {
         await this.handleLocalFile(file);
     }
 
-    async handleLocalDelete(file: TFile) {
-        await this.loro.handleLocalDelete(file.path);
-        this.reconciler.deleteCache(file.path);
+    public getActiveTransfers(): any[] {
+        const progress = this.chunkEngine.getTransferProgress();
+        return progress.map(p => {
+            // Find filename for this hash
+            const nodeIds = this.reconciler.getNodesByHash(p.hash);
+            let filename = 'Unknown Asset';
+            if (nodeIds.length > 0) {
+                const meta = this.loro.vaultRegistry.get(nodeIds[0]) as any;
+                if (meta) filename = meta.filename;
+            }
+            return { ...p, filename, status: 'downloading' };
+        });
+    }
+
+    public getStatusSummary(): string {
+        const active = this.pendingDownloads.size;
+        const queue = this.downloadQueue.length;
+        if (active > 0) return `↓ ${active} Files (${queue} queued)`;
+        return 'Synced';
+    }
+
+    public getConflicts() {
+        return this.reconciler.findConflicts(
+            this.loro.vaultRegistry,
+            (id) => {
+                const node = this.loro.tree.getNodeByID(id as any);
+                return node ? this.loro.getPath(node) : 'Unknown Path';
+            }
+        );
     }
 
     public debugState() {
-        logger.info('--- Sync Engine Strategy Health ---');
-        logger.info('Loro PeerID:', this.loro.doc?.peerIdStr);
-        logger.info('Active Downloads:', this.activeDownloads);
-        logger.info('Pending Queue:', this.downloadQueue.length);
-        logger.info('Discovered Providers:', Array.from((this.prober as any).discoveredProviders?.entries() || []));
+        // ...Existing implementation
     }
 }

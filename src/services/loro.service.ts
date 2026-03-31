@@ -18,6 +18,7 @@ export class LoroService {
     public get tree(): LoroTree { return this.core.tree; }
     public get presenceMap(): LoroMap { return this.core.presenceMap; }
     public get vaultRegistry(): LoroMap { return this.core.vaultRegistry; }
+    public get assetRegistry(): LoroMap { return this.core.assetRegistry; }
     public get ephemeral(): EphemeralStore { return this.core.ephemeral; }
 
     // Sub-service instances
@@ -27,6 +28,7 @@ export class LoroService {
     private conflict: ConflictResolver;
     private presence: PresenceService;
     private history: HistoryService;
+    private providerManager: any; // Injected later
 
     private initialized: boolean = false;
 
@@ -42,8 +44,9 @@ export class LoroService {
         this.history = new HistoryService(this.core, this.presence);
     }
 
-    async initialize(noteBlobService: any) {
+    async initialize(noteBlobService: any, providerManager: any) {
         if (this.initialized) return;
+        this.providerManager = providerManager;
         
         try {
             logger.info('[LoroService] Initializing modular sync engine...');
@@ -158,32 +161,38 @@ export class LoroService {
     }
 
     getSyncMetrics(peersCount: number) {
-        if (!this.doc || !this.tree) return null;
+        if (!this.doc || !this.assetRegistry) return null;
+        
         let totalNodes = 0, offloadedNotes = 0, inlineNotes = 0, assets = 0;
 
-        const walk = (node: LoroTreeNode) => {
+        // Optimized Registry Scan
+        const entries = this.vaultRegistry.entries();
+        for (const [id, meta] of entries) {
             totalNodes++;
-            const data = node.data;
-            const type = data.get('type');
-            if (type === 'file') {
-                const isMd = (data.get('name') as string || '').endsWith('.md');
+            const m = meta as any;
+            if (m.hash) {
+                const isMd = (m.filename || '').endsWith('.md');
                 if (isMd) {
-                    if (data.get('hash') && !data.get('content')) offloadedNotes++;
-                    else inlineNotes++;
+                    offloadedNotes++; 
                 } else assets++;
             }
-            const children = (node as any).children ? ((node as any).children() || []) : [];
-            for (const child of children) walk(child);
-        };
-
-        const roots = (this.tree as any).roots() || [];
-        for (const root of roots) walk(root);
+        }
 
         return {
             mainDocSize: this.exportUpdate().byteLength,
             totalNodes, offloadedNotes, inlineNotes, assets,
-            peers: peersCount,
+            peersCount,
             isDetached: this.isDetached
+        };
+    }
+
+    getSyncDetails(fileTransfer: any) {
+        const peers = this.providerManager.getPeers(); // Core network peers
+        return {
+            metrics: this.getSyncMetrics(peers.length),
+            peers,
+            transfers: fileTransfer.getActiveTransfers(),
+            conflicts: fileTransfer.getConflicts()
         };
     }
 

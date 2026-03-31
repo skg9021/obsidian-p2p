@@ -101,6 +101,23 @@ export class VaultReconciler {
         logger.info(`[VaultReconciler] Proactive scan complete. Indexed: ${indexed}`);
     }
 
+    public findConflicts(vaultRegistry: LoroMap, getPath: (nodeId: string) => string): { nodeId: string, path: string, filename: string }[] {
+        const conflicts: { nodeId: string, path: string, filename: string }[] = [];
+        const entries = vaultRegistry.entries();
+        
+        for (const [nodeId, meta] of entries) {
+            const m = meta as any;
+            if (m.filename && m.filename.includes('(Conflict)')) {
+                conflicts.push({
+                    nodeId: nodeId as string,
+                    path: getPath(nodeId as string),
+                    filename: m.filename
+                });
+            }
+        }
+        return conflicts;
+    }
+
     public updateCache(path: string, hash: string, mtime: number) {
         this.localFileHashCache.set(path, { hash, mtime });
     }

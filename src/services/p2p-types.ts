@@ -22,6 +22,20 @@ export interface AssetRegistryEntry {
     type: string;
 }
 
+export interface TransferProgress {
+    hash: string;
+    filename: string;
+    progress: number; // 0.0 - 100.0
+    status: 'downloading' | 'uploading' | 'completed';
+    peerId?: string;
+}
+
+export interface ConflictItem {
+    nodeId: string;
+    path: string;
+    filename: string;
+}
+
 export interface RegistryMetadata {
     filename: string;
     hash: string;

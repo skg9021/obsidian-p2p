@@ -100,6 +100,19 @@ export default class P2PSyncPlugin extends Plugin {
 
         performance.mark('p2p-onload-end');
         this.reportPerformance('Onload Shell', 'p2p-onload-start', 'p2p-onload-end');
+
+        // 4. Status Bar Initialization
+        this.statusBarItem = this.addStatusBarItem();
+        this.updateStatusBar('Disconnected');
+    }
+
+    private statusBarItem: HTMLElement;
+    private updateStatusBar(text: string) {
+        if (this.statusBarItem) {
+            const peers = this.connectedClients.length;
+            this.statusBarItem.setText(`P2P: ${peers} Peers | ${text}`);
+            this.statusBarItem.classList.toggle('p2p-syncing', text.includes('↓'));
+        }
     }
 
     private reportPerformance(label: string, start: string, end: string) {
@@ -131,6 +144,20 @@ export default class P2PSyncPlugin extends Plugin {
             this.loroService, 
             this.providerManager, 
             this.events
+        );
+
+        // UI Polling (Refresh store with deep metrics)
+        this.registerInterval(
+            window.setInterval(() => {
+                if (this.loroService && this.fileTransfer) {
+                    const details = this.loroService.getSyncDetails(this.fileTransfer);
+                    updateLoroState({
+                        activeTransfers: details.transfers,
+                        conflicts: details.conflicts
+                    });
+                    this.updateStatusBar(this.fileTransfer.getStatusSummary());
+                }
+            }, 3000)
         );
 
         // 2. Register Networking Strategies
@@ -215,7 +242,7 @@ export default class P2PSyncPlugin extends Plugin {
         const roomName = this.settings.secretKey || 'default-room';
         
         // 1. Initialize Loro (Lazy load WASM)
-        await this.loroService.initialize(this.noteBlobService);
+        await this.loroService.initialize(this.noteBlobService, this.providerManager);
         if (!this.loroService.doc) {
             logger.warn('P2P Initialization aborted: Loro doc is not loaded.');
             return;

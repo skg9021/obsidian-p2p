@@ -1,5 +1,5 @@
 import { writable, type Writable } from 'svelte/store';
-import type { PeerInfo, ConnectionStatus } from '../services/p2p-types';
+import type { PeerInfo, ConnectionStatus, TransferProgress, ConflictItem } from '../services/p2p-types';
 import type { LoroDoc } from 'loro-crdt';
 
 export interface HistoryItem {
@@ -21,6 +21,8 @@ export interface LoroState {
     history: HistoryItem[];
     isDetached: boolean;
     currentFrontiers: any[];
+    activeTransfers: TransferProgress[];
+    conflicts: ConflictItem[];
 }
 
 export const loroState: Writable<LoroState> = writable({
@@ -31,7 +33,9 @@ export const loroState: Writable<LoroState> = writable({
     isSyncing: false,
     history: [],
     isDetached: false,
-    currentFrontiers: []
+    currentFrontiers: [],
+    activeTransfers: [],
+    conflicts: []
 });
 
 export const docStore: Writable<LoroDoc | null> = writable(null);

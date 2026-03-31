@@ -69,6 +69,17 @@ export class ChunkEngine {
         return this.incomingChunks.has(hash);
     }
 
+    public getTransferProgress(): { hash: string, progress: number }[] {
+        const progress: { hash: string, progress: number }[] = [];
+        this.incomingChunks.forEach((val, hash) => {
+            progress.push({
+                hash,
+                progress: Math.floor((val.received / val.total) * 100)
+            });
+        });
+        return progress;
+    }
+
     public clear(hash: string) {
         this.incomingChunks.delete(hash);
     }
