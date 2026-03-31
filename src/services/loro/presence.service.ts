@@ -14,7 +14,7 @@ export class PresenceService {
         this.core.ephemeral.set(myId, updated);
 
         if (data.name) {
-            this.core.peerMetadataMap.set(myId, data.name);
+            this.core.presenceMap.set(myId, data.name);
             this.core.doc.commit();
         }
     }
@@ -28,7 +28,7 @@ export class PresenceService {
     }
 
     getPeerName(peerId: string): string {
-        const name = this.core.peerMetadataMap.get(peerId) as string;
+        const name = this.core.presenceMap.get(peerId) as string;
         if (name) return name;
         return peerId === this.core.peerIdStr ? 'You' : `Unknown (#${peerId.slice(0, 6)})`;
     }

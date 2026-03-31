@@ -15,6 +15,10 @@ export class VaultSyncService {
     private checkpointTimers: Map<string, any> = new Map();
     private LoroTextClass: any;
 
+    // Batching for local events
+    private pendingLocalEvents: boolean = false;
+    private batchTimer: any = null;
+
     // Injected by LoroService Facade
     public onPeersUpdated: () => void = () => {};
 
@@ -41,9 +45,16 @@ export class VaultSyncService {
 
         try {
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
-                const data = node.data;
-                const type = data.get('type') as string || 'file';
-                const originalName = data.get('name') as string || 'unnamed';
+                const nodeId = node.id.toString();
+                const metadata = this.core.vaultRegistry.get(nodeId) as any;
+                
+                if (!metadata) {
+                    logger.warn(`[VaultSync] Missing metadata for node ${nodeId}. Skipping.`);
+                    return;
+                }
+
+                const type = metadata.type || 'file';
+                const originalName = metadata.filename || 'unnamed';
                 
                 let fullPath = parentPath ? `${parentPath}/${originalName}` : originalName;
                 
@@ -53,25 +64,25 @@ export class VaultSyncService {
                 }
                 
                 seenPaths.add(fullPath);
-                newNodePathCache.set(fullPath, node.id.toString());
+                newNodePathCache.set(fullPath, nodeId);
 
                 if (type === 'file') {
                     if (!fullPath.toLowerCase().endsWith('.md')) return;
 
                     let content = '';
-                    const hash = data.get('hash') as string;
+                    const hash = metadata.hash;
 
                     if (this.settings.enableMdOffloading) {
                         if (!hash) return;
                         const snapshot = await this.noteBlob.getStoredSnapshot(hash);
                         if (snapshot) {
-                            const noteDoc = await this.noteBlob.getDoc(node.id.toString(), snapshot);
+                            const noteDoc = await this.noteBlob.getDoc(nodeId, snapshot);
                             content = noteDoc.getText('text').toString();
                         } else {
                             return; 
                         }
                     } else {
-                        const loroText = data.get('content') as LoroText;
+                        const loroText = node.data.get('content') as LoroText;
                         if (!loroText) return;
                         content = loroText.toString();
                         if (content === '' && !this.app.vault.getAbstractFileByPath(fullPath)) return;
@@ -108,6 +119,8 @@ export class VaultSyncService {
     }, 1000, true);
 
     public async handleLocalRename(oldPath: string, newPath: string) {
+        if (this.isRemoteUpdate || this.isMuted()) return;
+
         const nodeId = this.index.getIDByPath(oldPath);
         let node: LoroTreeNode | undefined;
 
@@ -130,14 +143,22 @@ export class VaultSyncService {
         }
 
         this.core.tree.move((node.id.toString() as any), (newParentId as any) || undefined);
-        node.data.set('name', newName);
+        
+        // Update Registry
+        const metadata = (this.core.vaultRegistry.get(node.id.toString()) as any) || {};
+        this.core.vaultRegistry.set(node.id.toString(), {
+            ...metadata,
+            filename: newName
+        });
 
         this.index.deleteCache(oldPath);
         this.index.updateCache(newPath, node.id.toString());
-        this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        this.scheduleBatchCommit();
     }
 
     public async handleLocalDelete(path: string) {
+        if (this.isRemoteUpdate || this.isMuted()) return;
+
         const nodeId = this.index.getIDByPath(path);
         if (!nodeId) return;
 
@@ -145,12 +166,13 @@ export class VaultSyncService {
         if (!node) return;
 
         this.core.tree.delete(nodeId as any);
+        this.core.vaultRegistry.delete(nodeId);
         this.index.deleteCache(path);
-        this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        this.scheduleBatchCommit();
     }
 
     public async handleLocalModify(file: TAbstractFile) {
-        if (this.isRemoteUpdate) return;
+        if (this.isRemoteUpdate || this.isMuted()) return;
         if (!(file instanceof TFile) || file.extension !== 'md') return;
 
         const content = await this.app.vault.read(file);
@@ -169,7 +191,7 @@ export class VaultSyncService {
             const loroText = node.data.get('content') as LoroText;
             if (loroText && loroText.toString() !== content) {
                 loroText.update(content);
-                this.core.doc.commit({ timestamp: Date.now() / 1000 });
+                this.scheduleBatchCommit();
             }
         }
     }
@@ -195,19 +217,33 @@ export class VaultSyncService {
             if (parentPath) parentId = this.getOrCreateNode(parentPath, true)?.id.toString();
 
             node = this.core.tree.createNode((parentId as any) || undefined);
-            const data = node.data;
-            data.set('name', name);
-            data.set('type', isFolder ? 'folder' : 'file');
+            
+            // Initial Registry Entry
+            this.core.vaultRegistry.set(node.id.toString(), {
+                filename: name,
+                type: isFolder ? 'folder' : 'file',
+                peer_id: this.core.doc.peerIdStr,
+                lamport: Date.now() // Standard Loro doesn't expose raw ticks easily, using timestamp as proxy for now
+            });
+            
             this.index.updateCache(path, node.id.toString());
         }
 
-        const data = node.data;
-        if (hash && data.get('hash') !== hash) data.set('hash', hash);
+        // Update Hash in Registry
+        if (hash) {
+            const metadata = (this.core.vaultRegistry.get(node.id.toString()) as any) || {};
+            if (metadata.hash !== hash) {
+                this.core.vaultRegistry.set(node.id.toString(), {
+                    ...metadata,
+                    hash: hash
+                });
+            }
+        }
 
-        if (!isFolder && !data.get('content')) {
+        if (!isFolder && !node.data.get('content')) {
             const isMd = path.toLowerCase().endsWith('.md');
             if (isMd && !this.settings.enableMdOffloading) {
-                data.setContainer('content', new this.LoroTextClass());
+                node.data.setContainer('content', new this.LoroTextClass());
             }
         }
         return node;
@@ -221,9 +257,12 @@ export class VaultSyncService {
             const snapshot = noteDoc.export({ mode: 'snapshot' });
             const hash = await this.noteBlob.computeHash(snapshot);
             
-            const data = node.data;
-            if (data.get('hash') !== hash) {
-                data.set('hash', hash);
+            const metadata = (this.core.vaultRegistry.get(nodeId) as any) || {};
+            if (metadata.hash !== hash) {
+                this.core.vaultRegistry.set(nodeId, {
+                    ...metadata,
+                    hash: hash
+                });
                 this.core.doc.commit({ timestamp: Date.now() / 1000 });
                 await this.noteBlob.storeExternalSnapshot(hash, snapshot);
             }
@@ -231,6 +270,47 @@ export class VaultSyncService {
         }, 5000);
 
         this.checkpointTimers.set(nodeId, timer);
+    }
+
+    public async bootstrapGenesisVault() {
+        logger.info('[VaultSync] Starting Genesis Bootstrap...');
+        
+        // 1. Reset Local Mappings
+        this.index.clearCache();
+        
+        // 2. Scan All Files
+        const allFiles = this.app.vault.getAllLoadedFiles();
+        
+        // Sort by path depth to ensure parents are created before children
+        allFiles.sort((a, b) => a.path.split('/').length - b.path.split('/').length);
+
+        for (const file of allFiles) {
+            if (file.path === "/") continue; // Skip root
+            
+            // Check Exclusion List
+            if (file.path.startsWith('.obsidian') || file.path.startsWith('.trash') || file.path.includes('.DS_Store')) {
+                continue;
+            }
+
+            const isFolder = file instanceof TFile ? false : true;
+            this.getOrCreateNode(file.path, isFolder);
+        }
+
+        this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        logger.info('[VaultSync] Genesis Bootstrap Complete.');
+    }
+
+    private scheduleBatchCommit() {
+        if (this.batchTimer) clearTimeout(this.batchTimer);
+        this.batchTimer = setTimeout(() => {
+            this.core.doc.commit({ timestamp: Date.now() / 1000 });
+            this.batchTimer = null;
+        }, 100);
+    }
+
+    private isMuted(): boolean {
+        // Placeholder for the "Mute" bridge logic
+        return false; 
     }
 
     private async ensureFolder(path: string) {

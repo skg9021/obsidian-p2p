@@ -82,15 +82,11 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
         this.addCommand({
-            id: 'p2p-full-reindex',
-            name: 'P2P: Full Vault Re-indexing',
+            id: 'p2p-genesis-bootstrap',
+            name: 'P2P: Run Genesis Bootstrap (Index Vault)',
             callback: () => {
-                if (this.fileTransfer) {
-                    this.fileTransfer.proactiveScan();
-                    new Notice('P2P Vault re-indexing started in background...');
-                } else {
-                    new Notice('P2P Service not initialized yet.');
-                }
+                this.loroService.bootstrapGenesisVault();
+                new Notice('P2P Genesis Bootstrap started...');
             }
         });
 
@@ -179,19 +175,12 @@ export default class P2PSyncPlugin extends Plugin {
         }));
         this.registerEvent(this.app.vault.on('delete', (file) => this.loroService.handleLocalDelete(file.path)));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
-            if (file instanceof TFile) {
-                if (file.extension === 'md') {
-                    this.loroService?.handleLocalModify(file);
-                } else if (this.fileTransfer) {
-                    this.fileTransfer.handleLocalFile(file);
-                }
-            }
+            this.loroService?.handleLocalRename(oldPath, file.path);
         }));
 
         this.registerEvent(this.app.vault.on('create', (file) => {
-            if (file instanceof TFile && this.fileTransfer) {
-                this.fileTransfer.handleLocalFile(file);
-            }
+            const isFolder = file instanceof TFile ? false : true;
+            this.loroService?.getOrCreateNode(file.path, isFolder);
         }));
 
         // 6. GUI Extensions

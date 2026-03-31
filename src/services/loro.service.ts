@@ -16,7 +16,7 @@ export class LoroService {
     // Core Components (Proxied from LoroCore)
     public get doc(): LoroDoc { return this.core.doc; }
     public get tree(): LoroTree { return this.core.tree; }
-    public get peerMetadataMap(): LoroMap { return this.core.peerMetadataMap; }
+    public get presenceMap(): LoroMap { return this.core.presenceMap; }
     public get ephemeral(): EphemeralStore { return this.core.ephemeral; }
 
     // Sub-service instances
@@ -136,6 +136,10 @@ export class LoroService {
         return this.sync.handleLocalModify(file);
     }
     applyToDisk() { return this.sync.applyToDisk(); }
+
+    async bootstrapGenesisVault() {
+        return this.sync.bootstrapGenesisVault();
+    }
 
     async syncLocalToLoro() {
         const files = this.app.vault.getMarkdownFiles();

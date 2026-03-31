@@ -55,7 +55,7 @@ export class ConflictResolver {
                         const node = group[i];
                         const nodeIdStr = node.id.toString();
                         const peerId = nodeIdStr.split(/[at:@]/)[0] || 'unknown'; 
-                        const peerName = (this.core.peerMetadataMap.get(peerId) as string) || peerId.substring(0, 6);
+                        const peerName = (this.core.presenceMap.get(peerId) as string) || peerId.substring(0, 6);
                         
                         const stripRegex = / \(Conflict - [^)]+\)/g;
                         const baseName = name.replace(stripRegex, '');

@@ -8,7 +8,8 @@ import { logger } from '../logger.service';
 export class LoroCore {
     public doc!: LoroDoc;
     public tree!: LoroTree;
-    public peerMetadataMap!: LoroMap;
+    public vaultRegistry!: LoroMap;
+    public presenceMap!: LoroMap;
     public ephemeral!: EphemeralStore;
 
     private LoroDocClass: any;
@@ -19,11 +20,12 @@ export class LoroCore {
         this.EphemeralStoreClass = loro.EphemeralStore;
 
         this.doc = new this.LoroDocClass();
-        this.tree = this.doc.getTree('obsidian-vault');
-        this.peerMetadataMap = this.doc.getMap('peer-metadata');
+        this.tree = this.doc.getTree('vault_structure');
+        this.vaultRegistry = this.doc.getMap('vault_registry');
+        this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
         
-        logger.info('[LoroCore] Initialized Document, Tree and Ephemeral Store');
+        logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
     }
 
     exportUpdate(): Uint8Array {
