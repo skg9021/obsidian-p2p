@@ -1,4 +1,4 @@
-import { App, debounce, Notice, TAbstractFile, Events } from 'obsidian';
+import { App, Notice, TAbstractFile, Events } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
 import { logger } from './logger.service';
 import { P2PSettings } from '../settings';

@@ -64,12 +64,24 @@ S3-compatible storage is used for durable full-state snapshots and binary asset 
 
 ---
 
-## Development
+## Troubleshooting & Diagnostics
+ 
+### Sync Dashboard
+Open the **P2P Sync Health** view (available in the ribbon or command palette) to:
+- Monitor **Active Transfers** with live progress bars.
+- See all **Connected Peers** and their connection source (LAN/Internet).
+- Resolve **Divergent Path Conflicts** which are automatically highlighted.
 
+### Master Reset
+If the sync engine enters an inconsistent state, use the command:
+`P2P: RESET Sync Engine (Master Clean Slate)`
+*Note: This wipes IndexedDB and CRDT history but strictly preserves your local vault files.*
+
+## Development
+ 
 1. `npm install`
 2. `npm run dev` to start watching for changes
 3. `npm run build` to build for production
-
 ## Improvements
 
 ### Local Mode
