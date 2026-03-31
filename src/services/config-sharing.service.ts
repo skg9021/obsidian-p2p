@@ -3,19 +3,21 @@ import { P2PSettings } from '../settings';
 import { SecurityService } from '../security';
 import { logger } from './logger.service';
 import { LoroService } from './loro.service';
+import { ProviderManager } from './provider-manager.service';
 
 export class ConfigSharingService {
     private actions: { [key: string]: any } = {};
 
     constructor(
         private loro: LoroService,
+        private providerManager: ProviderManager,
         private security: SecurityService,
         private settings: P2PSettings,
         private saveSettings: (settings: Partial<P2PSettings>) => Promise<void>
     ) { }
 
     setupProviderActions() {
-        const strategies = this.loro.providerManager.getStrategies();
+        const strategies = this.providerManager.getStrategies();
 
         strategies.forEach((strategy: any) => {
             const provider = strategy.getUnderlyingProvider() as any;
@@ -60,7 +62,7 @@ export class ConfigSharingService {
 
     async requestConfig(peerId: string) {
         // Find which provider has this peer
-        const provider = this.loro.providerManager.getPeerProvider(peerId) as any;
+        const provider = this.providerManager.getPeerProvider(peerId) as any;
         
         if (provider) {
             const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';
@@ -74,7 +76,7 @@ export class ConfigSharingService {
     }
 
     async shareConfig(peerId: string) {
-        const provider = this.loro.providerManager.getPeerProvider(peerId) as any;
+        const provider = this.providerManager.getPeerProvider(peerId) as any;
 
         if (provider) {
             const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';

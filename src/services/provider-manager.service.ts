@@ -2,7 +2,7 @@ import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
 import type { LoroDoc, EphemeralStore } from 'loro-crdt';
-import { debounce } from 'obsidian';
+import { debounce, Events } from 'obsidian';
 
 export class ProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -28,7 +28,7 @@ export class ProviderManager {
     public onAggregatedStatusChanged: (status: ConnectionStatus) => void = () => { };
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
-    constructor() { }
+    constructor(private events: Events) { }
 
     /**
      * Initialize strategies with the Loro document.
@@ -56,7 +56,25 @@ export class ProviderManager {
         strategy.onStatusChanged((status) => {
             this.strategyStatuses.set(strategy.id, status);
             this.recalculateAggregatedStatus();
+            
+            // If connected, sync the note-sync callbacks
+            if (status === 'connected' && strategy.provider) {
+                this.setupNoteSyncCallbacks(strategy);
+            }
         });
+    }
+
+    private setupNoteSyncCallbacks(strategy: ConnectionStrategy) {
+        if (strategy.provider && typeof strategy.provider.setNoteSyncCallbacks === 'function') {
+            strategy.provider.setNoteSyncCallbacks(
+                (nodeId: string, update: Uint8Array) => {
+                    this.events.trigger('note:remote-update', nodeId, update);
+                },
+                (nodeId: string, vv: Uint8Array, peerId: string) => {
+                    this.events.trigger('note:sync-request', nodeId, vv, peerId, strategy.id);
+                }
+            );
+        }
     }
 
     getStrategy(id: StrategyId): ConnectionStrategy | undefined {
@@ -102,6 +120,14 @@ export class ProviderManager {
         this.strategies.forEach(strategy => {
             if (strategy.isConnected() && strategy.provider) {
                 strategy.provider.broadcast(data);
+            }
+        });
+    }
+
+    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNoteUpdate === 'function') {
+                strategy.provider.broadcastNoteUpdate(nodeId, update);
             }
         });
     }

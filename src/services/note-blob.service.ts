@@ -1,82 +1,66 @@
-import { App, TFile, Notice } from 'obsidian';
-import { LoroDoc, LoroText } from 'loro-crdt';
+import { App, Events } from 'obsidian';
+import { LoroDoc } from 'loro-crdt';
 import { P2PSettings } from '../settings';
 import { logger } from './logger.service';
+import { IBlobStorage } from './storage/blob-storage';
+import { LruCache } from '../utils/lru-cache';
 
 /**
  * Manages the lifecycle of individual Markdown note Loro Documents.
- * Handles LRU caching in RAM and offloading to IndexedDB.
+ * Coordinates between RAM (LRU Cache) and Persistence (IBlobStorage).
  */
 export class NoteBlobService {
-    private ramCache: Map<string, LoroDoc> = new Map(); // nodeId -> LoroDoc
-    private lruQueue: string[] = []; // nodeId queue
-    private db: IDBDatabase | null = null;
-    private initialized = false;
+    private cache: LruCache<LoroDoc>;
     private mainPeerId: string | null = null;
-    private onLocalUpdate: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    private initialized = false;
 
-    constructor(private app: App, private settings: P2PSettings) {}
+    constructor(
+        private app: App, 
+        private settings: P2PSettings, 
+        private events: Events,
+        private storage: IBlobStorage
+    ) {
+        this.cache = new LruCache<LoroDoc>({
+            maxSize: this.settings.maxLruNoteDocs || 30,
+            onEvict: async (id, doc) => {
+                logger.debug(`[NoteBlob] Evicting ${id} to persistent storage`);
+                const snapshot = doc.export({ mode: 'snapshot' });
+                await this.storage.put(id, snapshot);
+            }
+        });
+    }
 
     async initialize() {
         if (this.initialized) return;
-        return new Promise<void>((resolve, reject) => {
-            const request = indexedDB.open('p2p-note-blobs', 1);
-            request.onupgradeneeded = (e: any) => {
-                const db = e.target.result;
-                if (!db.objectStoreNames.contains('snapshots')) {
-                    db.createObjectStore('snapshots');
-                }
-            };
-            request.onsuccess = (e: any) => {
-                this.db = e.target.result;
-                this.initialized = true;
-                logger.info('[NoteBlob] IndexedDB initialized');
-                resolve();
-            };
-            request.onerror = (e) => {
-                logger.error('[NoteBlob] Failed to init IndexedDB', e);
-                reject(e);
-            };
-        });
+        await this.storage.initialize();
+        this.initialized = true;
+        logger.info('[NoteBlob] Initialized with storage backend');
     }
 
     setMainPeerId(peerId: string) {
         this.mainPeerId = peerId;
     }
 
-    setOnLocalUpdate(cb: (nodeId: string, update: Uint8Array) => void) {
-        this.onLocalUpdate = cb;
-    }
-
     /**
      * Gets or creates a LoroDoc for a specific note.
-     * Loads from IndexedDB if not in RAM.
+     * Loads from persistent storage if not in RAM.
      */
     async getDoc(nodeId: string, initialSnapshot?: Uint8Array): Promise<LoroDoc> {
         // 1. Check RAM Cache
-        if (this.ramCache.has(nodeId)) {
-            this.updateLRU(nodeId);
-            return this.ramCache.get(nodeId)!;
+        const cachedDoc = this.cache.get(nodeId);
+        if (cachedDoc) {
+            return cachedDoc;
         }
 
-        // 2. Check IndexedDB
+        // 2. Check Persistent Storage
         let snapshot = initialSnapshot;
         if (!snapshot) {
-            snapshot = await this.loadFromDisk(nodeId);
+            snapshot = await this.storage.get(nodeId);
         }
 
         // 3. Create Doc
-        // Note: We use the same PeerID as the main doc to ensure stable authorship
         const doc = new LoroDoc();
-        if (this.mainPeerId) {
-            try {
-                // @ts-ignore - setPeerId is available in modern Loro-WASM
-                if ((doc as any).setPeerId) (doc as any).setPeerId(this.mainPeerId);
-                else if ((doc as any).set_peer_id) (doc as any).set_peer_id(this.mainPeerId);
-            } catch (e) {
-                logger.warn('[NoteBlob] Could not set stable PeerID on note doc', e);
-            }
-        }
+        this.configureDoc(doc);
 
         if (snapshot) {
             try {
@@ -88,70 +72,38 @@ export class NoteBlobService {
 
         // 4. Subscribe to Local Updates
         doc.subscribeLocalUpdates(update => {
-            if (this.onLocalUpdate) {
-                this.onLocalUpdate(nodeId, update);
-            }
+            this.events.trigger('note:local-update', nodeId, update);
         });
 
-        // 4. Add to LRU
-        this.ramCache.set(nodeId, doc);
-        this.updateLRU(nodeId);
-        this.evictIfNecessary();
+        // 5. Add to RAM Cache
+        this.cache.put(nodeId, doc);
 
         return doc;
     }
 
-    private updateLRU(nodeId: string) {
-        this.lruQueue = this.lruQueue.filter(id => id !== nodeId);
-        this.lruQueue.push(nodeId);
-    }
-
-    private async evictIfNecessary() {
-        const max = this.settings.maxLruNoteDocs || 30; // Increased default from 10 to 30
-        while (this.lruQueue.length > max) {
-            const victimId = this.lruQueue.shift();
-            if (victimId) {
-                const doc = this.ramCache.get(victimId);
-                if (doc) {
-                    logger.debug(`[NoteBlob] Evicting ${victimId} from RAM to IndexedDB`);
-                    const snapshot = doc.export({ mode: 'snapshot' });
-                    await this.saveToDisk(victimId, snapshot);
-                    // doc.detach(); // Potentially unsafe due to async checkpoint timers
-                    this.ramCache.delete(victimId);
-                }
+    private configureDoc(doc: LoroDoc) {
+        if (this.mainPeerId) {
+            try {
+                // @ts-ignore - setPeerId is available in modern Loro-WASM
+                if ((doc as any).setPeerId) (doc as any).setPeerId(this.mainPeerId);
+                else if ((doc as any).set_peer_id) (doc as any).set_peer_id(this.mainPeerId);
+            } catch (e) {
+                logger.warn('[NoteBlob] Could not set stable PeerID on note doc', e);
             }
         }
     }
 
-    async saveToDisk(id: string, data: Uint8Array): Promise<void> {
-        if (!this.db) return;
-        return new Promise((resolve, reject) => {
-            const tx = this.db!.transaction('snapshots', 'readwrite');
-            const store = tx.objectStore('snapshots');
-            store.put(data, id);
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    async loadFromDisk(id: string): Promise<Uint8Array | undefined> {
-        if (!this.db) return undefined;
-        return new Promise((resolve, reject) => {
-            const tx = this.db!.transaction('snapshots', 'readonly');
-            const store = tx.objectStore('snapshots');
-            const req = store.get(id);
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = (e) => reject(e);
-        });
-    }
-
     /**
      * Aggressive Replication: Store a blob received from the network
-     * directly into IndexedDB without necessarily loading it into RAM.
+     * directly into persistent storage without necessarily loading it into RAM.
      */
     async storeExternalSnapshot(hash: string, data: Uint8Array) {
-        await this.saveToDisk(hash, data);
-        logger.info(`[NoteBlob] Replicated blob ${hash.substring(0, 8)} to local persistence`);
+        await this.storage.put(hash, data);
+        logger.info(`[NoteBlob] Replicating blob ${hash.substring(0, 8)} to persistence`);
+    }
+
+    async getStoredSnapshot(hash: string): Promise<Uint8Array | undefined> {
+        return this.storage.get(hash);
     }
 
     /**
@@ -177,9 +129,13 @@ export class NoteBlobService {
         }
     }
 
+    async getDocFromSnapshot(nodeId: string, snapshot: Uint8Array): Promise<LoroDoc> {
+        return this.getDoc(nodeId, snapshot);
+    }
+
     destroy() {
-        this.ramCache.forEach(doc => doc.detach());
-        this.ramCache.clear();
-        if (this.db) this.db.close();
+        this.cache.forEach(doc => doc.detach());
+        this.cache.clear();
+        this.storage.destroy();
     }
 }

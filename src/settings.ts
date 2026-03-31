@@ -169,7 +169,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
 
         // --- Render Other Peers ---
-        const peers = (this.plugin.loroService && this.plugin.loroService.doc) ? this.plugin.loroService.getPeers() : [];
+        const peers = (this.plugin.providerManager) ? this.plugin.providerManager.getPeers() : [];
         logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
             container.createEl('p', { text: 'No peers connected.' });
@@ -408,7 +408,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (value) {
                         await this.plugin.reloadMqttStrategy();
                     } else {
-                        await this.plugin.loroService.providerManager.disconnectStrategy('mqtt');
+                        await this.plugin.providerManager.disconnectStrategy('mqtt');
                     }
                     this.display();
                 }));

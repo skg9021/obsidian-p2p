@@ -5,6 +5,8 @@ import { P2PSettings } from '../settings';
 import { S3SyncService } from './s3-sync.service';
 import { LoroMap, LoroTreeNode, TreeID } from 'loro-crdt';
 import { FileMetadata } from './p2p-types';
+import { ProviderManager } from './provider-manager.service';
+import { NoteBlobService } from './note-blob.service';
 
 export class FileTransferService {
     private fileRegistry!: LoroMap;
@@ -33,6 +35,8 @@ export class FileTransferService {
     constructor(
         private app: App,
         private loro: LoroService,
+        private providerManager: ProviderManager,
+        private noteBlob: NoteBlobService,
         private settings: P2PSettings,
         private s3Sync: S3SyncService
     ) {
@@ -54,7 +58,7 @@ export class FileTransferService {
         });
 
         // 4. Listen for peer updates to retry the transfers
-        this.loro.providerManager.onPeersUpdated(() => {
+        this.providerManager.onPeersUpdated(() => {
             // Re-run setup in case rooms became available after initial init
             this.setupProviderActions();
             this.debouncedReconcile();
@@ -109,7 +113,7 @@ export class FileTransferService {
                         } else if (!cached || cached.mtime !== file.stat.mtime) {
                             // Re-verify hash on disk if mtime changed or not in cache
                             const arrayBuffer = await this.app.vault.readBinary(file);
-                            const actualHash = await this.loro.noteBlobService.computeHash(new Uint8Array(arrayBuffer));
+                            const actualHash = await this.noteBlob.computeHash(new Uint8Array(arrayBuffer));
                             this.localFileHashCache.set(path, { hash: actualHash, mtime: file.stat.mtime });
                             if (actualHash !== hash) {
                                 needsDownload = true;
@@ -148,7 +152,7 @@ export class FileTransferService {
     }
 
     private setupProviderActions() {
-        this.loro.providerManager.getStrategies().forEach(strategy => {
+        this.providerManager.getStrategies().forEach(strategy => {
             const p = strategy.provider;
             const strategyId = strategy.id;
             
@@ -354,7 +358,7 @@ export class FileTransferService {
     }
 
     private async finalizeNoteBlob(hash: string, data: Uint8Array) {
-        await this.loro.noteBlobService.storeExternalSnapshot(hash, data);
+        await this.noteBlob.storeExternalSnapshot(hash, data);
         this.pendingDownloads.delete(hash);
         this.activeDownloads--;
 
@@ -406,9 +410,9 @@ export class FileTransferService {
             const nodeIds = this.hashToNodeId.get(hash);
             if (nodeIds && nodeIds.size > 0) {
                 const nodeId = nodeIds.values().next().value.toString();
-                this.loro.providerManager.getStrategies().forEach(strategy => {
+                this.providerManager.getStrategies().forEach(strategy => {
                     if (strategy.provider) {
-                        const noteDocPromise = this.loro.noteBlobService.getDoc(nodeId);
+                        const noteDocPromise = this.noteBlob.getDoc(nodeId);
                         noteDocPromise.then(doc => {
                             try {
                                 // Use VersionVector for delta sync
@@ -434,7 +438,7 @@ export class FileTransferService {
 
         // 2. Full Snapshot/Asset Download
         for (const ownerId of metadata.owners) {
-            const connection = this.loro.providerManager.getPeerProvider(ownerId);
+            const connection = this.providerManager.getPeerProvider(ownerId);
             if (connection) {
                 const { strategyId, peer } = connection;
                 const actions = this.transferAction[strategyId];
@@ -504,7 +508,7 @@ export class FileTransferService {
 
         try {
             const arrayBuffer = await this.app.vault.readBinary(file);
-            const hash = await this.loro.noteBlobService.computeHash(new Uint8Array(arrayBuffer));
+            const hash = await this.noteBlob.computeHash(new Uint8Array(arrayBuffer));
             const myId = this.loro.doc.peerIdStr;
 
             // 1. Update/Ensure Tree Node has the hash
@@ -543,9 +547,9 @@ export class FileTransferService {
             if (this.settings.enableMdOffloading && file.extension === 'md') {
                 const nodeId = this.loro.getIDByPath(file.path)?.toString();
                 if (nodeId) {
-                    const noteDoc = await this.loro.noteBlobService.getDoc(nodeId);
+                    const noteDoc = await this.noteBlob.getDoc(nodeId);
                     const snapshot = noteDoc.export({ mode: 'snapshot' });
-                    await this.loro.noteBlobService.storeExternalSnapshot(hash, snapshot);
+                    await this.noteBlob.storeExternalSnapshot(hash, snapshot);
                 }
             }
 
@@ -624,7 +628,7 @@ export class FileTransferService {
                 // If it's a note but we don't have it in CAS, we can't repair yet. 
                 // But for regular binary files, we can just hash the actual file.
                 if (file.extension === 'md' && this.settings.enableMdOffloading) {
-                    const snap = await this.loro.noteBlobService.loadFromDisk(hash);
+                    const snap = await this.noteBlob.getStoredSnapshot(hash);
                     if (!snap) return; 
                 }
 

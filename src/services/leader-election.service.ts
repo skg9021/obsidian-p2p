@@ -1,5 +1,7 @@
 import { LoroService } from './loro.service';
 import { logger } from './logger.service';
+import { ProviderManager } from './provider-manager.service';
+import { Events } from 'obsidian';
 
 export type LeaderListener = (isLeader: boolean) => void;
 
@@ -8,11 +10,15 @@ export class LeaderElectionService {
     private listeners: Set<LeaderListener> = new Set();
     private checkInterval: any;
 
-    constructor(private loroService: LoroService) {
-        // Evaluate whenever peers update
-        this.loroService.onPeersUpdated = (peers) => {
+    constructor(
+        private loroService: LoroService,
+        private providerManager: ProviderManager,
+        private events: Events
+    ) {
+        // Evaluate whenever peers update via the events bus
+        this.events.on('loro:peers-updated', () => {
             this.evaluateLeadership();
-        };
+        });
         
         // Periodic check as fallback
         this.checkInterval = setInterval(() => this.evaluateLeadership(), 10000);
@@ -35,7 +41,7 @@ export class LeaderElectionService {
 
     private evaluateLeadership() {
         if (!this.loroService.doc) return; // Wait until Loro is initialized
-        const peers = this.loroService.providerManager.getPeers();
+        const peers = this.providerManager.getPeers();
         const myId = this.loroService.doc.peerIdStr;
         
         if (peers.length === 0) {
