@@ -104,8 +104,12 @@ export class VaultSyncService {
                         await this.app.vault.create(fullPath, content);
                     }
                 } else if (type === 'folder') {
-                    if (!this.app.vault.getAbstractFileByPath(fullPath)) {
-                        await this.app.vault.createFolder(fullPath);
+                    try {
+                        if (!this.app.vault.getAbstractFileByPath(fullPath)) {
+                            await this.app.vault.createFolder(fullPath);
+                        }
+                    } catch (err) {
+                        logger.error(`[VaultSync] Failed to create folder: ${fullPath}`, err);
                     }
                     const children = (node as any).children ? ((node as any).children() || []) : [];
                     for (const child of children) await processNode(child, fullPath);
@@ -137,7 +141,10 @@ export class VaultSyncService {
             node = this.index.getNodeById(nodeId);
         }
 
-        if (!node) return;
+        if (!node) {
+            logger.debug(`[VaultSync] Rename ignored: No Loro node found for ${oldPath}`);
+            return;
+        }
 
         const newParentPath = newPath.includes('/') ? newPath.substring(0, newPath.lastIndexOf('/')) : '';
         const newName = newPath.split('/').pop() || 'unnamed';
@@ -169,7 +176,10 @@ export class VaultSyncService {
         if (!nodeId) return;
 
         const node = this.index.getNodeById(nodeId);
-        if (!node) return;
+        if (!node) {
+            logger.debug(`[VaultSync] Delete ignored: No Loro node found for ${path}`);
+            return;
+        }
 
         this.core.tree.delete(nodeId as any);
         this.core.vaultRegistry.delete(nodeId);
@@ -183,7 +193,10 @@ export class VaultSyncService {
 
         const content = await this.app.vault.read(file);
         const node = this.getOrCreateNode(file.path, false);
-        if (!node) return;
+        if (!node) {
+            logger.debug(`[VaultSync] Modify ignored: No Loro node found for ${file.path}`);
+            return;
+        }
         
         if (this.settings.enableMdOffloading) {
             const noteDoc = await this.noteBlob.getDoc(node.id.toString());
@@ -223,6 +236,7 @@ export class VaultSyncService {
             if (parentPath) {
                 const parentNode = this.getOrCreateNode(parentPath, true);
                 if (parentNode) parentId = LoroCore.stringifyID(parentNode.id);
+                else logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
             }
 
             node = this.core.tree.createNode((parentId as any) || undefined);

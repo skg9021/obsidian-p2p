@@ -135,10 +135,16 @@ export class FileTransferService {
 
     async handleFileRequest(hash: string, peerId: string, strategyId: string) {
         const nodeIds = this.reconciler.getNodesByHash(hash);
-        if (nodeIds.length === 0) return;
+        if (nodeIds.length === 0) {
+            logger.warn(`[FileSync] Received request for unknown hash: ${hash.substring(0,8)} from Peer ${peerId}. Metadata desync likely.`);
+            return;
+        }
 
         const node = this.loro.tree.getNodeByID(nodeIds[0] as any);
-        if (!node) return;
+        if (!node) {
+            logger.warn(`[FileSync] Node ID ${nodeIds[0]} found in reconciler for hash ${hash.substring(0,8)} but MIA in Loro Tree.`);
+            return;
+        }
 
         const path = this.loro.getPath(node);
         const file = this.app.vault.getAbstractFileByPath(path);
@@ -175,7 +181,10 @@ export class FileTransferService {
 
     private async finalizeFile(hash: string, data: Uint8Array) {
         const nodeIds = this.reconciler.getNodesByHash(hash);
-        if (nodeIds.length === 0) return;
+        if (nodeIds.length === 0) {
+            logger.warn(`[FileSync] Finalize aborted: No nodes found for hash ${hash.substring(0,8)}. Hash might have been orphaned during download.`);
+            return;
+        }
 
         // --- Path-at-Finish Logic ---
         for (const nodeId of nodeIds) {
@@ -255,7 +264,14 @@ export class FileTransferService {
             this.pendingDownloads.add(hash);
             this.s3Sync.downloadAsset(hash).then(data => {
                 if (data) this.finalizeFile(hash, data);
-            }).catch(() => {
+                else {
+                    logger.warn(`[FileSync] S3 Download returned empty for ${hash.substring(0,8)}`);
+                    this.pendingDownloads.delete(hash);
+                    this.activeDownloads--;
+                    this.processQueue();
+                }
+            }).catch((err) => {
+                logger.error(`[FileSync] S3 Download failed for ${hash.substring(0,8)}`, err);
                 this.pendingDownloads.delete(hash);
                 this.activeDownloads--;
                 this.processQueue();
@@ -270,7 +286,10 @@ export class FileTransferService {
     async handleLocalFile(file: TFile) {
         // Size Guardrail
         const limit = (this.settings.maxSyncFileSize || 10) * 1024 * 1024;
-        if (file.stat.size > limit) return;
+        if (file.stat.size > limit) {
+            logger.warn(`[FileSync] Skipping large asset: ${file.path} (${(file.stat.size / 1024 / 1024).toFixed(1)}MB > ${limit / 1024 / 1024}MB limit).`);
+            return;
+        }
 
         try {
             const data = await this.app.vault.readBinary(file);

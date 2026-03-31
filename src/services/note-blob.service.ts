@@ -23,9 +23,13 @@ export class NoteBlobService {
         this.cache = new LruCache<LoroDoc>({
             maxSize: this.settings.maxLruNoteDocs || 30,
             onEvict: async (id, doc) => {
-                logger.debug(`[NoteBlob] Evicting ${id} to persistent storage`);
-                const snapshot = doc.export({ mode: 'snapshot' });
-                await this.storage.put(id, snapshot);
+                try {
+                    logger.debug(`[NoteBlob] Evicting ${id} to persistent storage`);
+                    const snapshot = doc.export({ mode: 'snapshot' });
+                    await this.storage.put(id, snapshot);
+                } catch (err) {
+                    logger.error(`[NoteBlob] Eviction failed for ${id}:`, err);
+                }
             }
         });
     }
@@ -55,7 +59,11 @@ export class NoteBlobService {
         // 2. Check Persistent Storage
         let snapshot = initialSnapshot;
         if (!snapshot) {
-            snapshot = await this.storage.get(nodeId);
+            try {
+                snapshot = await this.storage.get(nodeId);
+            } catch (err) {
+                logger.error(`[NoteBlob] Persistent storage read failed for ${nodeId}`, err);
+            }
         }
 
         // 3. Create Doc
@@ -98,8 +106,12 @@ export class NoteBlobService {
      * directly into persistent storage without necessarily loading it into RAM.
      */
     async storeExternalSnapshot(hash: string, data: Uint8Array) {
-        await this.storage.put(hash, data);
-        logger.info(`[NoteBlob] Replicating blob ${hash.substring(0, 8)} to persistence`);
+        try {
+            await this.storage.put(hash, data);
+            logger.info(`[NoteBlob] Replicating blob ${hash.substring(0, 8)} to persistence`);
+        } catch (err) {
+            logger.error(`[NoteBlob] Failed to store external snapshot ${hash}`, err);
+        }
     }
 
     async getStoredSnapshot(hash: string): Promise<Uint8Array | undefined> {

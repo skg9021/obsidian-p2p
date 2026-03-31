@@ -18,12 +18,18 @@ export class ChunkEngine {
         }
 
         if (!incoming.chunks.has(index)) {
+            if (index >= total) {
+                logger.error(`[ChunkEngine] Received out-of-bounds chunk ${index} (Total: ${total}) for ${hash.substring(0,8)}`);
+                return null;
+            }
             incoming.chunks.set(index, data);
             incoming.received++;
             
             if (incoming.received % 10 === 0 || incoming.received === total) {
                 logger.debug(`[ChunkEngine] Progress for ${hash.substring(0,8)}: ${incoming.received}/${total} chunks`);
             }
+        } else {
+            logger.debug(`[ChunkEngine] Dropping duplicate chunk ${index} for ${hash.substring(0,8)}`);
         }
 
         if (incoming.received === incoming.total) {

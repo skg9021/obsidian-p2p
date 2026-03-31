@@ -97,7 +97,13 @@ export class LoroService {
     public set isRemoteUpdate(val: boolean) { if (this.sync) this.sync.isRemoteUpdate = val; }
 
     exportUpdate() { return this.core.exportUpdate(); }
-    importUpdate(update: Uint8Array) { this.core.importUpdate(update); }
+    importUpdate(update: Uint8Array) { 
+        try {
+            this.core.importUpdate(update); 
+        } catch (err) {
+            logger.error('[LoroService] Failed to import remote update (possible corruption)', err);
+        }
+    }
     exportSnapshot() { return this.core.exportSnapshot(); }
 
     updatePresence(data: any) { this.presence.updatePresence(data); }
