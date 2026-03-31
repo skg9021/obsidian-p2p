@@ -260,6 +260,8 @@ export class LoroService {
         };
 
         const roots = (this.tree as any).roots() || [];
+        logger.debug("Processing Tree. Started");
+        logger.debug("Current Tree:", this.tree);
         for (const root of roots) {
             processNode(root, 0);
         }
