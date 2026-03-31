@@ -113,9 +113,14 @@ export class FileTransferService {
                 // Discovery Probes
                 p.setProbeCallbacks(
                     (hash, peerId) => {
-                        if (this.reconciler.getNodesByHash(hash).length > 0) p.replyToProbe(hash, peerId);
+                        logger.debug(`[FileSync] Received Probe Request for ${hash.substring(0,8)} from ${peerId}`);
+                        if (this.reconciler.getNodesByHash(hash).length > 0) {
+                            logger.debug(`[FileSync] Replying to Probe: I HAVE ${hash.substring(0,8)}`);
+                            p.replyToProbe(hash, peerId);
+                        }
                     },
                     (hash, peerId) => {
+                        logger.debug(`[FileSync] Received Probe Response: Peer ${peerId} has ${hash.substring(0,8)}`);
                         this.prober.recordProvider(hash, peerId);
                         this.processQueue();
                     }
@@ -135,14 +140,22 @@ export class FileTransferService {
         const file = this.app.vault.getAbstractFileByPath(path);
         
         if (file instanceof TFile) {
-            const data = await this.app.vault.readBinary(file);
-            const actions = this.transferAction[strategyId];
-            if (!actions) return;
+            try {
+                const data = await this.app.vault.readBinary(file);
+                const actions = this.transferAction[strategyId];
+                if (!actions) return;
 
-            logger.info(`[FileSync] Sending ${file.name} to ${peerId}`);
-            this.chunkEngine.segment(hash, new Uint8Array(data), async (payload) => {
-                await actions.sendChunk(payload, peerId);
-            });
+                logger.debug(`[FileSync] Sending ${file.name} (${hash.substring(0,8)}) to ${peerId} via ${strategyId}`);
+                this.chunkEngine.segment(hash, new Uint8Array(data), async (payload) => {
+                    try {
+                        await actions.sendChunk(payload, peerId);
+                    } catch (err) {
+                        logger.error(`[FileSync] Failed to send chunk ${payload.index} for ${hash.substring(0,8)}`, err);
+                    }
+                });
+            } catch (err) {
+                logger.error(`[FileSync] Failed to read file for request: ${path}`, err);
+            }
         }
     }
 
@@ -224,6 +237,7 @@ export class FileTransferService {
             const conn = this.providerManager.getPeerProvider(providers[0]);
             if (conn) {
                 this.pendingDownloads.add(hash);
+                logger.debug(`[FileSync] Requesting content for ${hash.substring(0,8)} from Peer ${conn.peer.peerId}`);
                 this.transferAction[conn.strategyId]?.sendRequest(hash, conn.peer.peerId);
                 return;
             }

@@ -12,6 +12,7 @@ export class ChunkEngine {
     public processChunk(hash: string, index: number, total: number, data: Uint8Array): Uint8Array | null {
         let incoming = this.incomingChunks.get(hash);
         if (!incoming) {
+            logger.debug(`[ChunkEngine] Starting reassembly for ${hash.substring(0,8)} | Total ${total} chunks from peer`);
             incoming = { chunks: new Map(), total, received: 0 };
             this.incomingChunks.set(hash, incoming);
         }

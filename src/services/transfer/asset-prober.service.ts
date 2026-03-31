@@ -20,6 +20,7 @@ export class AssetProber {
         if (now - last < 2000) return;
         
         this.lastProbeAt.set(hash, now);
+        logger.debug(`[AssetProber] Broadcasting Probe for ${hash.substring(0,8)}`);
         this.providerManager.getStrategies().forEach(s => {
             if (s.provider) {
                 s.provider.broadcastProbe(hash);

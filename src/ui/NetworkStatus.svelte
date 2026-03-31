@@ -11,8 +11,6 @@
         'disconnected': 'var(--da-outline)',
         'error': 'var(--da-error)'
     };
-    // Workaround to retain imports
-    loroState;
 </script>
 
 <div class="p2p-status-bar">

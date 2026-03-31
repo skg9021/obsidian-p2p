@@ -11,8 +11,6 @@
         if (!name) return '?';
         return name.split(' ').map(n => n[0]).join('').toUpperCase().slice(0, 2);
     }
-    // Workaround to retain imports
-    loroState;
 </script>
 
 <div class="p2p-rooms-container">

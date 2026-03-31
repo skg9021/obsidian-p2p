@@ -55,8 +55,6 @@
             await plugin.loroService.checkoutToLatest();
         }
     }
-    // Workaround to retain imports
-    loroState;
 </script>
 
 <div class="p2p-history-container">
