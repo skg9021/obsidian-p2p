@@ -1,4 +1,4 @@
-import { LoroDoc, EphemeralStore, LoroEventBatch } from 'loro-crdt';
+import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
 
@@ -41,6 +41,9 @@ export class LoroProvider {
     private logStats = { updates: 0, bytes: 0 };
     private lastLogTime = Date.now();
 
+    private unsubs: (() => void)[] = [];
+    private actionsInitialized = false;
+
     constructor(
         public doc: LoroDoc,
         public room: any, // Trystero room
@@ -53,6 +56,9 @@ export class LoroProvider {
     }
 
     private setupActions() {
+        if (this.actionsInitialized) return;
+        this.actionsInitialized = true;
+
         // Initialize all actions once to prevent listener leaks and state issues
         const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
         const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
@@ -97,22 +103,27 @@ export class LoroProvider {
             }
         });
 
-        getHandshake((receivedFrontier: any, peerId: string) => {
+        getHandshake((receivedFrontierBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Handshake received from ${peerId}`);
             
-            // Loro doc.frontiers() returns Frontiers (an array of IDs)
-            // Trystero's JSON serialization is perfect for this.
-            this.peerFrontiers.set(peerId, receivedFrontier);
-            
-            // Calculate and send missing delta
             try {
-                const deltaBuffer = this.doc.export({ mode: 'update', from: receivedFrontier });
+                // Ensure received bytes are converted to Uint8Array
+                const bytes = new Uint8Array(receivedFrontierBytes);
+                
+                // Decode binary frontiers and convert to VersionVector (needed for export)
+                const frontiers = decodeFrontiers(bytes);
+                const vv = this.doc.frontiersToVV(frontiers);
+                
+                this.peerFrontiers.set(peerId, vv as any);
+                
+                // Calculate and send missing delta using the converted VersionVector
+                const deltaBuffer = this.doc.export({ mode: 'update', from: vv as any });
                 if (deltaBuffer.byteLength > 0) {
                     this.sendUpdate(deltaBuffer, peerId);
                 }
             } catch (e) {
-                // If frontier is incompatible or from a different world, send full snapshot
+                // If version is incompatible (e.g. after a Master Reset), send full snapshot
                 logger.warn(`[LoroProvider] Handshake failed from ${peerId}, sending snapshot.`, e);
                 this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
             }
@@ -180,14 +191,17 @@ export class LoroProvider {
 
     private setupSync() {
         this.room.onPeerJoin((peerId: string) => {
+            if (this.isDestroyed) return;
             this.log(`Peer joined: ${peerId}`);
             // Mode 1: Handshake
-            const myFrontier = this.doc.frontiers();
-            this.sendHandshake(myFrontier, peerId);
+            // Use Frontiers for network efficiency. Encode them safely as binary arrays
+            // to bypass BigInt JSON stringify errors and WASM pointer issues.
+            const frontiersArray = Array.from(encodeFrontiers(this.doc.frontiers()));
+            this.sendHandshake(frontiersArray, peerId);
         });
 
         // Mode 2: Optimized Live Stream (Throttled)
-        this.doc.subscribeLocalUpdates(update => {
+        const unsub = this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
             this.updateBuffer.push(update);
             this.bufferSize += update.byteLength;
@@ -200,6 +214,7 @@ export class LoroProvider {
                 this.throttleTimer = setTimeout(() => this.flushUpdates(), interval);
             }
         });
+        this.unsubs.push(unsub);
     }
 
     private flushUpdates() {
@@ -242,7 +257,7 @@ export class LoroProvider {
     private setupPresence() {
         // Subscribe to ALL local EphemeralStore changes (including cursors)
         // and broadcast them immediately to all peers.
-        this.ephemeral.subscribe(() => {
+        const unsub = this.ephemeral.subscribe(() => {
             if (this.isDestroyed) return;
             const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
             if (myPresence) {
@@ -252,6 +267,7 @@ export class LoroProvider {
                 });
             }
         });
+        this.unsubs.push(unsub);
 
         // Periodic broadcast as fallback/heartbeat
         const interval = setInterval(() => {
@@ -350,6 +366,10 @@ export class LoroProvider {
 
     public destroy() {
         this.isDestroyed = true;
+        this.unsubs.forEach(unsub => {
+            try { unsub(); } catch (e) {}
+        });
+        this.unsubs = [];
         this.onPeerUpdateCallbacks.clear();
         this.onStatusChangedCallbacks.clear();
         this.room.leave();
