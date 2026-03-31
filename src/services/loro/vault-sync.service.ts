@@ -47,16 +47,16 @@ export class VaultSyncService {
 
         try {
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
-                const nodeId = node.id.toString();
+                const nodeId = LoroCore.stringifyID(node.id);
                 const metadata = this.core.vaultRegistry.get(nodeId) as any;
                 
                 if (!metadata) {
-                    logger.warn(`[VaultSync] Missing metadata for node ${nodeId}. Skipping.`);
-                    return;
+                    logger.debug(`[VaultSync] Metadata pending for node ${nodeId}. Continuing to children.`);
+                    // We DON'T return here, so we can ensure potential children nodes sync
                 }
 
-                const type = metadata.type || 'file';
-                const originalName = metadata.filename || 'unnamed';
+                const type = metadata?.type || 'file';
+                const originalName = metadata?.filename || 'unnamed';
                 
                 let fullPath = parentPath ? `${parentPath}/${originalName}` : originalName;
                 
@@ -69,12 +69,11 @@ export class VaultSyncService {
                 newNodePathCache.set(fullPath, nodeId);
 
                 if (type === 'file') {
-                    if (!fullPath.toLowerCase().endsWith('.md')) return;
-
+                    const isMd = fullPath.toLowerCase().endsWith('.md');
                     let content = '';
-                    const hash = metadata.hash;
+                    const hash = metadata?.hash;
 
-                    if (this.settings.enableMdOffloading) {
+                    if (this.settings.enableMdOffloading && isMd) {
                         if (!hash) return;
                         const snapshot = await this.noteBlob.getStoredSnapshot(hash);
                         if (snapshot) {
@@ -83,11 +82,15 @@ export class VaultSyncService {
                         } else {
                             return; 
                         }
-                    } else {
+                    } else if (isMd) {
                         const loroText = node.data.get('content') as LoroText;
                         if (!loroText) return;
                         content = loroText.toString();
                         if (content === '' && !this.app.vault.getAbstractFileByPath(fullPath)) return;
+                    } else {
+                        // Binary file placeholder - ensures folder but doesn't write content
+                        // Actual byte transfer is handled by FileTransferService/ChunkEngine
+                        return;
                     }
 
                     const file = this.app.vault.getAbstractFileByPath(fullPath);
@@ -144,11 +147,12 @@ export class VaultSyncService {
             newParentId = this.getOrCreateNode(newParentPath, true)?.id.toString();
         }
 
-        this.core.tree.move((node.id.toString() as any), (newParentId as any) || undefined);
+        this.core.tree.move((LoroCore.stringifyID(node.id) as any), (newParentId as any) || undefined);
         
         // Update Registry
-        const metadata = (this.core.vaultRegistry.get(node.id.toString()) as any) || {};
-        this.core.vaultRegistry.set(node.id.toString(), {
+        const nodeIdStr = LoroCore.stringifyID(node.id);
+        const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
+        this.core.vaultRegistry.set(nodeIdStr, {
             ...metadata,
             filename: newName
         });
@@ -216,27 +220,32 @@ export class VaultSyncService {
         if (!node) {
             const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
             let parentId: string | undefined;
-            if (parentPath) parentId = this.getOrCreateNode(parentPath, true)?.id.toString();
+            if (parentPath) {
+                const parentNode = this.getOrCreateNode(parentPath, true);
+                if (parentNode) parentId = LoroCore.stringifyID(parentNode.id);
+            }
 
             node = this.core.tree.createNode((parentId as any) || undefined);
+            const nodeIdStr = LoroCore.stringifyID(node.id);
             
             // Initial Registry Entry
-            this.core.vaultRegistry.set(node.id.toString(), {
+            this.core.vaultRegistry.set(nodeIdStr, {
                 filename: name,
                 type: isFolder ? 'folder' : 'file',
                 peer_id: this.core.doc.peerIdStr,
-                lamport: Date.now(), // Standard Loro doesn't expose raw ticks easily, using timestamp as proxy for now
+                lamport: Date.now(),
                 hash: hash || ''
             });
             
-            this.index.updateCache(path, node.id.toString());
+            this.index.updateCache(path, nodeIdStr);
         }
 
         // Update Hash in Registry
         if (hash) {
-            const metadata = (this.core.vaultRegistry.get(node.id.toString()) as any) || {};
+            const nodeIdStr = LoroCore.stringifyID(node.id);
+            const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
             if (metadata.hash !== hash) {
-                this.core.vaultRegistry.set(node.id.toString(), {
+                this.core.vaultRegistry.set(nodeIdStr, {
                     ...metadata,
                     hash: hash
                 });

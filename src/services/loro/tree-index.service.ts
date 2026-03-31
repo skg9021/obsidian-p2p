@@ -15,7 +15,8 @@ export class TreeIndexService {
         const parts: string[] = [];
         let current: LoroTreeNode | undefined = node;
         while (current) {
-            const metadata = this.core.vaultRegistry.get(current.id.toString()) as any;
+            const nodeId = LoroCore.stringifyID(current.id);
+            const metadata = this.core.vaultRegistry.get(nodeId) as any;
             const name = metadata?.filename;
             if (name) parts.unshift(name);
             current = current.parent();

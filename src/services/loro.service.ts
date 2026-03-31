@@ -234,7 +234,7 @@ export class LoroService {
         if (!this.tree) return 'Tree not initialized';
         const lines: string[] = ['--- Loro Tree Structure ---'];
         const processNode = (node: LoroTreeNode, depth: number) => {
-            const nodeId = node.id.toString();
+            const nodeId = LoroCore.stringifyID(node.id);
             const meta = this.vaultRegistry.get(nodeId) as any;
             
             const name = meta?.filename || 'unnamed';

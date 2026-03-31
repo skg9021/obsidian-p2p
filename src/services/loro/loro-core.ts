@@ -46,6 +46,18 @@ export class LoroCore {
         return this.doc.peerIdStr;
     }
 
+    /**
+     * Deterministically stringify a Loro ID to prevent peer-OS serialization mismatches.
+     * Format: 'peerID:counter'
+     */
+    public static stringifyID(id: any): string {
+        if (!id) return '';
+        if (typeof id === 'string') return id;
+        const peer = id.peer ? id.peer.toString() : '0';
+        const counter = id.counter !== undefined ? id.counter : 0;
+        return `${peer}:${counter}`;
+    }
+
     destroy() {
         if (this.ephemeral) this.ephemeral.destroy();
     }

@@ -3,6 +3,7 @@ import { logger } from '../logger.service';
 import { LoroService } from '../loro.service';
 import { NoteBlobService } from '../note-blob.service';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
+import { LoroCore } from '../loro/loro-core';
 
 /**
  * VaultReconciler: Syncs Disk content with Loro Registry.
@@ -35,14 +36,20 @@ export class VaultReconciler {
         const missingHashes: Set<string> = new Set();
         
         const processNode = async (node: LoroTreeNode) => {
-            const nodeId = node.id.toString();
+            const nodeId = LoroCore.stringifyID(node.id);
             const metadata = vaultRegistry.get(nodeId) as any;
-            if (!metadata) return;
-
-            const hash = metadata.hash;
             const path = getPath(node);
             
-            if (hash) {
+            if (!metadata) {
+                logger.debug(`[VaultReconciler] No metadata for node ${nodeId} at "${path}". Keys in registry: ${Array.from(vaultRegistry.keys()).length}`);
+                // Don't log all keys every time, only if it seems like a specific target is missing but registry is populated
+                if (Array.from(vaultRegistry.keys()).length > 0 && Math.random() < 0.01) {
+                     logger.trace(`[VaultReconciler] Sample Registry Keys: ${Array.from(vaultRegistry.keys()).slice(0, 5).join(', ')}`);
+                }
+            }
+            
+            if (metadata && metadata.hash) {
+                const hash = metadata.hash;
                 // Update O(1) lookup cache
                 let nodes = this.hashToNodeId.get(hash);
                 if (!nodes) {
@@ -63,10 +70,13 @@ export class VaultReconciler {
                         this.localFileHashCache.set(path, { hash: actualHash, mtime: file.stat.mtime });
                         
                         if (actualHash !== hash) {
-                            missingHashes.add(hash);
+                             missingHashes.add(hash);
                         }
                     }
                 }
+            } else if (!metadata) {
+                // If metadata is missing, we can't know the hash, but we should NOT stop recursing
+                // because children might have metadata (though unlikely in current schema)
             }
 
             const children = (node as any).children ? ((node as any).children() || []) : [];

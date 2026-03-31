@@ -13,6 +13,7 @@ import { VaultReconciler } from './transfer/vault-reconciler.service';
 import { AssetProber } from './transfer/asset-prober.service';
 import { ChunkEngine } from './transfer/chunk-engine.service';
 import { S3FallbackManager } from './transfer/s3-fallback.service';
+import { LoroCore } from './loro/loro-core';
 
 /**
  * FileTransferService: The Orchestrator for P2P binary asset synchronization.
@@ -89,6 +90,9 @@ export class FileTransferService {
                 if (nodeIds.length > 0) {
                     const node = this.loro.tree.getNodeByID(nodeIds[0] as any);
                     if (node) this.queueDownload(this.loro.getPath(node), hash, registryMeta);
+                    else {
+                        logger.warn(`[FileSync] Node ID ${nodeIds[0]} found in reconciler but missing in Loro Tree. (ID Check: ${LoroCore.stringifyID(nodeIds[0])})`);
+                    }
                 }
             }
         }
@@ -273,11 +277,13 @@ export class FileTransferService {
             const hash = await this.noteBlob.computeHash(new Uint8Array(data));
 
             // Registry Update
-            this.loro.getOrCreateNode(file.path, false, hash);
-            this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);
-            this.loro.doc.commit();
-
-            this.reconciler.updateCache(file.path, hash, file.stat.mtime);
+            const node = this.loro.getOrCreateNode(file.path, false, hash);
+            if (node) {
+                const nodeIdStr = LoroCore.stringifyID(node.id);
+                this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);
+                this.loro.doc.commit();
+                this.reconciler.updateCache(file.path, hash, file.stat.mtime);
+            }
             
             if (this.settings.enableS3Sync && this.s3Sync) {
                 await this.s3Sync.uploadAsset(new Uint8Array(data), file.extension);
@@ -299,7 +305,8 @@ export class FileTransferService {
             const nodeIds = this.reconciler.getNodesByHash(p.hash);
             let filename = 'Unknown Asset';
             if (nodeIds.length > 0) {
-                const meta = this.loro.vaultRegistry.get(nodeIds[0]) as any;
+                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
+                const meta = this.loro.vaultRegistry.get(nodeIdStr) as any;
                 if (meta) filename = meta.filename;
             }
             return { ...p, filename, status: 'downloading' };
