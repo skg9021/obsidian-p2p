@@ -33,7 +33,7 @@ export class LoroService {
     private initialized: boolean = false;
 
     constructor(
-        private app: App, 
+        private app: App,
         private plugin: Plugin,
         private settings: P2PSettings,
         private events: Events
@@ -48,7 +48,7 @@ export class LoroService {
     async initialize(noteBlobService: any, providerManager: any) {
         if (this.initialized) return;
         this.providerManager = providerManager;
-        
+
         try {
             logger.info('[LoroService] Initializing modular sync engine...');
             const loro = await import('loro-crdt') as any;
@@ -59,8 +59,8 @@ export class LoroService {
 
             // 2. Initialize Sync Layer (Still needs NoteBlob for disk I/O)
             this.sync = new VaultSyncService(
-                this.app, this.plugin, this.settings, this.core, this.index, 
-                this.conflict, noteBlobService, 
+                this.app, this.plugin, this.settings, this.core, this.index,
+                this.conflict, noteBlobService,
                 { LoroText: loro.LoroText }
             );
 
@@ -71,7 +71,7 @@ export class LoroService {
                 name: this.settings.deviceName,
                 color: this.settings.userColor,
             });
-            
+
             logger.info('[LoroService] Modular engine ready');
         } catch (err) {
             logger.error('Failed to initialize LoroService', err);
@@ -104,7 +104,7 @@ export class LoroService {
     setLocalNetworkMetadata(ips: string[], isHost: boolean, port?: number) {
         this.presence.setLocalNetworkMetadata(ips, isHost, port);
     }
-    
+
     destroy() {
         this.core.destroy();
     }
@@ -113,7 +113,7 @@ export class LoroService {
     getHistory() { return this.history.getHistory(); }
     getDiff(from: any[], to: any[]) { return this.history.getDiff(from, to); }
     get isDetached() { return this.history.isDetached; }
-    async checkout(frontiers: any[]) { 
+    async checkout(frontiers: any[]) {
         await this.history.checkout(frontiers);
         await this.sync.applyToDisk();
     }
@@ -148,24 +148,24 @@ export class LoroService {
 
     async fullReset(noteBlob: any, fileTransfer: any) {
         logger.warn('[LoroService] Orchestrating Master Reset (Metadata + IndexedDB)...');
-        
+
         // 1. Wipe Persistent Caches (IndexedDB)
         if (noteBlob) await noteBlob.clearAll();
         if (fileTransfer) await fileTransfer.fullReset();
 
         // 2. Factory Reset the CRDT Metadata
         this.core.reset();
-        
+
         // 3. Re-initialize subscriptions for the new document
         this.setupSubscriptions();
 
         // 4. Re-discover all local vault files to build the new tree
         await this.sync.bootstrapGenesisVault();
-        
+
         // 5. Notify network of the new state (genesis)
         this.events.trigger('loro:doc-replaced', this.core.doc);
         this.events.trigger('loro:local-update', this.exportUpdate());
-        
+
         new Notice('P2P Master Reset: Sync history and IndexedDB cleared.');
     }
 
@@ -186,7 +186,7 @@ export class LoroService {
 
     getSyncMetrics(peersCount: number) {
         if (!this.doc || !this.assetRegistry) return null;
-        
+
         let totalNodes = 0, offloadedNotes = 0, inlineNotes = 0, assets = 0;
 
         // Optimized Registry Scan
@@ -197,7 +197,7 @@ export class LoroService {
             if (m.hash) {
                 const isMd = (m.filename || '').endsWith('.md');
                 if (isMd) {
-                    offloadedNotes++; 
+                    offloadedNotes++;
                 } else assets++;
             }
         }
@@ -231,24 +231,27 @@ export class LoroService {
     }
 
     dumpTree() {
-        if (!this.tree) return 'Tree not initialized';
+        if (!this.tree) {
+            logger.debug("Tree not initialized")
+            return 'Tree not initialized';
+        }
         const lines: string[] = ['--- Loro Tree Structure ---'];
         const processNode = (node: LoroTreeNode, depth: number) => {
             const nodeId = LoroCore.stringifyID(node.id);
             const meta = this.vaultRegistry.get(nodeId) as any;
-            
+
             const name = meta?.filename || 'unnamed';
             const type = meta?.type || 'unknown';
             const hash = meta?.hash || '';
             const indent = '  '.repeat(depth);
-            
+
             let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}`;
             if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
             line += ` (id: ${nodeId})`;
             if (node.isDeleted()) line += ' [DELETED]';
-            
+
             lines.push(line);
-            
+
             // Recurse into children
             const children = (node as any).children ? (node as any).children() : [];
             for (const child of children) {
@@ -260,6 +263,7 @@ export class LoroService {
         for (const root of roots) {
             processNode(root, 0);
         }
+        logger.debug("Processed tree. Ouput:", lines.join('\n'))
         return lines.join('\n');
     }
 }
