@@ -65,7 +65,8 @@ export class LocalStrategy implements ConnectionStrategy {
                     roomName: fullRoomName,
                     clientId: this.doc.peerIdStr,
                     source: 'local',
-                    syncDeltaFrequency: settings.syncDeltaFrequency
+                    syncDeltaFrequency: settings.syncDeltaFrequency,
+                    enableDebugLogs: settings.enableDebugLogs
                 }
             );
 

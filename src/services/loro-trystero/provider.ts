@@ -111,10 +111,19 @@ export class LoroProvider {
                 // Ensure received bytes are converted to Uint8Array
                 const bytes = new Uint8Array(receivedFrontierBytes);
                 
-                // Decode binary frontiers and convert to VersionVector (needed for export)
+                // Decode binary frontiers
                 const frontiers = decodeFrontiers(bytes);
-                const vv = this.doc.frontiersToVV(frontiers);
                 
+                if (this.options.enableDebugLogs) {
+                    logger.debug(`[LoroProvider] Handshake Detail from ${peerId}:`, {
+                        receivedFrontiers: frontiers.map(f => `${f.counter}@${f.peer}`),
+                        myPeerId: this.doc.peerIdStr,
+                        myFrontiers: this.doc.frontiers().map(f => `${f.counter}@${f.peer}`)
+                    });
+                }
+
+                // Convert to VersionVector (needed for export)
+                const vv = this.doc.frontiersToVV(frontiers);
                 this.peerFrontiers.set(peerId, vv as any);
                 
                 // Calculate and send missing delta using the converted VersionVector
