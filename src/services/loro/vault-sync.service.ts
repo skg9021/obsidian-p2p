@@ -374,9 +374,19 @@ export class VaultSyncService {
             if (!node || node.isDeleted()) continue;
 
             const path = this.index.getPath(node);
+            const type = (meta as any)?.type || 'file';
+
             if (!diskFiles.has(path)) {
-                logger.warn(`[VaultSync] File "${path}" found in Registry but missing on Disk. Syncing deletion to swarm.`);
-                this.handleLocalDelete(path);
+                if (type === 'folder') {
+                    logger.info(`[VaultSync] Folder "${path}" missing on disk. Re-creating...`);
+                    await this.ensureFolder(path + '/dummy'); // Helper to ensure parents
+                    await this.app.vault.createFolder(path);
+                } else {
+                    logger.info(`[VaultSync] File "${path}" found in Registry but missing on Disk. Leaving in CRDT for re-sync.`);
+                    // We don't call handleLocalDelete here.
+                    // Instead, FileTransferService's debouncedReconcile will 
+                    // see this missing hash and queue a re-download.
+                }
             }
         }
 
