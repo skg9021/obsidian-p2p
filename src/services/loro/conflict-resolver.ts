@@ -1,12 +1,13 @@
 import { LoroTreeNode } from 'loro-crdt';
 import { LoroCore } from './loro-core';
 import { logger } from '../logger.service';
+import { P2PSettings } from '../../settings';
 
 /**
  * ConflictResolver: Implements deterministic reconciliation for tree name collisions.
  */
 export class ConflictResolver {
-    constructor(private core: LoroCore) {}
+    constructor(private core: LoroCore, private settings: P2PSettings) {}
 
     /**
      * Deterministically resolves name collisions in the Loro Tree.
@@ -23,7 +24,8 @@ export class ConflictResolver {
             const nameGroups = new Map<string, LoroTreeNode[]>();
             
             for (const node of nodes) {
-                const metadata = this.core.vaultRegistry.get(node.id.toString()) as any;
+                const nodeIdStr = LoroCore.stringifyID(node.id);
+                const metadata = this.core.vaultRegistry.get(nodeIdStr) as any;
                 if (!metadata) continue;
 
                 const name = metadata.filename || 'unnamed';
@@ -35,7 +37,7 @@ export class ConflictResolver {
 
             for (const [originalName, group] of nameGroups.entries()) {
                 if (group.length <= 1) {
-                    await this.recurse(group[0], processLevel);
+                    if (group[0]) await this.recurse(group[0], processLevel);
                     continue;
                 }
 
@@ -43,8 +45,10 @@ export class ConflictResolver {
 
                 // Pick deterministic winner: Lowest Lamport, then Alphanumeric PeerID
                 const sortedGroup = [...group].sort((a, b) => {
-                    const metaA = this.core.vaultRegistry.get(a.id.toString()) as any;
-                    const metaB = this.core.vaultRegistry.get(b.id.toString()) as any;
+                    const idA = LoroCore.stringifyID(a.id);
+                    const idB = LoroCore.stringifyID(b.id);
+                    const metaA = this.core.vaultRegistry.get(idA) as any;
+                    const metaB = this.core.vaultRegistry.get(idB) as any;
                     const lampA = metaA?.lamport || 0;
                     const lampB = metaB?.lamport || 0;
                     if (lampA !== lampB) return lampA - lampB; 
@@ -52,13 +56,13 @@ export class ConflictResolver {
                 });
 
                 const winner = sortedGroup[0];
-                const winnerId = winner.id.toString();
+                const winnerId = LoroCore.stringifyID(winner.id);
                 const winnerMeta = this.core.vaultRegistry.get(winnerId) as any;
                 const isFolder = winnerMeta?.type === 'folder';
 
                 for (let i = 1; i < sortedGroup.length; i++) {
                     const loser = sortedGroup[i];
-                    const loserId = loser.id.toString();
+                    const loserId = LoroCore.stringifyID(loser.id);
                     const loserMeta = this.core.vaultRegistry.get(loserId) as any;
                     if (!loserMeta) continue;
 
@@ -104,7 +108,14 @@ export class ConflictResolver {
 
                         // Divergent Content -> Rename
                         const peerId = loserMeta.peer_id || 'unknown';
-                        const peerName = (this.core.presenceMap.get(peerId) as any)?.name || 'Unknown';
+                        let peerName = 'Unknown';
+                        
+                        if (peerId === this.core.doc.peerIdStr) {
+                            peerName = this.settings.deviceName || 'Local Device';
+                        } else {
+                            peerName = (this.core.presenceMap.get(peerId) as any)?.name || 'Unknown';
+                        }
+                        
                         const conflictSuffix = ` (Conflict - ${peerName}@${peerId.substring(0, 4)})`;
 
                         if (!originalName.includes(conflictSuffix)) {

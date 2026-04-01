@@ -58,6 +58,59 @@ sequenceDiagram
     N->>N: Merge Complete
 ```
 
+## 4. Metadata & Registry Lifecycle
+This diagram depicts the coordination between the three layers of Loro metadata (Tree, Vault, and Asset registries) during local file creation and remote reconciliation.
+
+```mermaid
+sequenceDiagram
+    participant O as Obsidian (Local)
+    participant V as VaultSyncService
+    participant C as LoroCore (CRDT)
+    participant B as NoteBlobService
+    participant F as FileTransferService
+    participant P as P2P Network (Peer B)
+
+    Note over O, P: LOCAL CREATION FLOW
+    O->>V: on('create') "Image.png"
+    V->>C: tree.createNode(parent)
+    V->>C: vault_registry.set(nodeId, { filename, type, peer_id, lamport })
+    Note right of C: [vault_registry] populated:<br/>filename: "Image.png"<br/>type: "file"<br/>peer_id: "local-id"<br/>lamport: Date.now()
+    
+    O->>B: readBinary("Image.png")
+    B->>B: computeHash(data)
+    B-->>V: returns "abc-123"
+    V->>C: vault_registry.set(nodeId, { ..., hash: "abc-123" })
+    Note right of C: [vault_registry] updated:<br/>hash: "abc-123"
+    
+    V->>C: asset_registry.set("abc-123", { hash: "abc-123", size, type })
+    Note right of C: [asset_registry] populated:<br/>hash: "abc-123"<br/>size: 1024KB<br/>type: "image/png"
+    
+    C->>P: P2P Broadcast: doc.export(update)
+
+    Note over O, P: REMOTE RECONCILIATION FLOW (Peer A receives from Peer B)
+    P->>C: doc.import(remote_update)
+    Note right of C: Tree, Vault Registry, and Asset Registry<br/>are merged automatically by CRDT.
+    
+    C->>F: doc.subscribe(change_event)
+    F->>F: debouncedReconcile()
+    
+    F->>F: reconciler.reconcile(tree_roots)
+    rect rgb(200, 230, 255)
+        Note right of F: RECONCILE LOOP:
+        F->>C: get nodeId from tree node
+        F->>C: vault_registry.get(nodeId) -> returns hash "abc-123"
+        F->>F: check if "Image.png" exists on disk
+        F->>F: IF missing, add "abc-123" to missingHashes
+    end
+    
+    F->>C: asset_registry.get("abc-123")
+    Note right of C: Returns { size, type } if Peer B shared it.
+    
+    F->>F: AssetProber.broadcastProbe("abc-123")
+    P-->>F: ProbeResponse: "I have abc-123"
+    F->>F: queueDownload("Image.png", "abc-123")
+```
+
 ## Summary of Reconciliation Points
 | Hook | Logic | Frequency |
 | :--- | :--- | :--- |
@@ -65,3 +118,5 @@ sequenceDiagram
 | **Remote Update** | `resolveSemanticConflicts()` | After every metadata sync session |
 | **Hash Mismatch** | Proactive Handshake | On discovery of newer content |
 | **Local Save** | `scheduleRegistrySave()` | Debounced 5s after every modification |
+| **Loro Handshake** | `debouncedReconcile(true)` | After metadata exchange completes |
+

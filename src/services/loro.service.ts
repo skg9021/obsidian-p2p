@@ -44,7 +44,7 @@ export class LoroService {
         this.core = new LoroCore();
         this.presence = new PresenceService(this.core);
         this.index = new TreeIndexService(this.core, this.settings);
-        this.conflict = new ConflictResolver(this.core);
+        this.conflict = new ConflictResolver(this.core, this.settings);
         this.history = new HistoryService(this.core, this.presence);
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
@@ -52,6 +52,12 @@ export class LoroService {
     async initialize(noteBlobService: any, providerManager: any) {
         if (this.initialized) return;
         this.providerManager = providerManager;
+
+        // Ensure presence is set as early as possible for reconciliation logs
+        this.updatePresence({
+            name: this.settings.deviceName,
+            color: this.settings.userColor,
+        });
 
         try {
             logger.info('[LoroService] Initializing modular sync engine...');
@@ -69,12 +75,7 @@ export class LoroService {
             );
 
             this.setupSubscriptions();
-
             this.initialized = true;
-            this.updatePresence({
-                name: this.settings.deviceName,
-                color: this.settings.userColor,
-            });
 
             logger.info('[LoroService] Modular engine ready');
         } catch (err) {

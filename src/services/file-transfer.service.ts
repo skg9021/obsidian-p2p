@@ -90,15 +90,20 @@ export class FileTransferService {
         
         for (const hash of missingHashes) {
             const registryMeta = this.assetRegistry.get(hash) as AssetRegistryEntry;
+            const nodeIds = this.reconciler.getNodesByHash(hash);
+            const path = nodeIds.length > 0 ? this.loro.getPath(this.loro.tree.getNodeByID(nodeIds[0] as any)!) : 'unknown';
+
             if (registryMeta) {
-                const nodeIds = this.reconciler.getNodesByHash(hash);
                 if (nodeIds.length > 0) {
                     const node = this.loro.tree.getNodeByID(nodeIds[0] as any);
-                    if (node) this.queueDownload(this.loro.getPath(node), hash, registryMeta);
-                    else {
-                        logger.warn(`[FileSync] Node ID ${nodeIds[0]} found in reconciler but missing in Loro Tree. (ID Check: ${LoroCore.stringifyID(nodeIds[0])})`);
-                    }
+                    if (node) this.queueDownload(path, hash, registryMeta);
                 }
+            } else {
+                // If we have a hash in the Vault Registry but no info in the Asset Registry,
+                // it means we know a file should exist but don't know its metadata (size/type).
+                // We MUST probe for it anyway to discover the metadata and its location.
+                logger.debug(`[FileSync] Hash ${hash.substring(0,8)} missing from Asset Registry. Broadcasting probe...`);
+                this.prober.broadcastProbe(hash);
             }
         }
         this.processQueue();
