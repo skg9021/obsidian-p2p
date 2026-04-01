@@ -449,6 +449,7 @@ export class VaultSyncService {
                         const conflictPath = path.replace(/(\.[^.]+)$/, ` (Conflict - Local)$1`);
                         logger.warn(`[VaultSync] Binary conflict for "${path}". Renaming local to ${conflictPath}`);
                         await this.app.vault.rename(file, conflictPath);
+                        this.getOrCreateNode(conflictPath, false, actualHash);
                         // The original file will be re-downloaded by FileTransferService
                     }
                 }
