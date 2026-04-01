@@ -26,6 +26,7 @@ export class ProviderManager {
      * Callback for when the aggregated connection status changes.
      */
     public onAggregatedStatusChanged: (status: ConnectionStatus) => void = () => { };
+    public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
     constructor(private events: Events) { }
@@ -60,6 +61,13 @@ export class ProviderManager {
             // If connected, sync the note-sync callbacks
             if (status === 'connected' && strategy.provider) {
                 this.setupNoteSyncCallbacks(strategy);
+                
+                // Also listen for sync session completions
+                if (typeof strategy.provider.onSyncSessionComplete === 'function') {
+                    strategy.provider.onSyncSessionComplete(() => {
+                        this.onSyncComplete();
+                    });
+                }
             }
         });
     }

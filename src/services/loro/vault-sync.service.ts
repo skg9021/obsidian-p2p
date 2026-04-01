@@ -353,7 +353,94 @@ export class VaultSyncService {
         setTimeout(() => this.statusBar?.remove(), 3000);
         this.statusBar = null;
         
-        logger.info('[VaultSync] Genesis Bootstrap Complete.');
+    logger.info('[VaultSync] Genesis Bootstrap Complete.');
+    }
+
+    public async auditDisk() {
+        logger.info('[VaultSync] Starting Offline Audit (Disk Reconciliation)...');
+        const allFiles = this.app.vault.getAllLoadedFiles();
+        const diskFiles: Map<string, TAbstractFile> = new Map();
+        
+        for (const file of allFiles) {
+            if (file.path === "/" || file.path.startsWith('.') || file.path.includes('/.')) continue;
+            diskFiles.set(file.path, file);
+        }
+
+        // 1. Check Loro Registry for missing disk files
+        const registryEntries = Array.from(this.core.vaultRegistry.entries());
+        for (const [nodeId, meta] of registryEntries) {
+            const m = meta as any;
+            const node = this.index.getNodeById(nodeId as string);
+            if (!node || node.isDeleted()) continue;
+
+            const path = this.index.getPath(node);
+            if (!diskFiles.has(path)) {
+                logger.warn(`[VaultSync] File "${path}" found in Registry but missing on Disk. Syncing deletion to swarm.`);
+                this.handleLocalDelete(path);
+            }
+        }
+
+        // 2. Check Disk for missing/modified Loro nodes
+        for (const [path, file] of diskFiles) {
+            const nodeId = this.index.getIDByPath(path);
+            const isFolder = !(file instanceof TFile);
+
+            if (!nodeId) {
+                // New file created while offline?
+                logger.info(`[VaultSync] New offline file found: ${path}. Adding to Loro.`);
+                let hash = '';
+                if (!isFolder && file instanceof TFile) {
+                    const data = await this.app.vault.readBinary(file);
+                    hash = await this.noteBlob.computeHash(new Uint8Array(data));
+                }
+                this.getOrCreateNode(path, isFolder, hash);
+                continue;
+            }
+
+            // Existing node - check for modifications
+            if (!isFolder && file instanceof TFile) {
+                const node = this.index.getNodeById(nodeId);
+                if (!node || node.isDeleted()) {
+                    // CRDT says it should be deleted!
+                    logger.warn(`[VaultSync] File "${path}" exists on disk but is DELETED in CRDT. Authoritative delete.`);
+                    await this.app.vault.delete(file);
+                    continue;
+                }
+
+                const metadata = this.core.vaultRegistry.get(nodeId) as any;
+                const expectedHash = metadata?.hash;
+                const binary = await this.app.vault.readBinary(file);
+                const actualHash = await this.noteBlob.computeHash(new Uint8Array(binary));
+
+                if (expectedHash && actualHash !== expectedHash) {
+                    logger.warn(`[VaultSync] Hash mismatch for "${path}". (Registry: ${expectedHash.substring(0,8)}, Disk: ${actualHash.substring(0,8)})`);
+                    
+                    if (path.endsWith('.md')) {
+                        // Handshake & Merge
+                        logger.info(`[VaultSync] Local edit detected in Notepad for "${path}". Registering new local version vector.`);
+                        const noteDoc = await this.noteBlob.getDoc(nodeId);
+                        const text = noteDoc.getText('text');
+                        const physicalContent = await this.app.vault.read(file);
+                        
+                        if (text.toString() !== physicalContent) {
+                            text.update(physicalContent);
+                            noteDoc.commit();
+                            // Update registry hash to our new version
+                            this.core.vaultRegistry.set(nodeId, { ...metadata, hash: actualHash });
+                        }
+                    } else {
+                        // Binary Conflict
+                        const conflictPath = path.replace(/(\.[^.]+)$/, ` (Conflict - Local)$1`);
+                        logger.warn(`[VaultSync] Binary conflict for "${path}". Renaming local to ${conflictPath}`);
+                        await this.app.vault.rename(file, conflictPath);
+                        // The original file will be re-downloaded by FileTransferService
+                    }
+                }
+            }
+        }
+
+        this.core.doc.commit({ timestamp: Date.now() / 1000 });
+        logger.info('[VaultSync] Offline Audit Complete.');
     }
 
     private scheduleBatchCommit() {

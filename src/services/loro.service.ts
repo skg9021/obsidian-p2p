@@ -3,6 +3,7 @@ import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-c
 import { logger } from './logger.service';
 import { P2PSettings } from '../settings';
 import { PeerInfo } from './p2p-types';
+import { debounce } from 'obsidian';
 
 // Sub-services
 import { LoroCore } from './loro/loro-core';
@@ -29,6 +30,8 @@ export class LoroService {
     private presence: PresenceService;
     private history: HistoryService;
     private providerManager: any; // Injected later
+    private registryDebouncer: any;
+    private readonly STATE_FILE_PATH: string;
 
     private initialized: boolean = false;
 
@@ -38,11 +41,11 @@ export class LoroService {
         private settings: P2PSettings,
         private events: Events
     ) {
-        this.core = new LoroCore();
         this.presence = new PresenceService(this.core);
         this.index = new TreeIndexService(this.core, this.settings);
         this.conflict = new ConflictResolver(this.core);
         this.history = new HistoryService(this.core, this.presence);
+        this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
 
     async initialize(noteBlobService: any, providerManager: any) {
@@ -84,8 +87,10 @@ export class LoroService {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
                 this.events.trigger('loro:local-update', this.exportUpdate());
+                this.scheduleRegistrySave();
             } else {
                 this.sync.applyToDisk();
+                this.scheduleRegistrySave();
             }
             this.events.trigger('loro:history-updated', this.getHistory(), this.isDetached, this.doc.frontiers());
         });
@@ -111,7 +116,47 @@ export class LoroService {
         this.presence.setLocalNetworkMetadata(ips, isHost, port);
     }
 
+    // Persistence (Binary .loro file in plugin folder)
+    async loadRegistrySnapshot(): Promise<boolean> {
+        try {
+            const exists = await this.app.vault.adapter.exists(this.STATE_FILE_PATH);
+            if (!exists) return false;
+
+            const data = await this.app.vault.adapter.readBinary(this.STATE_FILE_PATH);
+            if (data && data.byteLength > 0) {
+                this.core.importSnapshot(new Uint8Array(data));
+                logger.info(`[LoroService] Successfully re-hydrated registry from ${this.STATE_FILE_PATH}`);
+                return true;
+            }
+            return false;
+        } catch (err) {
+            logger.error('[LoroService] Registry re-hydration fail', err);
+            return false;
+        }
+    }
+
+    private scheduleRegistrySave() {
+        if (!this.registryDebouncer) {
+            this.registryDebouncer = debounce(async () => {
+                await this.flushRegistry();
+            }, 5000, true);
+        }
+        this.registryDebouncer();
+    }
+
+    public async flushRegistry() {
+        try {
+            if (this.registryDebouncer) this.registryDebouncer.cancel();
+            const snapshot = this.core.exportSnapshot();
+            await this.app.vault.adapter.writeBinary(this.STATE_FILE_PATH, snapshot.buffer as ArrayBuffer);
+            logger.debug(`[LoroService] Saved registry snapshot (${snapshot.byteLength} bytes) to ${this.STATE_FILE_PATH}`);
+        } catch (err) {
+            logger.error('[LoroService] Registry save failed', err);
+        }
+    }
+
     destroy() {
+        this.flushRegistry();
         this.core.destroy();
     }
 
@@ -150,6 +195,10 @@ export class LoroService {
 
     async bootstrapGenesisVault() {
         return this.sync.bootstrapGenesisVault();
+    }
+
+    async auditDisk() {
+        if (this.sync) await this.sync.auditDisk();
     }
 
     async fullReset(noteBlob: any, fileTransfer: any) {
@@ -229,11 +278,19 @@ export class LoroService {
     get peerIdStr() { return this.core.peerIdStr; }
     get peerId() { return this.core.peerIdStr; }
 
+    public onPeersUpdated: () => void = () => {};
+    public onSyncComplete: () => void = () => {};
+    
     /**
      * Call this when peers are updated to trigger UI refreshes
      */
     refreshPeerList(peers: PeerInfo[]) {
         this.events.trigger('loro:peers-updated', peers);
+        this.onPeersUpdated();
+    }
+
+    notifySyncComplete() {
+        this.onSyncComplete();
     }
 
     dumpTree() {

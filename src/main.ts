@@ -304,9 +304,15 @@ export default class P2PSyncPlugin extends Plugin {
         // Expose for console debugging
         (window as any).p2p = this.fileTransfer;
 
-        // 2. Perform Eager Bootstrap (Index & Hash) BEFORE connecting to network
-        // This ensures all local files have hashes in the registry to prevent sync-conflicts.
-        await this.loroService.bootstrapGenesisVault();
+        // 2. Load Registry Snapshot or Bootstrap Genesis
+        const loaded = await this.loroService.loadRegistrySnapshot();
+        if (loaded) {
+            logger.info('[P2P] Registry loaded from disk. Running audit...');
+            await this.loroService.auditDisk();
+        } else {
+            logger.info('[P2P] No registry found. Performing Genesis Bootstrap...');
+            await this.loroService.bootstrapGenesisVault();
+        }
 
         this.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
         
@@ -384,8 +390,14 @@ export default class P2PSyncPlugin extends Plugin {
         return this.settings.secretKey || 'default-room';
     }
 
-    onunload() {
-        this.loroService?.destroy();
+    async onunload() {
+        if (this.noteBlobService) {
+            await this.noteBlobService.flushAll();
+        }
+        if (this.loroService) {
+            await this.loroService.flushRegistry();
+            this.loroService.destroy();
+        }
         this.s3Sync?.destroy();
         this.leaderElection?.destroy();
         this.localServer?.stopServer();

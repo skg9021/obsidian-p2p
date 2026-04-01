@@ -70,10 +70,22 @@ export class ConflictResolver {
                         logger.debug(`[ConflictResolver] Folder Evacuation: Merging ${loserId} into ${winnerId}`);
                         const children = (loser as any).children ? ((loser as any).children() || []) : [];
                         for (const child of children) {
-                            this.core.tree.move(child.id, winner.id);
+                            if (!child.isDeleted() && !winner.isDeleted()) {
+                                try {
+                                    this.core.tree.move(child.id, winner.id);
+                                } catch (e) {
+                                    logger.warn(`[ConflictResolver] Failed to move child ${child.id} to ${winnerId}: ${e}`);
+                                }
+                            }
                         }
-                        this.core.tree.delete(loser.id);
-                        this.core.vaultRegistry.delete(loserId);
+                        if (!loser.isDeleted()) {
+                            try {
+                                this.core.tree.delete(loser.id);
+                                this.core.vaultRegistry.delete(loserId);
+                            } catch (e) {
+                                logger.error(`[ConflictResolver] Failed to delete folder ${loserId}: ${e}`);
+                            }
+                        }
                         continue;
                     }
 
@@ -81,8 +93,14 @@ export class ConflictResolver {
                     if (!isFolder && loserMeta.type === 'file') {
                         if (winnerMeta?.hash && loserMeta.hash === winnerMeta.hash) {
                             logger.info(`[ConflictResolver] Silent Merge: "${originalName}" (Identical Hashes)`);
-                            this.core.tree.delete(loser.id);
-                            this.core.vaultRegistry.delete(loserId);
+                            if (!loser.isDeleted()) {
+                                try {
+                                    this.core.tree.delete(loser.id);
+                                    this.core.vaultRegistry.delete(loserId);
+                                } catch (e) {
+                                    logger.error(`[ConflictResolver] Failed to silent-delete file ${loserId}: ${e}`);
+                                }
+                            }
                             continue;
                         }
 
@@ -112,7 +130,7 @@ export class ConflictResolver {
         const roots = (this.core.tree as any).roots() || [];
         await processLevel(roots);
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
-        logger.info('[ConflictResolver] Reconciliation complete.');
+        logger.info('[ConflictResolver] Semantic reconciliation complete.');
     }
 
     private async recurse(node: LoroTreeNode, cb: (nodes: LoroTreeNode[]) => Promise<void>) {

@@ -63,6 +63,11 @@ export class FileTransferService {
             );
         }, 3000);
 
+        this.loro.onSyncComplete = () => {
+            logger.debug('[FileSync] Loro Sync Session Complete. Triggering full reconciliation.');
+            this.debouncedReconcile(true);
+        };
+
         this.loro.doc.subscribe(() => this.debouncedReconcile());
 
         this.providerManager.onPeersUpdated(() => {
@@ -238,10 +243,18 @@ export class FileTransferService {
     }
 
     private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry) {
-        // MD Offloading Delegate
         if (this.settings.enableMdOffloading && path.endsWith('.md')) {
-            // Trigger loading/syncing of the offloaded note document
-            this.noteBlob.getDoc(hash);
+            // Trigger proactive handshake for offloaded note
+            const providers = this.prober.getProviders(hash);
+            if (providers.length > 0) {
+                const conn = this.providerManager.getPeerProvider(providers[0]);
+                if (conn) {
+                    this.noteBlob.getVV(this.loro.getIDByPath(path) || hash).then(vv => {
+                        logger.debug(`[FileSync] Requesting Note Sync for ${path} from ${conn.peer.peerId}`);
+                        conn.provider.requestNoteSync(hash, vv, conn.peer.peerId);
+                    });
+                }
+            }
         }
 
         // Discovery Logic

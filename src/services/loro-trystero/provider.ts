@@ -15,6 +15,7 @@ export class LoroProvider {
     private status: ConnectionStatus = 'disconnected';
     private onPeerUpdateCallbacks: Set<() => void> = new Set();
     private onStatusChangedCallbacks: Set<(status: ConnectionStatus) => void> = new Set();
+    private onSyncSessionCompleteCallbacks: Set<() => void> = new Set();
     
     // Mapping of internal trystero peerId to our PeerInfo
     private peers: Map<string, PeerInfo> = new Map();
@@ -98,6 +99,7 @@ export class LoroProvider {
             try {
                 this.doc.import(data);
                 this.log(`Imported full snapshot from ${peerId} (${data.byteLength} bytes)`);
+                this.notifySyncComplete();
             } catch (err) {
                 logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
             }
@@ -248,6 +250,7 @@ export class LoroProvider {
         } finally {
             this.updateBuffer = [];
             this.bufferSize = 0;
+            this.notifySyncComplete();
         }
     }
 
@@ -312,6 +315,14 @@ export class LoroProvider {
     public setProbeCallbacks(onProbe: (hash: string, peerId: string) => void, onProbeRes: (hash: string, peerId: string) => void) {
         this.onProbeCallback = onProbe;
         this.onProbeResCallback = onProbeRes;
+    }
+
+    public onSyncSessionComplete(callback: () => void) {
+        this.onSyncSessionCompleteCallbacks.add(callback);
+    }
+
+    private notifySyncComplete() {
+        this.onSyncSessionCompleteCallbacks.forEach(cb => cb());
     }
 
     public broadcastProbe(hash: string) {

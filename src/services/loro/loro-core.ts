@@ -42,6 +42,21 @@ export class LoroCore {
         return this.doc.export({ mode: 'snapshot' });
     }
 
+    importSnapshot(data: Uint8Array) {
+        try {
+            this.doc.import(data);
+            // Re-bind container handles after import as they may have been replaced
+            this.tree = this.doc.getTree('vault_structure');
+            this.vaultRegistry = this.doc.getMap('vault_registry');
+            this.assetRegistry = this.doc.getMap('asset-registry');
+            this.presenceMap = this.doc.getMap('peer-metadata');
+            logger.info(`[LoroCore] Imported snapshot (${data.byteLength} bytes)`);
+        } catch (err) {
+            logger.error('[LoroCore] Failed to import snapshot', err);
+            throw err;
+        }
+    }
+
     get peerIdStr(): string {
         return this.doc.peerIdStr;
     }

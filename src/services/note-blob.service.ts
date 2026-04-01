@@ -1,4 +1,4 @@
-import { App, Events } from 'obsidian';
+import { App, Events, debounce } from 'obsidian';
 import { LoroDoc } from 'loro-crdt';
 import { P2PSettings } from '../settings';
 import { logger } from './logger.service';
@@ -13,6 +13,7 @@ export class NoteBlobService {
     private cache: LruCache<LoroDoc>;
     private mainPeerId: string | null = null;
     private initialized = false;
+    private saveDebouncers: Map<string, any> = new Map();
 
     constructor(
         private app: App, 
@@ -25,8 +26,7 @@ export class NoteBlobService {
             onEvict: async (id, doc) => {
                 try {
                     logger.debug(`[NoteBlob] Evicting ${id} to persistent storage`);
-                    const snapshot = doc.export({ mode: 'snapshot' });
-                    await this.storage.put(id, snapshot);
+                    await this.flushSnapshot(id, doc, true);
                 } catch (err) {
                     logger.error(`[NoteBlob] Eviction failed for ${id}:`, err);
                 }
@@ -78,9 +78,16 @@ export class NoteBlobService {
             }
         }
 
-        // 4. Subscribe to Local Updates
+        // 4. Subscribe to Updates
         doc.subscribeLocalUpdates(update => {
             this.events.trigger('note:local-update', nodeId, update);
+            this.scheduleSave(nodeId, doc);
+        });
+        
+        doc.subscribe(event => {
+            if (event.by === 'import') {
+                this.scheduleSave(nodeId, doc);
+            }
         });
 
         // 5. Add to RAM Cache
@@ -146,13 +153,69 @@ export class NoteBlobService {
     }
 
     async clearAll() {
+        await this.flushAll();
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
         await this.storage.clear();
         logger.info('[NoteBlob] All persistent and RAM note blobs cleared');
     }
 
+    async flushSnapshot(nodeId: string, doc: LoroDoc, force: boolean = false) {
+        try {
+            const snapshot = doc.export({ mode: 'snapshot' });
+            await this.storage.put(nodeId, snapshot);
+            logger.debug(`[NoteBlob] Saved snapshot for ${nodeId.substring(0, 8)} (${snapshot.byteLength} bytes)`);
+            if (force) {
+                const debouncer = this.saveDebouncers.get(nodeId);
+                if (debouncer) {
+                    debouncer.cancel();
+                    this.saveDebouncers.delete(nodeId);
+                }
+            }
+        } catch (err) {
+            logger.error(`[NoteBlob] Flush failed for ${nodeId}`, err);
+        }
+    }
+
+    /**
+     * Returns the binary encoded Version Vector for a specific note's CRDT.
+     * Used for proactive handshaking.
+     */
+    public async getVV(nodeId: string): Promise<Uint8Array> {
+        const doc = await this.getDoc(nodeId);
+        return doc.version().encode();
+    }
+
+    private scheduleSave(nodeId: string, doc: LoroDoc) {
+        let debouncer = this.saveDebouncers.get(nodeId);
+        if (!debouncer) {
+            debouncer = debounce(async () => {
+                await this.flushSnapshot(nodeId, doc);
+                this.saveDebouncers.delete(nodeId);
+            }, 2000, true);
+            this.saveDebouncers.set(nodeId, debouncer);
+        }
+        debouncer();
+    }
+
+    public async flushAll() {
+        logger.info(`[NoteBlob] Flushing all ${this.saveDebouncers.size} pending note snapshots...`);
+        const promises: Promise<void>[] = [];
+        
+        // Use the cache to find all active docs that have pending debouncers
+        for (const nodeId of Array.from(this.saveDebouncers.keys())) {
+            const doc = this.cache.get(nodeId);
+            if (doc) {
+                promises.push(this.flushSnapshot(nodeId, doc, true));
+            }
+        }
+        
+        await Promise.all(promises);
+        logger.info('[NoteBlob] Flush all complete');
+    }
+
     destroy() {
+        this.flushAll(); 
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
         this.storage.destroy();
