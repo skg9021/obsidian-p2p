@@ -58,7 +58,7 @@ export class LoroCore {
     }
 
     get peerIdStr(): string {
-        return this.doc.peerIdStr;
+        return this.doc?.peerIdStr || '';
     }
 
     /**

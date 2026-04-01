@@ -26,6 +26,7 @@ class CursorWidget extends WidgetType {
 export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
     const loro = plugin.loroService;
     const ephemeral = loro.ephemeral;
+    if (!ephemeral) return [];
 
     const cursorTheme = EditorView.baseTheme({
         '.p2p-cursor-caret': {
@@ -76,7 +77,7 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
         constructor(public view: EditorView) {
             this.handlePresenceChange = this.handlePresenceChange.bind(this);
             // Loro EphemeralStore subscribe
-            ephemeral.subscribe(this.handlePresenceChange);
+            if (ephemeral) ephemeral.subscribe(this.handlePresenceChange);
         }
 
         handlePresenceChange() {
@@ -91,7 +92,7 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
                 if (activeFile && update.view.hasFocus) {
                     const sel = update.state.selection.main;
                     const myId = loro.peerId;
-                    const currentState = (ephemeral.get(myId) as any) || {};
+                    const currentState = (ephemeral?.get(myId) as any) || {};
                     const cursor = { from: sel.from, to: sel.to };
 
                     if (currentState.cursor?.from !== cursor.from || 
@@ -124,6 +125,7 @@ function computeDecorations(plugin: P2PSyncPlugin, tr: Transaction): DecorationS
 
     const loro = plugin.loroService;
     const ephemeral = loro.ephemeral;
+    if (!ephemeral) return Decoration.none;
     const states = ephemeral.getAllStates();
     const myId = loro.peerId;
     const docLength = tr.state.doc.length;

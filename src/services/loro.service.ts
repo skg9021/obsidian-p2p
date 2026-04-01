@@ -15,12 +15,12 @@ import { HistoryService } from './loro/history.service';
 
 export class LoroService {
     // Core Components (Proxied from LoroCore)
-    public get doc(): LoroDoc { return this.core.doc; }
-    public get tree(): LoroTree { return this.core.tree; }
-    public get presenceMap(): LoroMap { return this.core.presenceMap; }
-    public get vaultRegistry(): LoroMap { return this.core.vaultRegistry; }
-    public get assetRegistry(): LoroMap { return this.core.assetRegistry; }
-    public get ephemeral(): EphemeralStore { return this.core.ephemeral; }
+    public get doc(): LoroDoc { return this.core?.doc; }
+    public get tree(): LoroTree { return this.core?.tree; }
+    public get presenceMap(): LoroMap { return this.core?.presenceMap; }
+    public get vaultRegistry(): LoroMap { return this.core?.vaultRegistry; }
+    public get assetRegistry(): LoroMap { return this.core?.assetRegistry; }
+    public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
 
     // Sub-service instances
     private core: LoroCore;
@@ -53,11 +53,7 @@ export class LoroService {
         if (this.initialized) return;
         this.providerManager = providerManager;
 
-        // Ensure presence is set as early as possible for reconciliation logs
-        this.updatePresence({
-            name: this.settings.deviceName,
-            color: this.settings.userColor,
-        });
+
 
         try {
             logger.info('[LoroService] Initializing modular sync engine...');
@@ -66,6 +62,12 @@ export class LoroService {
 
             // 1. Initialize Core CRDTs
             await this.core.initialize(loro);
+
+            // 2. Ensure presence is set as early as possible for reconciliation logs
+            this.updatePresence({
+                name: this.settings.deviceName,
+                color: this.settings.userColor,
+            });
 
             // 2. Initialize Sync Layer (Still needs NoteBlob for disk I/O)
             this.sync = new VaultSyncService(
