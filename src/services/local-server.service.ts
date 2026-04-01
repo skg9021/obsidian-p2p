@@ -28,7 +28,7 @@ export class LocalServerService {
     constructor(private settings: P2PSettings) { }
 
     private log(msg: string, ...args: any[]) {
-        if (this.settings.enableDebugLogs) logger.info(`[P2P SignalingServer] ${msg}`, ...args);
+        if (this.settings.enableDebugLogs) logger.debug(`[P2P SignalingServer] ${msg}`, ...args);
     }
 
     setCallbacks(onClientsUpdated: (clients: string[]) => void) {
@@ -211,7 +211,10 @@ export class LocalServerService {
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });
-                                    this.log(`Relayed ${actionDesc} to ${receivers.size} peer(s) on topic: ${message.topic}`);
+                                    this.log(`Relayed [${actionDesc}] to ${receivers.size} peer(s) on topic: ${message.topic}`, { 
+                                        sender: message.sender || 'unknown',
+                                        totalSize: data.length 
+                                    });
                                 }
                             }
                             break;
