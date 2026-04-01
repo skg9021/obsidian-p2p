@@ -184,21 +184,31 @@ export class LocalServerService {
 
                                     // Peeking at Trystero payload if possible for better logging
                                     let actionDesc = 'message';
+                                    let payloadType = 'unknown';
+                                    let payloadSummary: any = null;
                                     try {
                                         if (message.data && Array.isArray(message.data)) {
                                             // Trystero action format: [type, actionName, payload]
-                                            const payload = message.data;
-                                            if (payload.length >= 2) {
-                                                const actionName = payload[1];
-                                                const content = payload[2];
+                                            const payloadParts = message.data;
+                                            if (payloadParts.length >= 2) {
+                                                const actionName = payloadParts[1];
+                                                const content = payloadParts[2];
+                                                payloadType = typeof content;
                                                 
                                                 // Extract identifying content for specific actions
                                                 let context = '';
-                                                if (typeof content === 'string') {
+                                                if (payloadType === 'string') {
                                                     context = `: ${content.substring(0, 8)}`;
-                                                } else if (content && typeof content === 'object') {
+                                                    payloadSummary = content;
+                                                } else if (content && payloadType === 'object') {
                                                     const id = content.hash || content.nodeId || content.id;
-                                                    if (id) context = `: ${id.toString().substring(0, 8)}`;
+                                                    if (id !== undefined && id !== null) {
+                                                        const idStr = String(id);
+                                                        context = `: ${idStr.substring(0, 8)}`;
+                                                        payloadSummary = idStr;
+                                                    } else {
+                                                        payloadSummary = '[Object]';
+                                                    }
                                                 }
                                                 
                                                 actionDesc = `${actionName}${context}`;
@@ -213,7 +223,9 @@ export class LocalServerService {
                                     });
                                     this.log(`Relayed [${actionDesc}] to ${receivers.size} peer(s) on topic: ${message.topic}`, { 
                                         sender: message.sender || 'unknown',
-                                        totalSize: data.length 
+                                        totalSize: data.length,
+                                        payloadType,
+                                        payload: payloadSummary
                                     });
                                 }
                             }
