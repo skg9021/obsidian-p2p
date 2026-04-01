@@ -41,6 +41,7 @@ export class LoroService {
         private settings: P2PSettings,
         private events: Events
     ) {
+        this.core = new LoroCore();
         this.presence = new PresenceService(this.core);
         this.index = new TreeIndexService(this.core, this.settings);
         this.conflict = new ConflictResolver(this.core);

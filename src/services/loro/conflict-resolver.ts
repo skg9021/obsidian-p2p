@@ -62,8 +62,6 @@ export class ConflictResolver {
                     const loserMeta = this.core.vaultRegistry.get(loserId) as any;
                     if (!loserMeta) continue;
 
-                    // Yield to UI thread to prevent freezing
-                    await new Promise(resolve => requestAnimationFrame(resolve));
 
                     // --- PASS 1: FOLDER EVACUATION ---
                     if (isFolder && loserMeta.type === 'folder') {
