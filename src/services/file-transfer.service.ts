@@ -93,18 +93,9 @@ export class FileTransferService {
             const nodeIds = this.reconciler.getNodesByHash(hash);
             const path = nodeIds.length > 0 ? this.loro.getPath(this.loro.tree.getNodeByID(nodeIds[0] as any)!) : 'unknown';
 
-            if (registryMeta) {
-                if (nodeIds.length > 0) {
-                    const node = this.loro.tree.getNodeByID(nodeIds[0] as any);
-                    if (node) this.queueDownload(path, hash, registryMeta);
-                }
-            } else {
-                // If we have a hash in the Vault Registry but no info in the Asset Registry,
-                // it means we know a file should exist but don't know its metadata (size/type).
-                // We MUST probe for it anyway to discover the metadata and its location.
-                logger.debug(`[FileSync] Hash ${hash.substring(0,8)} missing from Asset Registry. Broadcasting probe...`);
-                this.prober.broadcastProbe(hash);
-            }
+            // Always queue the download, even if registryMeta is null.
+            // checkAndDownload will handle the missing metadata by probing and waiting.
+            this.queueDownload(path, hash, registryMeta);
         }
         this.processQueue();
     }, 1500, true);
@@ -136,6 +127,14 @@ export class FileTransferService {
                     (hash, loroId) => {
                         logger.debug(`[FileSync] Received Probe Response: Loro Peer ${loroId} has ${hash.substring(0,8)}`);
                         this.prober.recordProvider(hash, loroId);
+                        
+                        // Prioritize this hash in the queue now that we have a provider
+                        const index = this.downloadQueue.findIndex(q => q.hash === hash);
+                        if (index > 0) {
+                            const item = this.downloadQueue.splice(index, 1)[0];
+                            this.downloadQueue.unshift(item);
+                        }
+                        
                         this.processQueue();
                     }
                 );
@@ -247,22 +246,28 @@ export class FileTransferService {
         this.checkAndDownload(next.path, next.hash, next.metadata);
     }
 
-    private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry) {
+    private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry | null) {
+        // If metadata is missing, try to re-fetch from registry in case it arrived recently
+        if (!metadata) {
+            metadata = this.assetRegistry.get(hash) as AssetRegistryEntry;
+        }
+
         if (this.settings.enableMdOffloading && path.endsWith('.md')) {
             // Trigger proactive handshake for offloaded note
             const providers = this.prober.getProviders(hash);
             if (providers.length > 0) {
                 const conn = this.providerManager.getPeerProvider(providers[0]);
                 if (conn) {
-                    this.noteBlob.getVV(this.loro.getIDByPath(path) || hash).then(vv => {
+                    const nodeId = this.loro.getIDByPath(path) || hash;
+                    this.noteBlob.getVV(nodeId).then(vv => {
                         logger.debug(`[FileSync] Requesting Note Sync for ${path} from ${conn.peer.peerId}`);
-                        conn.provider.requestNoteSync(hash, vv, conn.peer.peerId);
+                        conn.provider.requestNoteSync(nodeId, vv, conn.peer.peerId);
                     });
                 }
             }
         }
 
-        // Discovery Logic
+        // Discovery & Transfer Logic
         const providers = this.prober.getProviders(hash);
         if (providers.length > 0) {
             const conn = this.providerManager.getPeerProvider(providers[0]);
@@ -274,11 +279,11 @@ export class FileTransferService {
             }
         }
 
-        // Probe for owners
+        // Probe for owners (or metadata if missing)
         this.prober.broadcastProbe(hash);
 
-        // S3 Fallback
-        if (this.s3Fallback.shouldFallbackToS3(hash)) {
+        // S3 Fallback (only if we have metadata to verify size/type, otherwise wait for P2P probe)
+        if (metadata && this.s3Fallback.shouldFallbackToS3(hash)) {
             this.pendingDownloads.add(hash);
             this.s3Sync.downloadAsset(hash).then(data => {
                 if (data) this.finalizeFile(hash, data);
@@ -295,9 +300,14 @@ export class FileTransferService {
                 this.processQueue();
             });
         } else {
-            // Keep in queue and wait for probe responses
+            // Keep in queue and wait for probe responses or AssetRegistry sync
             this.activeDownloads--;
             this.downloadQueue.push({ path, hash, metadata });
+            
+            // If missing metadata, log that specifically
+            if (!metadata) {
+                logger.debug(`[FileSync] Missing metadata for ${hash.substring(0,8)}. Waiting for AssetRegistry sync or probe response.`);
+            }
         }
     }
 
@@ -319,7 +329,7 @@ export class FileTransferService {
                 const nodeIdStr = LoroCore.stringifyID(node.id);
                 this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);
                 this.loro.doc.commit();
-                this.reconciler.updateCache(file.path, hash, file.stat.mtime);
+                this.reconciler.updateCache(file.path, hash, file.stat.mtime, nodeIdStr);
             }
             
             if (this.settings.enableS3Sync && this.s3Sync) {

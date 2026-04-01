@@ -128,8 +128,17 @@ export class VaultReconciler {
         return conflicts;
     }
 
-    public updateCache(path: string, hash: string, mtime: number) {
+    public updateCache(path: string, hash: string, mtime: number, nodeId?: string) {
         this.localFileHashCache.set(path, { hash, mtime });
+        
+        if (nodeId) {
+            let nodes = this.hashToNodeId.get(hash);
+            if (!nodes) {
+                nodes = new Set();
+                this.hashToNodeId.set(hash, nodes);
+            }
+            nodes.add(nodeId);
+        }
     }
 
     public deleteCache(path: string) {

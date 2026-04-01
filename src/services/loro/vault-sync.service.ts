@@ -21,7 +21,7 @@ export class VaultSyncService {
     private batchTimer: any = null;
 
     // Injected by LoroService Facade
-    public onPeersUpdated: () => void = () => {};
+    public onPeersUpdated: () => void = () => { };
 
     constructor(
         private app: App,
@@ -38,7 +38,7 @@ export class VaultSyncService {
 
     public applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
-        
+
         // 1. Deterministically resolve collisions in Loro
         await this.conflict.resolveSemanticConflicts();
 
@@ -49,7 +49,7 @@ export class VaultSyncService {
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
                 const nodeId = LoroCore.stringifyID(node.id);
                 const metadata = this.core.vaultRegistry.get(nodeId) as any;
-                
+
                 if (!metadata) {
                     logger.debug(`[VaultSync] Metadata pending for node ${nodeId}. Continuing to children.`);
                     // We DON'T return here, so we can ensure potential children nodes sync
@@ -57,14 +57,14 @@ export class VaultSyncService {
 
                 const type = metadata?.type || 'file';
                 const originalName = metadata?.filename || 'unnamed';
-                
+
                 let fullPath = parentPath ? `${parentPath}/${originalName}` : originalName;
-                
+
                 if (seenPaths.has(fullPath)) {
                     logger.warn(`[VaultSync] Unexpected collision for ${fullPath}. Skipping.`);
-                    return; 
+                    return;
                 }
-                
+
                 seenPaths.add(fullPath);
                 newNodePathCache.set(fullPath, nodeId);
 
@@ -80,7 +80,7 @@ export class VaultSyncService {
                             const noteDoc = await this.noteBlob.getDoc(nodeId, snapshot);
                             content = noteDoc.getText('text').toString();
                         } else {
-                            return; 
+                            return;
                         }
                     } else if (isMd) {
                         const loroText = node.data.get('content') as LoroText;
@@ -155,7 +155,7 @@ export class VaultSyncService {
         }
 
         this.core.tree.move((LoroCore.stringifyID(node.id) as any), (newParentId as any) || undefined);
-        
+
         // Update Registry
         const nodeIdStr = LoroCore.stringifyID(node.id);
         const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
@@ -197,7 +197,7 @@ export class VaultSyncService {
             logger.debug(`[VaultSync] Modify ignored: No Loro node found for ${file.path}`);
             return;
         }
-        
+
         if (this.settings.enableMdOffloading) {
             const noteDoc = await this.noteBlob.getDoc(node.id.toString());
             const text = noteDoc.getText('text');
@@ -215,19 +215,22 @@ export class VaultSyncService {
         }
     }
 
+    /**
+     * Retrieves an existing Loro node by its vault path or creates a new one if it doesn't exist.
+     * This method handles recursive parent creation, registry metadata initialization, and
+     * path-to-ID cache updates.
+     * 
+     * @param path The relative path of the file or folder within the Obsidian vault.
+     * @param isFolderArg A boolean hint indicating if the path represents a folder.
+     * @param hash (Optional) The content-addressable hash (SHA-256) for binary or offloaded files.
+     * @returns The corresponding LoroTreeNode, or undefined if the Loro document is not initialized.
+     */
     public getOrCreateNode(path: string, isFolderArg: boolean, hash?: string): LoroTreeNode | undefined {
         if (!this.core.tree) return undefined;
-        
-        const cachedId = this.index.getIDByPath(path);
-        let node: LoroTreeNode | undefined;
 
-        if (cachedId) node = this.index.getNodeById(cachedId);
-        if (!node) {
-            node = this.index.findNodeByPath(path);
-            if (node) this.index.updateCache(path, node.id.toString());
-        }
+        let node = this.index.getNodeByPath(path);
 
-        const isFolder = path.endsWith('/') || (!path.includes('.') && isFolderArg); 
+        const isFolder = path.endsWith('/') || (!path.includes('.') && isFolderArg);
         const name = path.split('/').pop() || 'unnamed';
 
         if (!node) {
@@ -241,7 +244,7 @@ export class VaultSyncService {
 
             node = this.core.tree.createNode((parentId as any) || undefined);
             const nodeIdStr = LoroCore.stringifyID(node.id);
-            
+
             // Initial Registry Entry
             this.core.vaultRegistry.set(nodeIdStr, {
                 filename: name,
@@ -250,7 +253,7 @@ export class VaultSyncService {
                 lamport: Date.now(),
                 hash: hash || ''
             });
-            
+
             this.index.updateCache(path, nodeIdStr);
         }
 
@@ -282,7 +285,7 @@ export class VaultSyncService {
         const timer = setTimeout(async () => {
             const snapshot = noteDoc.export({ mode: 'snapshot' });
             const hash = await this.noteBlob.computeHash(snapshot);
-            
+
             const metadata = (this.core.vaultRegistry.get(nodeId) as any) || {};
             if (metadata.hash !== hash) {
                 this.core.vaultRegistry.set(nodeId, {
@@ -300,13 +303,13 @@ export class VaultSyncService {
 
     public async bootstrapGenesisVault() {
         logger.info('[VaultSync] Starting Genesis Bootstrap (Indexing & Hashing)...');
-        
+
         // 1. Reset Local Mappings
         this.index.clearCache();
-        
+
         // 2. Scan All Files
         const allFiles = this.app.vault.getAllLoadedFiles();
-        
+
         // Sort by path depth to ensure parents are created before children
         allFiles.sort((a, b) => a.path.split('/').length - b.path.split('/').length);
 
@@ -318,8 +321,8 @@ export class VaultSyncService {
         const total = allFiles.length;
 
         for (const file of allFiles) {
-            if (file.path === "/") continue; 
-            
+            if (file.path === "/") continue;
+
             // Check Exclusion List
             if (file.path.startsWith('.obsidian') || file.path.startsWith('.trash') || file.path.includes('.DS_Store')) {
                 continue;
@@ -334,7 +337,7 @@ export class VaultSyncService {
 
             const isFolder = file instanceof TFile ? false : true;
             let hash = '';
-            
+
             if (!isFolder && file instanceof TFile) {
                 // Eager Hashing
                 try {
@@ -352,15 +355,15 @@ export class VaultSyncService {
         this.statusBar.setText('P2P Indexing: Complete');
         setTimeout(() => this.statusBar?.remove(), 3000);
         this.statusBar = null;
-        
-    logger.info('[VaultSync] Genesis Bootstrap Complete.');
+
+        logger.info('[VaultSync] Genesis Bootstrap Complete.');
     }
 
     public async auditDisk() {
         logger.info('[VaultSync] Starting Offline Audit (Disk Reconciliation)...');
         const allFiles = this.app.vault.getAllLoadedFiles();
         const diskFiles: Map<string, TAbstractFile> = new Map();
-        
+
         for (const file of allFiles) {
             if (file.path === "/" || file.path.startsWith('.') || file.path.includes('/.')) continue;
             diskFiles.set(file.path, file);
@@ -375,6 +378,9 @@ export class VaultSyncService {
 
             const path = this.index.getPath(node);
             const type = (meta as any)?.type || 'file';
+
+            // SELF-INDEXING: Pre-emptively warm the index during the audit pass
+            this.index.updateCache(path, nodeId as string);
 
             if (!diskFiles.has(path)) {
                 if (type === 'folder') {
@@ -423,15 +429,15 @@ export class VaultSyncService {
                 const actualHash = await this.noteBlob.computeHash(new Uint8Array(binary));
 
                 if (expectedHash && actualHash !== expectedHash) {
-                    logger.warn(`[VaultSync] Hash mismatch for "${path}". (Registry: ${expectedHash.substring(0,8)}, Disk: ${actualHash.substring(0,8)})`);
-                    
+                    logger.warn(`[VaultSync] Hash mismatch for "${path}". (Registry: ${expectedHash.substring(0, 8)}, Disk: ${actualHash.substring(0, 8)})`);
+
                     if (path.endsWith('.md')) {
                         // Handshake & Merge
                         logger.info(`[VaultSync] Local edit detected in Notepad for "${path}". Registering new local version vector.`);
                         const noteDoc = await this.noteBlob.getDoc(nodeId);
                         const text = noteDoc.getText('text');
                         const physicalContent = await this.app.vault.read(file);
-                        
+
                         if (text.toString() !== physicalContent) {
                             text.update(physicalContent);
                             noteDoc.commit();
@@ -463,7 +469,7 @@ export class VaultSyncService {
 
     private isMuted(): boolean {
         // Placeholder for the "Mute" bridge logic
-        return false; 
+        return false;
     }
 
     private async ensureFolder(path: string) {
