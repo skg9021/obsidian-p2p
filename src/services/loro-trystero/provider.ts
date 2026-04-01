@@ -149,9 +149,9 @@ export class LoroProvider {
             this.onProbeCallback(hash, peerId);
         });
 
-        getProbeRes((hash: string, peerId: string) => {
+        getProbeRes((payload: { hash: string, loroId: string }, peerId: string) => {
             if (this.isDestroyed || !this.onProbeResCallback) return;
-            this.onProbeResCallback(hash, peerId);
+            this.onProbeResCallback(payload.hash, payload.loroId);
         });
 
         // IMPORTANT: Trystero JSON-serializes object payloads, which mangles Uint8Array
@@ -318,8 +318,8 @@ export class LoroProvider {
         this.sendProbe(hash);
     }
 
-    public replyToProbe(hash: string, peerId: string) {
-        this.sendProbeRes(hash, peerId);
+    public replyToProbe(hash: string, targetPeerId: string) {
+        this.sendProbeRes({ hash, loroId: this.doc.peerIdStr }, targetPeerId);
     }
 
     public getPeers(): PeerInfo[] {

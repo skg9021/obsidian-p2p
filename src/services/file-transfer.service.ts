@@ -123,9 +123,9 @@ export class FileTransferService {
                             p.replyToProbe(hash, peerId);
                         }
                     },
-                    (hash, peerId) => {
-                        logger.debug(`[FileSync] Received Probe Response: Peer ${peerId} has ${hash.substring(0,8)}`);
-                        this.prober.recordProvider(hash, peerId);
+                    (hash, loroId) => {
+                        logger.debug(`[FileSync] Received Probe Response: Loro Peer ${loroId} has ${hash.substring(0,8)}`);
+                        this.prober.recordProvider(hash, loroId);
                         this.processQueue();
                     }
                 );
