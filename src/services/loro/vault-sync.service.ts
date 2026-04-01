@@ -36,6 +36,16 @@ export class VaultSyncService {
         this.LoroTextClass = loroClasses.LoroText;
     }
 
+    /**
+     * Synchronizes the remote Loro CRDT state to the local Obsidian vault.
+     * This is a debounced operation that:
+     * 1. Resolves semantic conflicts in the Loro tree.
+     * 2. Traverses the Loro tree and creates/updates files and folders on disk.
+     * 3. Handles Markdown offloading if enabled.
+     * 4. Updates the path-to-node ID index cache.
+     * 
+     * @returns A promise that resolves when the synchronization to disk is complete.
+     */
     public applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
 
