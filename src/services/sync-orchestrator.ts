@@ -28,11 +28,8 @@ export class SyncOrchestrator {
         this.events.on('note:local-update', (nodeId: string, update: Uint8Array) => {
             if (this.loro.isRemoteUpdate || this.stateTracker.getState() < SystemState.READY) return;
             
-            this.providerManager.getStrategies().forEach(strategy => {
-                if (strategy.provider) {
-                    strategy.provider.broadcastNoteUpdate(nodeId, update);
-                }
-            });
+            logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
+            this.providerManager.broadcastNoteUpdate(nodeId, update);
         });
 
         // 2. Remote Note Update Received -> Import into NoteBlob
@@ -55,7 +52,7 @@ export class SyncOrchestrator {
             try {
                 const noteDoc = await this.noteBlob.getDoc(nodeId);
                 if (!noteDoc) return;
-                
+
                 // Note: The specific VersionVector decoding logic is contained within the Loro-WASM scope,
                 // normally handled by the caller or a utility.
                 const strategy = this.providerManager.getStrategy(strategyId as any);
@@ -65,7 +62,7 @@ export class SyncOrchestrator {
                     const loroWasm = await import('loro-crdt') as any;
                     const decodedVV = loroWasm.VersionVector.decode(remoteVV);
                     const delta = noteDoc.export({ mode: 'update', from: decodedVV });
-                    
+
                     if (delta.length > 0) {
                         strategy.provider.sendNoteSyncResponse(nodeId, delta, peerId);
                     }
@@ -75,21 +72,14 @@ export class SyncOrchestrator {
             }
         });
 
-        // 4. Peer Updates -> Refresh Loro State
-        this.events.on('note:local-update', async (data: { nodeId: string, update: Uint8Array }) => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
-            
-            logger.debug(`[SyncOrchestrator] Note Local Update: ${data.nodeId}`);
-            this.providerManager.broadcastNoteUpdate(data.nodeId, data.update);
-        });
-
-        this.events.on('crdt:local-update', (update: Uint8Array) => {
+        // 4. Loro CRDT Update -> Broadcast to Network
+        this.events.on('loro:local-update', (update: Uint8Array) => {
             if (this.stateTracker.getState() < SystemState.READY) return;
             
             this.providerManager.broadcast(update);
         });
 
-        // 6. Loro History/UI Updates
+        // 5. Loro History/UI Updates
         this.events.on('loro:history-updated', (history: any[], isDetached: boolean, frontiers: any[]) => {
             // These will be consumed by main.ts or UI stores
         });
