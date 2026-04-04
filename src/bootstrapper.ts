@@ -25,6 +25,8 @@ import { ChunkEngine } from './services/transfer/chunk-engine.service';
 import { S3FallbackManager } from './services/transfer/s3-fallback.service';
 import { S3SyncService } from './services/s3-sync.service';
 import { ConfigSharingService } from './services/config-sharing.service';
+import { LocalServerService } from './services/local-server.service';
+import { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
 
 /**
  * P2PBootstrapper: The Composition Root for the plugin.
@@ -45,6 +47,8 @@ export class P2PBootstrapper {
     public leaderElection!: LeaderElectionService;
     public s3Sync!: S3SyncService;
     public configSharing!: ConfigSharingService;
+    public localServer!: LocalServerService;
+    public localHostElection!: LocalNetworkHostElectionService;
 
     /**
      * Creates a new instance of the P2PBootstrapper.
@@ -119,6 +123,13 @@ export class P2PBootstrapper {
                 (s: Partial<P2PSettings>) => (plugin as any).saveSettings(s)
             );
 
+            this.localServer = new LocalServerService(settings);
+            this.localHostElection = new LocalNetworkHostElectionService(
+                plugin as any,
+                this.loroService,
+                this.providerManager
+            );
+
             // PHASE 1: Infrastructure & Storage
             this.stateTracker.setState(SystemState.HYDRATING);
             await blobStorage.initialize();
@@ -157,6 +168,10 @@ export class P2PBootstrapper {
             this.providerManager.onPeersUpdated(() => {
                 this.configSharing.setupProviderActions();
             });
+
+            if (settings.enableLocalSync) {
+                await this.localHostElection.initialize();
+            }
 
             await this.providerManager.connectAll(settings.secretKey || 'p2p-default-room', settings);
 

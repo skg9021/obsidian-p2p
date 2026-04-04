@@ -16,6 +16,7 @@ export class LocalStrategy implements ConnectionStrategy {
     private peerUpdateCallback: ((peers: PeerInfo[]) => void) | null = null;
     private statusCallback: (status: ConnectionStatus) => void = () => { };
     private currentStatus: ConnectionStatus = 'disconnected';
+    private isConnecting: boolean = false;
 
     constructor() {}
 
@@ -59,6 +60,11 @@ export class LocalStrategy implements ConnectionStrategy {
             return;
         }
 
+        if (this.isConnecting) {
+            logger.debug(`[LocalStrategy] Connection attempt already in progress. Ignoring redundant call.`);
+            return;
+        }
+
         const fullRoomName = `lan-${roomName}`;
         
         // Skip if already connected to the same room and URL
@@ -70,15 +76,16 @@ export class LocalStrategy implements ConnectionStrategy {
             return;
         }
 
-        if (this.provider) {
-            logger.info(`[LocalStrategy] Disconnecting existing provider before connecting to ${fullRoomName}`);
-            this.disconnect();
-        }
-
-        logger.info(`[LocalStrategy] Connecting to room: ${fullRoomName} via ${signalingUrl}`);
-        this.emitStatus('connecting');
-
+        this.isConnecting = true;
         try {
+            if (this.provider) {
+                logger.info(`[LocalStrategy] Disconnecting existing provider before connecting to ${fullRoomName}`);
+                this.disconnect();
+            }
+
+            logger.info(`[LocalStrategy] Connecting to room: ${fullRoomName} via ${signalingUrl}`);
+            this.emitStatus('connecting');
+
             const trysteroRoom = joinLocalRoom({
                 appId: 'obsidian-p2p-local',
                 password: settings.secretKey || undefined,
@@ -112,6 +119,8 @@ export class LocalStrategy implements ConnectionStrategy {
             logger.error('[LocalStrategy] Failed to start LoroProvider', e);
             this.emitStatus('error');
             throw e;
+        } finally {
+            this.isConnecting = false;
         }
     }
 

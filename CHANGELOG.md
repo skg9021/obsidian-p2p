@@ -16,6 +16,8 @@ All notable changes to this project will be documented in this file.
 - **Local Network Stability**: Optimized `LocalStrategy` to prevent redundant connections and ensure it only refreshes when the Loro document or signaling URL actually changes.
 
 ### Fixed
+- **Redundant Local Connections**: Implemented a connection guarding flag in `LocalStrategy` to prevent simultaneous overlapping connection attempts that were causing redundant subscribers on the signaling server.
+- **Auto-Election Boot Bug**: Integrated `LocalServerService` and `LocalNetworkHostElectionService` into the `P2PBootstrapper` to ensure they are automatically started during the phased boot process, removing the need to "force" server mode manually.
 - **Local Connection Loop**: Resolved an infinite reconnection loop in the Trystero Local strategy caused by aggressive socket closing on topic unsubscription.
 - **Zombie Connections**: Fixed an issue where `localhost` addresses were persisted in settings after a host stopped, causing failed connection attempts.
 - **Missing Feature Services**: Restored instantiations for `S3SyncService`, `ConfigSharingService`, and `LeaderElectionService` which were lost during refactoring.

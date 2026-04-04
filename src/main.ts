@@ -35,11 +35,9 @@ export default class P2PSyncPlugin extends Plugin {
     public get leaderElection() { return this.bootstrapper?.leaderElection; }
     public get s3Sync() { return this.bootstrapper?.s3Sync; }
     public get configSharing() { return this.bootstrapper?.configSharing; }
+    public get localServer() { return this.bootstrapper?.localServer; }
+    public get localHostElection() { return this.bootstrapper?.localHostElection; }
     
-    // Feature Services
-    localServer: LocalServerService;
-    localHostElection: LocalNetworkHostElectionService;
-
     // Bridge for UI
     public connectedClients: PeerInfo[] = [];
     public saveSettingsDebounced = debounce(this.saveSettings.bind(this), 1000, true);
@@ -249,33 +247,30 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async reloadLocalStrategy() {
-        if (!this.loroService?.doc) return;
+        if (!this.loroService?.doc || !this.bootstrapper) return;
         const roomName = this.settings.secretKey || 'default-room';
+        
         await this.providerManager.disconnectStrategy('local');
         
         if (this.settings.enableLocalSync) {
-            if (!this.localServer) {
-                this.localServer = new LocalServerService(this.settings);
+            // These should already be instantiated by the bootstrapper
+            if (this.localHostElection) {
+                await this.localHostElection.startElection();
             }
-            if (!this.localHostElection) {
-                this.localHostElection = new LocalNetworkHostElectionService(
-                    this, 
-                    this.loroService, 
-                    this.providerManager
-                );
-                await this.localHostElection.initialize();
-            }
+            // providerManager.connectStrategy will be called by localHostElection or manually
             await this.providerManager.connectStrategy('local', roomName, this.settings);
         } else {
-            this.localServer?.stopServer();
-            this.localHostElection?.destroy();
-            this.localServer = null as any;
-            this.localHostElection = null as any;
+            if (this.localHostElection) {
+                this.localHostElection.stop();
+            }
+            if (this.localServer) {
+                this.localServer.stopServer();
+            }
         }
     }
 
     async reloadMqttStrategy() {
-        if (!this.loroService?.doc) return;
+        if (!this.loroService?.doc || !this.providerManager) return;
         const roomName = this.settings.secretKey || 'default-room';
         await this.providerManager.disconnectStrategy('mqtt');
         if (this.settings.enableMqttDiscovery) {
