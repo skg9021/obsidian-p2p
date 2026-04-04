@@ -2,6 +2,9 @@
     import { loroState } from './loroStore';
     import type P2PSyncPlugin from '../main';
 
+    // Explicitly reference to prevent 'loroState is not defined' warnings during build
+    loroState;
+
     export let plugin: P2PSyncPlugin | undefined;
 
     $: history = $loroState.history || [];

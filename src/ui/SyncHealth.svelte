@@ -3,6 +3,9 @@
     import { loroState } from './loroStore';
     import { Notice } from 'obsidian';
 
+    // Explicitly reference to prevent 'loroState is not defined' warnings during build
+    loroState;
+
     export let plugin: any;
 
     $: peers = $loroState.peers;

@@ -1,6 +1,9 @@
 <script lang="ts">
     import { loroState } from './loroStore';
 
+    // Explicitly reference to prevent 'loroState is not defined' warnings during build
+    loroState;
+
     $: status = $loroState.status;
     $: isSyncing = $loroState.isSyncing;
     $: roomName = $loroState.roomName || 'Offline';
