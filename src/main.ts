@@ -31,12 +31,12 @@ export default class P2PSyncPlugin extends Plugin {
     public get providerManager() { return this.bootstrapper?.providerManager; }
     public get syncOrchestrator() { return this.bootstrapper?.syncOrchestrator; }
     public get fileTransfer() { return this.bootstrapper?.fileTransfer; }
+    public get security() { return this.bootstrapper?.security; }
+    public get leaderElection() { return this.bootstrapper?.leaderElection; }
+    public get s3Sync() { return this.bootstrapper?.s3Sync; }
+    public get configSharing() { return this.bootstrapper?.configSharing; }
     
     // Feature Services
-    s3Sync: S3SyncService;
-    leaderElection: LeaderElectionService;
-    security: SecurityService;
-    configSharing: ConfigSharingService;
     localServer: LocalServerService;
     localHostElection: LocalNetworkHostElectionService;
 
@@ -163,6 +163,25 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
+        this.events.on('loro:doc-replaced', (newDoc: any) => {
+            logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
+            this.providerManager?.setupLoro(newDoc, this.loroService.ephemeral);
+            this.fileTransfer?.initialize(); // Refresh registry references
+            docStore.set(newDoc);
+        });
+
+        this.registerInterval(
+            window.setInterval(() => {
+                if (this.fileTransfer) {
+                    updateLoroState({
+                        activeTransfers: this.fileTransfer.getActiveTransfers(),
+                        conflicts: this.fileTransfer.getConflicts()
+                    });
+                    this.updateStatusBar(this.fileTransfer.getStatusSummary());
+                }
+            }, 3000)
+        );
+
         // 2. Obsidian Vault Watchers (Main Loop)
         this.registerEvent(this.app.vault.on('modify', (file) => {
             if (file instanceof TFile) {
@@ -229,7 +248,8 @@ export default class P2PSyncPlugin extends Plugin {
         this.setupPluginEvents();
     }
 
-    async reloadLocalStrategy() {        if (!this.loroService?.doc) return;
+    async reloadLocalStrategy() {
+        if (!this.loroService?.doc) return;
         const roomName = this.settings.secretKey || 'default-room';
         await this.providerManager.disconnectStrategy('local');
         
@@ -286,7 +306,10 @@ export default class P2PSyncPlugin extends Plugin {
         this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
     }
 
-    async saveSettings() {
+    async saveSettings(patch?: Partial<P2PSettings>) {
+        if (patch) {
+            this.settings = Object.assign({}, this.settings, patch);
+        }
         await this.saveData(this.settings);
         updateLoggerSettings(this.settings);
     }

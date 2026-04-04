@@ -22,6 +22,7 @@ import { AssetProber } from './services/transfer/asset-prober.service';
 import { ChunkEngine } from './services/transfer/chunk-engine.service';
 import { S3FallbackManager } from './services/transfer/s3-fallback.service';
 import { S3SyncService } from './services/s3-sync.service';
+import { ConfigSharingService } from './services/config-sharing.service';
 
 /**
  * P2PBootstrapper: The Composition Root for the plugin.
@@ -38,6 +39,10 @@ export class P2PBootstrapper {
     public providerManager!: ProviderManager;
     public syncOrchestrator!: SyncOrchestrator;
     public fileTransfer!: FileTransferService;
+    public security!: SecurityService;
+    public leaderElection!: LeaderElectionService;
+    public s3Sync!: S3SyncService;
+    public configSharing!: ConfigSharingService;
 
     /**
      * Creates a new instance of the P2PBootstrapper.
@@ -81,18 +86,26 @@ export class P2PBootstrapper {
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker);
             
-            const security = new SecurityService(settings.secretKey);
-            const leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
+            this.security = new SecurityService(settings.secretKey);
+            this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
             
             const reconciler = new VaultReconciler(app, this.noteBlob);
             const prober = new AssetProber(this.providerManager);
             const chunkEngine = new ChunkEngine();
             const s3Fallback = new S3FallbackManager(settings.enableS3Sync);
-            const s3Sync = new S3SyncService(settings, this.loroService, security, leaderElection);
+            this.s3Sync = new S3SyncService(settings, this.loroService, this.security, this.leaderElection);
             
             this.fileTransfer = new FileTransferService(
                 app, this.loroService, this.providerManager, this.noteBlob, settings, 
-                s3Sync
+                this.s3Sync
+            );
+
+            this.configSharing = new ConfigSharingService(
+                this.loroService,
+                this.providerManager,
+                this.security,
+                settings,
+                (s: Partial<P2PSettings>) => (plugin as any).saveSettings(s)
             );
 
             // PHASE 1: Infrastructure & Storage
@@ -129,6 +142,11 @@ export class P2PBootstrapper {
             this.loroService.startSyncSubscriptions();
             this.syncOrchestrator.initialize();
             this.fileTransfer.initialize();
+            
+            this.providerManager.onPeersUpdated(() => {
+                this.configSharing.setupProviderActions();
+            });
+
             await this.providerManager.connectAll(settings.secretKey || 'p2p-default-room', settings);
 
             logger.info('[Bootstrapper] Plugin READY');
