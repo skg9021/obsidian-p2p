@@ -106,9 +106,9 @@ export default class P2PSyncPlugin extends Plugin {
         this.addSettingTab(new P2PSyncSettingTab(this.app, this));
 
         // 3. Defer Heavy Initialization via Bootstrapper
-        this.bootstrapper = new P2PBootstrapper();
+        const internalEvents = new Events(); // Use an internal events bus for core services
+        this.bootstrapper = new P2PBootstrapper(internalEvents);
         this.app.workspace.onLayoutReady(async () => {
-             const internalEvents = new Events(); // Use an internal events bus for core services
              await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
              this.setupPluginEvents();
         });
@@ -242,8 +242,8 @@ export default class P2PSyncPlugin extends Plugin {
         if (this.bootstrapper) {
             this.bootstrapper.destroy();
         }
-        this.bootstrapper = new P2PBootstrapper();
         const internalEvents = new Events();
+        this.bootstrapper = new P2PBootstrapper(internalEvents);
         await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
         this.setupPluginEvents();
     }

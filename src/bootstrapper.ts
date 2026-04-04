@@ -15,6 +15,8 @@ import { PresenceService } from './services/loro/presence.service';
 import { HistoryService } from './services/loro/history.service';
 import { LoroService } from './services/loro.service';
 import { ProviderManager } from './services/provider-manager.service';
+import { LocalStrategy } from './services/strategies/local-strategy';
+import { MqttStrategy } from './services/strategies/mqtt-strategy';
 import { SyncOrchestrator } from './services/sync-orchestrator';
 import { FileTransferService } from './services/file-transfer.service';
 import { VaultReconciler } from './services/transfer/vault-reconciler.service';
@@ -46,10 +48,21 @@ export class P2PBootstrapper {
 
     /**
      * Creates a new instance of the P2PBootstrapper.
-     * Initializes the system state tracker to the default state.
+     * Initializes the system state tracker to the default state and registers network strategies.
+     * 
+     * DESIGN DECISION:
+     * We initialize the ProviderManager and register network strategies synchronously here
+     * (rather than in the async boot() method) to prevent race conditions during Obsidian's
+     * workspace restoration. Obsidian often recreates Views (like the P2P Sidebar) immediately
+     * after onload(), potentially before onLayoutReady() triggers. Early registration ensures 
+     * that UI components and proxy getters in main.ts have a stable, non-null reference to 
+     * the networking stack from the moment the plugin is loaded.
      */
-    constructor() {
+    constructor(events: Events) {
         this.stateTracker = new SystemStateTracker();
+        this.providerManager = new ProviderManager(events);
+        this.providerManager.registerStrategy(new LocalStrategy());
+        this.providerManager.registerStrategy(new MqttStrategy());
     }
 
     /**
@@ -81,8 +94,6 @@ export class P2PBootstrapper {
             const history = new HistoryService(this.loroCore, presence);
             
             this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
-            
-            this.providerManager = new ProviderManager(events);
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker);
             
