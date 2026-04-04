@@ -23,8 +23,6 @@ export class LoroService {
     public get assetRegistry(): LoroMap { return this.core?.assetRegistry; }
     public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
 
-    // Sub-service instances are now injected
-    private providerManager!: IProviderManager;
     private registryDebouncer: any;
     private readonly STATE_FILE_PATH: string;
 
@@ -40,20 +38,11 @@ export class LoroService {
         private sync: VaultSyncService,
         private conflict: ConflictResolver,
         private presence: PresenceService,
-        private history: HistoryService
+        private history: HistoryService,
+        private providerManager: IProviderManager
     ) {
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
-
-    /**
-     * Injects the ProviderManager after instantiation to break circular dependencies.
-     * 
-     * @param providerManager The network provider manager.
-     */
-    public setProviderManager(providerManager: IProviderManager) {
-        this.providerManager = providerManager;
-    }
-
     public async initializeSubServices(loro: any) {
         if (this.initialized) return;
 

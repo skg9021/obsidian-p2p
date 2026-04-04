@@ -2,8 +2,9 @@ import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
 import type { LoroDoc, EphemeralStore } from 'loro-crdt';
-import { debounce, Events } from 'obsidian';
+import { debounce } from 'obsidian';
 import { IProviderManager } from './interfaces';
+import { TypedEventBus } from '../utils/typed-event-bus';
 
 export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -32,7 +33,7 @@ export class ProviderManager implements IProviderManager {
     public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
-    constructor(private events: Events) { }
+    constructor(private events: TypedEventBus) { }
 
     /**
      * Initialize strategies with the Loro document.

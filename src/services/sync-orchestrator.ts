@@ -1,7 +1,8 @@
-import { App, Events } from 'obsidian';
+import { App } from 'obsidian';
 import { LoroService } from './loro.service';
 import { logger } from './logger.service';
 import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState } from './interfaces';
+import { TypedEventBus } from '../utils/typed-event-bus';
 
 /**
  * The 'Glue' class that orchestrates synchronization events between
@@ -10,7 +11,7 @@ import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState } 
 export class SyncOrchestrator {
     constructor(
         private app: App,
-        private events: Events,
+        private events: TypedEventBus,
         private loro: LoroService,
         private noteBlob: INoteBlobService,
         private providerManager: IProviderManager,
@@ -75,21 +76,14 @@ export class SyncOrchestrator {
             }
         });
 
-        // 4. Peer Updates -> Refresh Loro State
-        this.events.on('note:local-update', async (data: { nodeId: string, update: Uint8Array }) => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
-            
-            logger.debug(`[SyncOrchestrator] Note Local Update: ${data.nodeId}`);
-            this.providerManager.broadcastNoteUpdate(data.nodeId, data.update);
-        });
-
-        this.events.on('crdt:local-update', (update: Uint8Array) => {
+        // 4. Loro Local Update -> Broadcast to Network
+        this.events.on('loro:local-update', (update: Uint8Array) => {
             if (this.stateTracker.getState() < SystemState.READY) return;
             
             this.providerManager.broadcast(update);
         });
 
-        // 6. Loro History/UI Updates
+        // 5. Loro History/UI Updates
         this.events.on('loro:history-updated', (history: any[], isDetached: boolean, frontiers: any[]) => {
             // These will be consumed by main.ts or UI stores
         });
