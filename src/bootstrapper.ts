@@ -124,7 +124,7 @@ export class P2PBootstrapper {
             this.stateTracker.setState(SystemState.RECONCILED);
             logger.info('[Bootstrapper] Local data reconciled. UI Unlocked.');
 
-            // PHASE 4: Network Active (Always active if booter is called, unless global enable flag added later)
+            // PHASE 4: Network READY
             this.stateTracker.setState(SystemState.READY);
             this.loroService.startSyncSubscriptions();
             this.syncOrchestrator.initialize();
@@ -157,5 +157,6 @@ export class P2PBootstrapper {
         this.providerManager?.disconnectAll();
         this.loroCore?.destroy();
         this.noteBlob?.destroy();
+        this.loroService?.destroy();
     }
 }

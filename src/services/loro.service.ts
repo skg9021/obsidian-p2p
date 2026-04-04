@@ -43,6 +43,12 @@ export class LoroService {
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
 
+    /**
+     * Initializes the Loro CRDT sub-services (Core, Presence, Sync Layer).
+     * This is called during Phase 2 of the bootstrapper.
+     * 
+     * @param loro The loaded loro-crdt library.
+     */
     public async initializeSubServices(loro: any) {
         if (this.initialized) return;
 
@@ -70,6 +76,11 @@ export class LoroService {
         }
     }
 
+    /**
+     * Activates reactive CRDT subscriptions. 
+     * When local changes occur, it triggers network broadcasts.
+     * When remote changes arrive, it triggers disk reconciliation (applyToDisk).
+     */
     public startSyncSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
@@ -85,10 +96,21 @@ export class LoroService {
 
     // --- Facade Methods ---
 
+    /**
+     * Indicates if the current CRDT operation originated from a remote peer.
+     * Used to prevent infinite feedback loops during disk reconciliation.
+     */
     public get isRemoteUpdate(): boolean { return this.sync?.isRemoteUpdate || false; }
     public set isRemoteUpdate(val: boolean) { if (this.sync) this.sync.isRemoteUpdate = val; }
 
+    /**
+     * Proxied call to export a binary delta update for the main document.
+     */
     exportUpdate() { return this.core.exportUpdate(); }
+
+    /**
+     * Proxied call to import a remote binary update.
+     */
     importUpdate(update: Uint8Array) { 
         try {
             this.core.importUpdate(update); 
@@ -96,14 +118,29 @@ export class LoroService {
             logger.error('[LoroService] Failed to import remote update (possible corruption)', err);
         }
     }
+
+    /**
+     * Proxied call to export a full document snapshot.
+     */
     exportSnapshot() { return this.core.exportSnapshot(); }
 
+    /**
+     * Updates the local peer's presence information (name, color).
+     */
     updatePresence(data: any) { this.presence.updatePresence(data); }
+
+    /**
+     * Updates networking metadata (IPs, Host status) for discovery purposes.
+     */
     setLocalNetworkMetadata(ips: string[], isHost: boolean, port?: number) {
         this.presence.setLocalNetworkMetadata(ips, isHost, port);
     }
 
-    // Persistence (Binary .loro file in plugin folder)
+    /**
+     * Re-hydrates the Loro document from a local `.loro` binary file on disk.
+     * 
+     * @returns True if the file existed and was successfully loaded.
+     */
     async loadRegistrySnapshot(): Promise<boolean> {
         try {
             const exists = await this.app.vault.adapter.exists(this.STATE_FILE_PATH);
@@ -122,6 +159,9 @@ export class LoroService {
         }
     }
 
+    /**
+     * Schedules a debounced save of the CRDT document to the local `.loro` file.
+     */
     private scheduleRegistrySave() {
         if (!this.registryDebouncer) {
             this.registryDebouncer = debounce(async () => {
@@ -131,6 +171,9 @@ export class LoroService {
         this.registryDebouncer();
     }
 
+    /**
+     * Immediately persists the current CRDT state to the plugin folder.
+     */
     public async flushRegistry() {
         try {
             if (this.registryDebouncer) this.registryDebouncer.cancel();
@@ -142,52 +185,82 @@ export class LoroService {
         }
     }
 
+    /**
+     * Performs a clean shutdown of all internal Loro handles.
+     */
     destroy() {
         this.flushRegistry();
         this.core.destroy();
     }
 
     // History
+
+    /** Returns the full edit history of the document. */
     getHistory() { return this.history.getHistory(); }
+    /** Computes a semantic diff between two frontiers (version vectors). */
     getDiff(from: any[], to: any[]) { return this.history.getDiff(from, to); }
+    /** Returns true if the document view is currently "Time Traveled" (detached from latest). */
     get isDetached() { return this.history.isDetached; }
+    /** Checks out the document to a specific point in time and reconciles the disk. */
     async checkout(frontiers: any[]) {
         await this.history.checkout(frontiers);
         await this.sync.applyToDisk();
     }
+    /** Returns the document to its latest version and reconciles the disk. */
     async checkoutToLatest() {
         await this.history.checkoutToLatest();
         await this.sync.applyToDisk();
     }
 
     // Tree Mapping
+
+    /** Returns the full vault path (e.g. 'Folder/Note.md') for a given Loro Node. */
     getPath(node: LoroTreeNode) { return this.index.getPath(node); }
+    /** Retrieves a Loro Node ID based on a vault path. */
     getIDByPath(path: string) { return this.index.getIDByPath(path); }
+    /** Returns a map of all cached path-to-ID mappings. */
     getAllNodePaths() { return this.index.getAllNodePaths(); }
 
     // Disk/Sync
+
+    /** Ensures a node exists in the Loro tree for a specific path. Used during local vault audits. */
     getOrCreateNode(path: string, isFolder: boolean, hash?: string) {
         return this.sync.getOrCreateNode(path, isFolder, hash);
     }
+    /** Updates the Loro Tree and Registry metadata when a file is renamed in Obsidian. */
     async handleLocalRename(oldPath: string, newPath: string) {
         return this.sync.handleLocalRename(oldPath, newPath);
     }
+    /** Marks a node as deleted in the Loro tree when a file is removed from the vault. */
     async handleLocalDelete(path: string) {
         return this.sync.handleLocalDelete(path);
     }
+    /** Updates a Markdown node's content when its file is modified locally. */
     async handleLocalModify(file: TAbstractFile) {
         return this.sync.handleLocalModify(file);
     }
+    /** Trigger a reconciliation scan to apply remote CRDT changes to the local file system. */
     applyToDisk() { return this.sync.applyToDisk(); }
 
+    /**
+     * Performs a full-vault scan and builds the initial Loro tree from scratch.
+     * Only used on the very first boot of the plugin.
+     */
     async bootstrapGenesisVault() {
         return this.sync.bootstrapGenesisVault();
     }
 
+    /**
+     * Compares the Loro tree against the disk and reconciles discrepancies.
+     */
     async auditDisk() {
         if (this.sync) await this.sync.auditDisk();
     }
 
+    /**
+     * Orchestrates a "Master Wipe": Clears IndexedDB, local .loro files, 
+     * and performs a fresh Genesis scan of the vault.
+     */
     async fullReset(noteBlob: any, fileTransfer: any) {
         logger.warn('[LoroService] Orchestrating Master Reset (Metadata + IndexedDB)...');
 
@@ -199,7 +272,7 @@ export class LoroService {
         this.core.reset();
 
         // 3. Re-initialize subscriptions for the new document
-        this.setupSubscriptions();
+        this.startSyncSubscriptions();
 
         // 4. Re-discover all local vault files to build the new tree
         await this.sync.bootstrapGenesisVault();
@@ -211,6 +284,9 @@ export class LoroService {
         new Notice('P2P Master Reset: Sync history and IndexedDB cleared.');
     }
 
+    /**
+     * Forces a one-time synchronization of all Markdown files in the vault into the Loro document.
+     */
     async syncLocalToLoro() {
         const files = this.app.vault.getMarkdownFiles();
         for (const file of files) {
@@ -226,6 +302,11 @@ export class LoroService {
         this.doc.commit({ timestamp: Date.now() / 1000 });
     }
 
+    /**
+     * Computes statistics about the current sync state (nodes, assets, size).
+     * 
+     * @param peersCount Number of connected peers for display.
+     */
     getSyncMetrics(peersCount: number) {
         if (!this.doc || !this.assetRegistry) return null;
 
@@ -266,10 +347,15 @@ export class LoroService {
         this.onPeersUpdated();
     }
 
+    /** Notifies listeners that a full sync cycle has completed. */
     notifySyncComplete() {
         this.onSyncComplete();
     }
 
+    /**
+     * Generates a hierarchical debug string representing the current Loro Tree.
+     * Useful for troubleshooting metadata desyncs.
+     */
     dumpTree() {
         if (!this.tree) {
             logger.debug("Tree not initialized")

@@ -51,6 +51,10 @@ export class FileTransferService {
         this.s3Fallback = new S3FallbackManager(settings.enableS3Sync);
     }
 
+    /**
+     * Bootstraps the service by setting up internal event listeners and initiating 
+     * the initial vault reconciliation scan.
+     */
     initialize() {
         if (!this.loro.doc) return;
 
@@ -78,6 +82,12 @@ export class FileTransferService {
         this.setupProviderActions();
     }
 
+    /**
+     * Reconciles the local vault state against the remote Loro tree.
+     * Identifies missing binary hashes and adds them to the download queue.
+     * 
+     * @param full If true, performs a deep bit-level comparison instead of just metadata checks.
+     */
     private debouncedReconcile = debounce(async (full: boolean = false) => {
         if (!this.loro.tree) return;
 
@@ -100,6 +110,10 @@ export class FileTransferService {
         this.processQueue();
     }, 1500, true);
 
+    /**
+     * Sets up Trystero/P2P RPC actions ('f-req' and 'f-data') for all active network strategies.
+     * Also configures discovery probes for owner identification.
+     */
     private setupProviderActions() {
         this.providerManager.getStrategies().forEach(strategy => {
             const p = strategy.provider;
@@ -142,6 +156,14 @@ export class FileTransferService {
         });
     }
 
+    /**
+     * Responds to a remote peer's request for a specific binary hash.
+     * Segments the file into chunks using ChunkEngine and streams them to the requester.
+     * 
+     * @param hash The content-hash of the requested file.
+     * @param peerId Trystero peer ID of the requester.
+     * @param strategyId The network strategy (LAN/MQTT) to use for delivery.
+     */
     async handleFileRequest(hash: string, peerId: string, strategyId: string) {
         const nodeIds = this.reconciler.getNodesByHash(hash);
         if (nodeIds.length === 0) {
@@ -178,6 +200,14 @@ export class FileTransferService {
         }
     }
 
+    /**
+     * Processes an incoming file chunk from a remote peer.
+     * If all chunks are received, triggers finalizeFile to write to disk.
+     * 
+     * @param payload Chunk metadata and binary data.
+     * @param peerId Sender's ID.
+     * @param strategyId Delivery strategy.
+     */
     async handleFileChunk(payload: any, peerId: string, strategyId: string) {
         const { hash, index, total, chunk: rawChunk } = payload;
         const chunkData = new Uint8Array(rawChunk);
@@ -188,6 +218,13 @@ export class FileTransferService {
         }
     }
 
+    /**
+     * Writes the successfully reassembled binary data to all nodes associated with a hash.
+     * Ensures folder structures exist before writing.
+     * 
+     * @param hash The content-hash of the file.
+     * @param data Full binary data.
+     */
     private async finalizeFile(hash: string, data: Uint8Array) {
         const nodeIds = this.reconciler.getNodesByHash(hash);
         if (nodeIds.length === 0) {
@@ -229,6 +266,9 @@ export class FileTransferService {
         new Notice(`P2P Sync: Received content for ${hash.substring(0, 8)}`);
     }
 
+    /**
+     * Adds a hash to the download queue if not already present or pending.
+     */
     private queueDownload(path: string, hash: string, metadata: any) {
         if (this.pendingDownloads.has(hash)) return;
         if (this.downloadQueue.some(q => q.hash === hash)) return;
@@ -237,6 +277,9 @@ export class FileTransferService {
         this.processQueue();
     }
 
+    /**
+     * Pops the next item from the queue and triggers checkAndDownload if under concurrency limits.
+     */
     private processQueue() {
         if (this.activeDownloads >= this.MAX_CONCURRENT_DOWNLOADS) return;
         const next = this.downloadQueue.shift();
@@ -246,6 +289,13 @@ export class FileTransferService {
         this.checkAndDownload(next.path, next.hash, next.metadata);
     }
 
+    /**
+     * Executes the download workflow:
+     * 1. Probes for owners.
+     * 2. Requests transfer if owners known.
+     * 3. Falls back to S3 if P2P unavailable.
+     * 4. Handles Note Sync handshake for offloaded Markdown.
+     */
     private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry | null) {
         // If metadata is missing, try to re-fetch from registry in case it arrived recently
         if (!metadata) {
@@ -311,6 +361,10 @@ export class FileTransferService {
         }
     }
 
+    /**
+     * Scans a local file, computes its content hash, and registers it in the 
+     * global AssetRegistry and Loro tree. Triggers S3 upload if enabled.
+     */
     async handleLocalFile(file: TFile) {
         // Size Guardrail
         const limit = (this.settings.maxSyncFileSize || 10) * 1024 * 1024;
@@ -340,11 +394,17 @@ export class FileTransferService {
         }
     }
 
+    /**
+     * Handles physical file renames by updating the Loro CRDT metadata.
+     */
     async handleLocalRename(file: TFile, oldPath: string) {
         await this.loro.handleLocalRename(oldPath, file.path);
         await this.handleLocalFile(file);
     }
 
+    /**
+     * Returns an array of active transfer progress items for UI display.
+     */
     public getActiveTransfers(): any[] {
         const progress = this.chunkEngine.getTransferProgress();
         return progress.map(p => {
@@ -360,6 +420,9 @@ export class FileTransferService {
         });
     }
 
+    /**
+     * Returns a human-readable summary of the current transfer status.
+     */
     public getStatusSummary(): string {
         const active = this.pendingDownloads.size;
         const queue = this.downloadQueue.length;
@@ -367,6 +430,9 @@ export class FileTransferService {
         return 'Synced';
     }
 
+    /**
+     * Retrieves all structural or metadata conflicts identified by the reconciler.
+     */
     public getConflicts() {
         return this.reconciler.findConflicts(
             this.loro.vaultRegistry,
@@ -377,6 +443,9 @@ export class FileTransferService {
         );
     }
 
+    /**
+     * Aborts all active transfers and purges internal caches.
+     */
     public async fullReset() {
         logger.warn('[FileTransfer] Aborting all downloads and clearing reassembly cache...');
         this.pendingDownloads.clear();

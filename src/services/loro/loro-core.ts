@@ -38,8 +38,8 @@ export class LoroCore implements ILoroCore {
     }
 
     /**
-     * Exports the current document state as a delta update.
-     * Useful for broadcasting changes to peers.
+     * Exports the current document state as a binary delta update.
+     * Useful for real-time broadcasting of local changes to peers.
      * 
      * @returns Binary encoded update data.
      */
@@ -49,6 +49,7 @@ export class LoroCore implements ILoroCore {
 
     /**
      * Imports a delta update from a remote peer into the local document.
+     * This is the primary entry point for real-time synchronization.
      * 
      * @param update Binary encoded update data.
      */
@@ -58,7 +59,7 @@ export class LoroCore implements ILoroCore {
 
     /**
      * Exports the entire document state as a compact snapshot.
-     * Useful for saving to disk or initial state transfers.
+     * Optimized for persistence to disk or initial full state transfers.
      * 
      * @returns Binary encoded snapshot data.
      */
@@ -88,6 +89,9 @@ export class LoroCore implements ILoroCore {
         }
     }
 
+    /**
+     * Returns the globally unique Peer ID string for this instance.
+     */
     get peerIdStr(): string {
         return this.doc?.peerIdStr || '';
     }
@@ -105,7 +109,7 @@ export class LoroCore implements ILoroCore {
     }
 
     /**
-     * Performs a clean shutdown of the ephemeral store.
+     * Performs a clean shutdown of the ephemeral store and releases Loro resources.
      */
     destroy() {
         if (this.ephemeral) this.ephemeral.destroy();
