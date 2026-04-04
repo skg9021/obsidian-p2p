@@ -17,26 +17,26 @@ import { docStore, updateLoroState } from './ui/loroStore';
 import { NoteBlobService } from './services/note-blob.service';
 import { ProviderManager } from './services/provider-manager.service';
 import { SyncOrchestrator } from './services/sync-orchestrator';
-import { LocalStrategy } from './services/strategies/local-strategy';
-import { MqttStrategy } from './services/strategies/mqtt-strategy';
-import { IndexedDBBlobStorage } from './services/storage/indexed-db.storage';
+import { P2PBootstrapper } from './bootstrapper';
+import { SystemState } from './services/interfaces';
 
 export default class P2PSyncPlugin extends Plugin {
     settings: P2PSettings;
+    bootstrapper: P2PBootstrapper;
     
-    // Core Services
-    events: Events;
-    loroService: LoroService;
-    noteBlobService: NoteBlobService;
-    providerManager: ProviderManager;
-    syncOrchestrator: SyncOrchestrator;
+    // Core Services (Proxies from bootstrapper for backward compatibility/UI access)
+    public get events() { return this.bootstrapper?.loroService?.events; }
+    public get loroService() { return this.bootstrapper?.loroService; }
+    public get noteBlobService() { return this.bootstrapper?.noteBlob; }
+    public get providerManager() { return this.bootstrapper?.providerManager; }
+    public get syncOrchestrator() { return this.bootstrapper?.syncOrchestrator; }
+    public get fileTransfer() { return this.bootstrapper?.fileTransfer; }
     
     // Feature Services
     s3Sync: S3SyncService;
     leaderElection: LeaderElectionService;
     security: SecurityService;
     configSharing: ConfigSharingService;
-    fileTransfer: FileTransferService;
     localServer: LocalServerService;
     localHostElection: LocalNetworkHostElectionService;
 
@@ -105,9 +105,12 @@ export default class P2PSyncPlugin extends Plugin {
         // 2. Settings Tab
         this.addSettingTab(new P2PSyncSettingTab(this.app, this));
 
-        // 3. Defer Heavy Initialization
-        this.app.workspace.onLayoutReady(() => {
-            this.initializePlugin();
+        // 3. Defer Heavy Initialization via Bootstrapper
+        this.bootstrapper = new P2PBootstrapper();
+        this.app.workspace.onLayoutReady(async () => {
+             const internalEvents = new Events(); // Use an internal events bus for core services
+             await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
+             this.setupPluginEvents();
         });
 
         performance.mark('p2p-onload-end');
@@ -134,56 +137,22 @@ export default class P2PSyncPlugin extends Plugin {
         } catch (e) {}
     }
 
-    private async initializePlugin() {
-        performance.mark('p2p-init-start');
-        logger.info('Initializing P2P background services...');
-        
-        // 1. Composition Root - Instantiate all decoupled services
-        this.events = new Events();
-        const blobStorage = new IndexedDBBlobStorage();
-        this.noteBlobService = new NoteBlobService(this.app, this.settings, this.events, blobStorage);
-        this.providerManager = new ProviderManager(this.events);
-        this.loroService = new LoroService(this.app, this, this.settings, this.events);
-        this.syncOrchestrator = new SyncOrchestrator(
-            this.loroService, 
-            this.noteBlobService, 
-            this.providerManager, 
-            this.events
-        );
+    private setupPluginEvents() {
+        if (!this.bootstrapper) return;
 
-        this.security = new SecurityService(this.settings.secretKey);
-        this.leaderElection = new LeaderElectionService(
-            this.loroService, 
-            this.providerManager, 
-            this.events
-        );
-
-        // Event Listeners
-        this.events.on('loro:doc-replaced', (newDoc: any) => {
-            logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
-            this.providerManager?.initialize(newDoc, this.loroService.ephemeral);
-            this.fileTransfer?.initialize(); // Refresh registry references
-            docStore.set(newDoc);
+        // Link statuses to UI
+        this.bootstrapper.getStateTracker().onStateChange((state) => {
+            const stateMap: Record<SystemState, string> = {
+                [SystemState.BOOTING]: 'Starting up...',
+                [SystemState.HYDRATING]: 'Preparing sync engine...',
+                [SystemState.RECONCILING]: 'Checking local files...',
+                [SystemState.RECONCILED]: 'Local files ready',
+                [SystemState.READY]: 'Connected & Syncing'
+            };
+            this.updateStatusBar(stateMap[state as SystemState] || 'Unknown');
         });
 
-        this.registerInterval(
-            window.setInterval(() => {
-                if (this.loroService && this.fileTransfer) {
-                    const details = this.loroService.getSyncDetails(this.fileTransfer);
-                    updateLoroState({
-                        activeTransfers: details.transfers,
-                        conflicts: details.conflicts
-                    });
-                    this.updateStatusBar(this.fileTransfer.getStatusSummary());
-                }
-            }, 3000)
-        );
-
-        // 2. Register Networking Strategies
-        this.providerManager.registerStrategy(new LocalStrategy());
-        this.providerManager.registerStrategy(new MqttStrategy());
-
-        // 3. Event Bridges (UI connection)
+        // 1. External UI Bridge (Registry updates, peer lists)
         this.events.on('loro:peers-updated', (peers: PeerInfo[]) => {
             this.connectedClients = peers;
             updateLoroState({ peers });
@@ -194,22 +163,7 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
-        this.events.on('loro:history-updated', (history: any[], isDetached: boolean, currentFrontiers: any[]) => {
-            updateLoroState({
-                history: history as any, // Cast to match store expectations if needed, but history is HistoryItem[]
-                isDetached,
-                currentFrontiers
-            });
-        });
-
-        // 4. Initialize Networking & Sync (Heavy WASM init inside)
-        try {
-            await this.initializeP2P();
-        } catch (e) {
-            logger.error('Failed to initialize P2P Networking', e);
-        }
-
-        // 5. Register Post-Init Listeners (File Watchers)
+        // 2. Obsidian Vault Watchers (Main Loop)
         this.registerEvent(this.app.vault.on('modify', (file) => {
             if (file instanceof TFile) {
                 if (file.extension === 'md') {
@@ -219,7 +173,8 @@ export default class P2PSyncPlugin extends Plugin {
                 }
             }
         }));
-        this.registerEvent(this.app.vault.on('delete', (file) => this.loroService.handleLocalDelete(file.path)));
+        
+        this.registerEvent(this.app.vault.on('delete', (file) => this.loroService?.handleLocalDelete(file.path)));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
             this.loroService?.handleLocalRename(oldPath, file.path);
         }));
@@ -236,10 +191,10 @@ export default class P2PSyncPlugin extends Plugin {
             }
         }));
 
-        // 6. GUI Extensions
+        // 3. Editor Extensions
         this.registerEditorExtension(buildCursorExtension(this));
 
-        logger.info('P2P background services ready');
+        logger.info('[Main] Plugin events wired.');
     }
 
     async activateView() {
@@ -264,84 +219,8 @@ export default class P2PSyncPlugin extends Plugin {
         }
     }
 
-    async initializeP2P() {
-        const roomName = this.settings.secretKey || 'default-room';
-        
-        // 1. Initialize Loro (Lazy load WASM)
-        await this.loroService.initialize(this.noteBlobService, this.providerManager);
-        if (!this.loroService.doc) {
-            logger.warn('P2P Initialization aborted: Loro doc is not loaded.');
-            return;
-        }
-
-        docStore.set(this.loroService.doc);
-
-        await this.noteBlobService.initialize();
-        this.noteBlobService.setMainPeerId(this.loroService.doc.peerIdStr);
-
-        this.configSharing = new ConfigSharingService(
-            this.loroService, 
-            this.providerManager, 
-            this.security, 
-            this.settings, 
-            this.saveSettings.bind(this)
-        );
-        this.s3Sync = new S3SyncService(
-            this.settings, 
-            this.loroService, 
-            this.security, 
-            this.leaderElection
-        );
-        this.fileTransfer = new FileTransferService(
-            this.app, 
-            this.loroService, 
-            this.providerManager, 
-            this.noteBlobService, 
-            this.settings, 
-            this.s3Sync
-        );
-
-        // Expose for console debugging
-        (window as any).p2p = this.fileTransfer;
-
-        // 2. Load Registry Snapshot or Bootstrap Genesis
-        const loaded = await this.loroService.loadRegistrySnapshot();
-        if (loaded) {
-            logger.info('[P2P] Registry loaded from disk. Running audit...');
-            await this.loroService.auditDisk();
-        } else {
-            logger.info('[P2P] No registry found. Performing Genesis Bootstrap...');
-            await this.loroService.bootstrapGenesisVault();
-        }
-
-        this.providerManager.initialize(this.loroService.doc, this.loroService.ephemeral);
-        
-        if (this.settings.enableMqttDiscovery) {
-            await this.providerManager.connectStrategy('mqtt', roomName, this.settings);
-        }
-
-        this.configSharing.setupProviderActions();
-        this.fileTransfer.initialize();
-        
-        if (this.settings.enableS3Sync) {
-            await this.s3Sync.initialize();
-        }
-
-        if (this.settings.enableLocalSync) {
-            this.localServer = new LocalServerService(this.settings);
-            this.localHostElection = new LocalNetworkHostElectionService(
-                this, 
-                this.loroService, 
-                this.providerManager
-            );
-            await this.localHostElection.initialize();
-        }
-
-        updateLoroState({
-            roomName: this.settings.secretKey || 'default-room',
-            status: 'connected'
-        });
-    }
+    // initializeP2P replaced by P2PBootstrapper.boot()
+    
 
     async reloadLocalStrategy() {
         if (!this.loroService?.doc) return;
@@ -391,17 +270,9 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async onunload() {
-        if (this.noteBlobService) {
-            await this.noteBlobService.flushAll();
+        if (this.bootstrapper) {
+            this.bootstrapper.destroy();
         }
-        if (this.loroService) {
-            await this.loroService.flushRegistry();
-            this.loroService.destroy();
-        }
-        this.s3Sync?.destroy();
-        this.leaderElection?.destroy();
-        this.localServer?.stopServer();
-        this.localHostElection?.destroy();
         logger.info('P2P Sync Plugin unloaded');
     }
 

@@ -958,7 +958,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             .addButton(button => button
                 .setButtonText('Reconnect')
                 .onClick(() => {
-                    this.plugin.initializeP2P();
+                    this.plugin.bootstrapper.boot(this.plugin, this.app, this.plugin.settings, this.plugin.events);
                     new Notice('Reconnecting...');
                 }));
     }

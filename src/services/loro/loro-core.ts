@@ -1,11 +1,12 @@
 import { LoroDoc, LoroTree, EphemeralStore, LoroMap } from 'loro-crdt';
 import { logger } from '../logger.service';
+import { ILoroCore } from '../interfaces';
 
 /**
  * LoroCore: Manages the lifecycle of the primary Loro document and its
  * internal root containers (Tree, Map, Ephemeral).
  */
-export class LoroCore {
+export class LoroCore implements ILoroCore {
     public doc!: LoroDoc;
     public tree!: LoroTree;
     public vaultRegistry!: LoroMap;
@@ -16,6 +17,12 @@ export class LoroCore {
     private LoroDocClass: any;
     private EphemeralStoreClass: any;
 
+    /**
+     * Bootstraps the Loro CRDT document and its root containers.
+     * Expects the global loro-crdt module for access to LoroDoc and EphemeralStore classes.
+     * 
+     * @param loro The loaded loro-crdt library.
+     */
     async initialize(loro: any) {
         this.LoroDocClass = loro.LoroDoc;
         this.EphemeralStoreClass = loro.EphemeralStore;
@@ -30,18 +37,42 @@ export class LoroCore {
         logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
     }
 
+    /**
+     * Exports the current document state as a delta update.
+     * Useful for broadcasting changes to peers.
+     * 
+     * @returns Binary encoded update data.
+     */
     exportUpdate(): Uint8Array {
         return this.doc.export({ mode: 'update' });
     }
 
+    /**
+     * Imports a delta update from a remote peer into the local document.
+     * 
+     * @param update Binary encoded update data.
+     */
     async importUpdate(update: Uint8Array) {
         this.doc.import(update);
     }
 
+    /**
+     * Exports the entire document state as a compact snapshot.
+     * Useful for saving to disk or initial state transfers.
+     * 
+     * @returns Binary encoded snapshot data.
+     */
     exportSnapshot(): Uint8Array {
         return this.doc.export({ mode: 'snapshot' });
     }
 
+    /**
+     * Imports a full document snapshot, replacing or merging with current state.
+     * Automatically re-binds container handles (Tree, Map) to ensure they reference the new state.
+     * 
+     * @param data Binary encoded snapshot data.
+     * @throws Error if the snapshot is corrupted or invalid.
+     */
     importSnapshot(data: Uint8Array) {
         try {
             this.doc.import(data);
@@ -73,10 +104,17 @@ export class LoroCore {
         return `${peer}:${counter}`;
     }
 
+    /**
+     * Performs a clean shutdown of the ephemeral store.
+     */
     destroy() {
         if (this.ephemeral) this.ephemeral.destroy();
     }
 
+    /**
+     * Factory Reset: Destroys the current Loro document and initializes a fresh one.
+     * Used during "Wipe Sync State" operations.
+     */
     reset() {
         this.doc = new this.LoroDocClass();
         this.tree = this.doc.getTree('vault_structure');

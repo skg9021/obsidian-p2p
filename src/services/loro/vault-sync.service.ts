@@ -6,11 +6,18 @@ import { ConflictResolver } from './conflict-resolver';
 import { NoteBlobService } from '../note-blob.service';
 import { P2PSettings } from '../../settings';
 import { logger } from '../logger.service';
+import { IVaultSyncService } from '../interfaces';
 
 /**
- * VaultSyncService: The bridge between Obsidian Vault and Loro Tree.
+ * VaultSyncService: The authoritative bridge between the local Obsidian Vault (physical files) 
+ * and the remote Loro Tree (CRDT metadata).
+ * 
+ * Responsibilities:
+ * 1. Synchronizing CRDT changes to disk (applyToDisk).
+ * 2. Capturing local vault changes (create/rename/modify/delete) and updating the CRDT.
+ * 3. Performing full-vault audits and genesis bootstrapping.
  */
-export class VaultSyncService {
+export class VaultSyncService implements IVaultSyncService {
     public isRemoteUpdate: boolean = false;
     private checkpointTimers: Map<string, any> = new Map();
     private LoroTextClass: any;
@@ -23,6 +30,18 @@ export class VaultSyncService {
     // Injected by LoroService Facade
     public onPeersUpdated: () => void = () => { };
 
+    /**
+     * Initializes a new instance of the VaultSyncService.
+     * Use Pure Dependency Injection to pass core Loro and utility services.
+     * 
+     * @param app Obsidian App instance.
+     * @param plugin Obsidian Plugin instance.
+     * @param settings User-configurable plugin settings.
+     * @param core The primary Loro CRDT document wrapper.
+     * @param index Service for mapping vault paths to Loro Node IDs.
+     * @param conflict Service for resolving semantic namespace collisions.
+     * @param noteBlob Service for handling offloaded Markdown content.
+     */
     constructor(
         private app: App,
         private plugin: Plugin,
@@ -30,39 +49,52 @@ export class VaultSyncService {
         private core: LoroCore,
         private index: TreeIndexService,
         private conflict: ConflictResolver,
-        private noteBlob: NoteBlobService,
-        loroClasses: { LoroText: any }
+        private noteBlob: NoteBlobService
     ) {
+        // Lightweight constructor
+    }
+
+    /**
+     * Bootstraps the service with required Loro class references (e.g. LoroText).
+     * 
+     * @param loroClasses Object containing Loro class definitions.
+     */
+    public initialize(loroClasses: { LoroText: any }) {
         this.LoroTextClass = loroClasses.LoroText;
     }
 
     /**
      * Synchronizes the remote Loro CRDT state to the local Obsidian vault.
-     * This is a debounced operation that:
-     * 1. Resolves semantic conflicts in the Loro tree.
-     * 2. Traverses the Loro tree and creates/updates files and folders on disk.
-     * 3. Handles Markdown offloading if enabled.
-     * 4. Updates the path-to-node ID index cache.
+     * This is a debounced operation (1s) to prevent disk thrashing during high-frequency remote updates.
      * 
-     * @returns A promise that resolves when the synchronization to disk is complete.
+     * Workflow:
+     * 1. Resolve semantic conflicts (collisions) in the Loro namespace.
+     * 2. Traverse the Loro tree and reconcile with physical files/folders.
+     * 3. Handle Markdown offloading (Snapshot CAS) if enabled.
+     * 4. Wipe and re-populate the path-to-ID local index.
+     * 
+     * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
     public applyToDisk = debounce(async () => {
         this.isRemoteUpdate = true;
 
-        // 1. Deterministically resolve collisions in Loro
+        // 1. Deterministically resolve collisions in Loro (e.g. two peers creating same filename)
         await this.conflict.resolveSemanticConflicts();
 
         const seenPaths = new Set<string>();
         const newNodePathCache = new Map<string, string>();
 
         try {
+            /**
+             * Recursive helper to walk the Loro Tree and materialize nodes as files/folders.
+             */
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
                 const nodeId = LoroCore.stringifyID(node.id);
                 const metadata = this.core.vaultRegistry.get(nodeId) as any;
 
                 if (!metadata) {
                     logger.debug(`[VaultSync] Metadata pending for node ${nodeId}. Continuing to children.`);
-                    // We DON'T return here, so we can ensure potential children nodes sync
+                    // Metadata might still be in flight; we proceed to children but skip processing this node.
                 }
 
                 const type = metadata?.type || 'file';
@@ -83,6 +115,7 @@ export class VaultSyncService {
                     let content = '';
                     const hash = metadata?.hash;
 
+                    // Support for P2P offloading (Notes stored in separate Loro docs)
                     if (this.settings.enableMdOffloading && isMd) {
                         if (!hash) return;
                         const snapshot = await this.noteBlob.getStoredSnapshot(hash);
@@ -90,6 +123,7 @@ export class VaultSyncService {
                             const noteDoc = await this.noteBlob.getDoc(nodeId, snapshot);
                             content = noteDoc.getText('text').toString();
                         } else {
+                            // Bytes missing locally; wait for FileTransferService to fetch them
                             return;
                         }
                     } else if (isMd) {
@@ -98,8 +132,8 @@ export class VaultSyncService {
                         content = loroText.toString();
                         if (content === '' && !this.app.vault.getAbstractFileByPath(fullPath)) return;
                     } else {
-                        // Binary file placeholder - ensures folder but doesn't write content
-                        // Actual byte transfer is handled by FileTransferService/ChunkEngine
+                        // Binary file placeholder - ensures folder structure exists but doesn't write bytes.
+                        // Actual byte transfer (images/PDFs) is handled by FileTransferService.
                         return;
                     }
 
@@ -129,14 +163,23 @@ export class VaultSyncService {
             const roots = (this.core.tree as any).roots() || [];
             for (const root of roots) await processNode(root, '');
 
+            // Update the global path-to-ID cache with the new materialization
             this.index.syncCache(newNodePathCache);
         } catch (e) {
             logger.error("VaultSync Write Error", e);
         } finally {
+            // Delay resetting isRemoteUpdate to catch trailing local events triggered by Obsidian's file system
             setTimeout(() => { this.isRemoteUpdate = false; }, 1000);
         }
     }, 1000, true);
 
+    /**
+     * Handles a local file rename or move operation.
+     * Updates the Loro Tree structure and Registry metadata accordingly.
+     * 
+     * @param oldPath The previous path of the file.
+     * @param newPath The new destination path.
+     */
     public async handleLocalRename(oldPath: string, newPath: string) {
         if (this.isRemoteUpdate || this.isMuted()) return;
 
@@ -164,9 +207,10 @@ export class VaultSyncService {
             newParentId = this.getOrCreateNode(newParentPath, true)?.id.toString();
         }
 
+        // Perform the move in the CRDT tree
         this.core.tree.move((LoroCore.stringifyID(node.id) as any), (newParentId as any) || undefined);
 
-        // Update Registry
+        // Update Registry metadata (filename change)
         const nodeIdStr = LoroCore.stringifyID(node.id);
         const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
         this.core.vaultRegistry.set(nodeIdStr, {
@@ -179,6 +223,12 @@ export class VaultSyncService {
         this.scheduleBatchCommit();
     }
 
+    /**
+     * Handles a local file deletion.
+     * Removes the node from the Loro Tree and deletes it from the Registry.
+     * 
+     * @param path The path of the deleted file.
+     */
     public async handleLocalDelete(path: string) {
         if (this.isRemoteUpdate || this.isMuted()) return;
 
@@ -197,6 +247,12 @@ export class VaultSyncService {
         this.scheduleBatchCommit();
     }
 
+    /**
+     * Handles a local file modification event.
+     * Updates the LoroText content within the CRDT node.
+     * 
+     * @param file The modified Obsidian file.
+     */
     public async handleLocalModify(file: TAbstractFile) {
         if (this.isRemoteUpdate || this.isMuted()) return;
         if (!(file instanceof TFile) || file.extension !== 'md') return;
@@ -208,12 +264,14 @@ export class VaultSyncService {
             return;
         }
 
+        // Branching logic for Notes Offloading vs Native LoroTree storage
         if (this.settings.enableMdOffloading) {
             const noteDoc = await this.noteBlob.getDoc(node.id.toString());
             const text = noteDoc.getText('text');
             if (text.toString() !== content) {
                 text.update(content);
                 noteDoc.commit();
+                // Schedule a lazy checkpoint to Registry
                 this.scheduleCheckpoint(node, noteDoc);
             }
         } else {
@@ -255,7 +313,7 @@ export class VaultSyncService {
             node = this.core.tree.createNode((parentId as any) || undefined);
             const nodeIdStr = LoroCore.stringifyID(node.id);
 
-            // Initial Registry Entry
+            // Initial Registry Entry: Ties the Tree Node to its Metadata
             this.core.vaultRegistry.set(nodeIdStr, {
                 filename: name,
                 type: isFolder ? 'folder' : 'file',
@@ -267,7 +325,7 @@ export class VaultSyncService {
             this.index.updateCache(path, nodeIdStr);
         }
 
-        // Update Hash in Registry
+        // Update Hash in Registry if content has changed locally
         if (hash) {
             const nodeIdStr = LoroCore.stringifyID(node.id);
             const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
@@ -279,6 +337,7 @@ export class VaultSyncService {
             }
         }
 
+        // Ensure LoroText container exists for Markdown files
         if (!isFolder && !node.data.get('content')) {
             const isMd = path.toLowerCase().endsWith('.md');
             if (isMd && !this.settings.enableMdOffloading) {
@@ -288,6 +347,14 @@ export class VaultSyncService {
         return node;
     }
 
+    /**
+     * Schedules a lazy checkpoint for an offloaded note.
+     * Instead of updating the main Registry on every keystroke, we wait for a 5s pause in typing,
+     * compute the final hash of the child doc, and update the parent Tree node's hash.
+     * 
+     * @param node The parent LoroTreeNode in the global vault tree.
+     * @param noteDoc The child LoroDoc containing the note text.
+     */
     private scheduleCheckpoint(node: LoroTreeNode, noteDoc: LoroDoc) {
         const nodeId = node.id.toString();
         if (this.checkpointTimers.has(nodeId)) clearTimeout(this.checkpointTimers.get(nodeId));
@@ -303,6 +370,7 @@ export class VaultSyncService {
                     hash: hash
                 });
                 this.core.doc.commit({ timestamp: Date.now() / 1000 });
+                // Store the binary bytes in IndexedDB CAS
                 await this.noteBlob.storeExternalSnapshot(hash, snapshot);
             }
             this.checkpointTimers.delete(nodeId);
@@ -311,6 +379,11 @@ export class VaultSyncService {
         this.checkpointTimers.set(nodeId, timer);
     }
 
+    /**
+     * Performs a one-time "Genesis" bootstrap of the entire vault.
+     * Scans every file on disk, computes hashes, and populates the Loro CRDT tree.
+     * Used only when the P2P network is first enabled or after a full reset.
+     */
     public async bootstrapGenesisVault() {
         logger.info('[VaultSync] Starting Genesis Bootstrap (Indexing & Hashing)...');
 
@@ -333,7 +406,7 @@ export class VaultSyncService {
         for (const file of allFiles) {
             if (file.path === "/") continue;
 
-            // Check Exclusion List
+            // Check Exclusion List (Internal Obsidian files)
             if (file.path.startsWith('.obsidian') || file.path.startsWith('.trash') || file.path.includes('.DS_Store')) {
                 continue;
             }
@@ -341,7 +414,7 @@ export class VaultSyncService {
             count++;
             if (count % 50 === 0) {
                 this.statusBar.setText(`P2P Indexing: ${Math.round((count / total) * 100)}%`);
-                // Yield to UI thread occasionally
+                // Yield to UI thread occasionally to prevent UI freeze
                 await new Promise(resolve => setTimeout(resolve, 0));
             }
 
@@ -369,6 +442,15 @@ export class VaultSyncService {
         logger.info('[VaultSync] Genesis Bootstrap Complete.');
     }
 
+    /**
+     * Performs an "Offline Audit" of the local vault vs the Loro CRDT.
+     * This is the centerpiece of Phase 2 (RECONCILING) in the Bootstrapper.
+     * 
+     * Responsibilities:
+     * 1. Find physical files on disk that are missing from CRDT (adds them).
+     * 2. Find CRDT nodes that are missing on disk (marks for re-download).
+     * 3. Detect hash mismatches (conflicts) for files that changed while the plugin was disabled.
+     */
     public async auditDisk() {
         logger.info('[VaultSync] Starting Offline Audit (Disk Reconciliation)...');
         const allFiles = this.app.vault.getAllLoadedFiles();
@@ -379,7 +461,7 @@ export class VaultSyncService {
             diskFiles.set(file.path, file);
         }
 
-        // 1. Check Loro Registry for missing disk files
+        // 1. Reconcile CRDT Registry -> Disk
         const registryEntries = Array.from(this.core.vaultRegistry.entries());
         for (const [nodeId, meta] of registryEntries) {
             const m = meta as any;
@@ -399,20 +481,19 @@ export class VaultSyncService {
                     await this.app.vault.createFolder(path);
                 } else {
                     logger.info(`[VaultSync] File "${path}" found in Registry but missing on Disk. Leaving in CRDT for re-sync.`);
-                    // We don't call handleLocalDelete here.
-                    // Instead, FileTransferService's debouncedReconcile will 
-                    // see this missing hash and queue a re-download.
+                    // We don't call handleLocalDelete here because we assume the remote state is authoritative.
+                    // FileTransferService will see the discrepancy during its reconciliation phase and queue a download.
                 }
             }
         }
 
-        // 2. Check Disk for missing/modified Loro nodes
+        // 2. Reconcile Disk -> CRDT Registry
         for (const [path, file] of diskFiles) {
             const nodeId = this.index.getIDByPath(path);
             const isFolder = !(file instanceof TFile);
 
             if (!nodeId) {
-                // New file created while offline?
+                // New file created while offline
                 logger.info(`[VaultSync] New offline file found: ${path}. Adding to Loro.`);
                 let hash = '';
                 if (!isFolder && file instanceof TFile) {
@@ -423,11 +504,11 @@ export class VaultSyncService {
                 continue;
             }
 
-            // Existing node - check for modifications
+            // Existing node - check for modifications or authoritative deletes
             if (!isFolder && file instanceof TFile) {
                 const node = this.index.getNodeById(nodeId);
                 if (!node || node.isDeleted()) {
-                    // CRDT says it should be deleted!
+                    // CRDT says it was deleted remotely while we were offline
                     logger.warn(`[VaultSync] File "${path}" exists on disk but is DELETED in CRDT. Authoritative delete.`);
                     await this.app.vault.delete(file);
                     continue;
@@ -438,11 +519,12 @@ export class VaultSyncService {
                 const binary = await this.app.vault.readBinary(file);
                 const actualHash = await this.noteBlob.computeHash(new Uint8Array(binary));
 
+                // Conflict Detection
                 if (expectedHash && actualHash !== expectedHash) {
                     logger.warn(`[VaultSync] Hash mismatch for "${path}". (Registry: ${expectedHash.substring(0, 8)}, Disk: ${actualHash.substring(0, 8)})`);
 
                     if (path.endsWith('.md')) {
-                        // Handshake & Merge
+                        // Markdown Conflict: Perform a local merge into the offloaded Loro doc
                         logger.info(`[VaultSync] Local edit detected in Notepad for "${path}". Registering new local version vector.`);
                         const noteDoc = await this.noteBlob.getDoc(nodeId);
                         const text = noteDoc.getText('text');
@@ -451,16 +533,16 @@ export class VaultSyncService {
                         if (text.toString() !== physicalContent) {
                             text.update(physicalContent);
                             noteDoc.commit();
-                            // Update registry hash to our new version
+                            // Update registry hash to our new version; Loro will handle the three-way merge
                             this.core.vaultRegistry.set(nodeId, { ...metadata, hash: actualHash });
                         }
                     } else {
-                        // Binary Conflict
+                        // Binary Conflict: Use "Renaming" strategy (Mirroring Dropbox/Conflict files)
                         const conflictPath = path.replace(/(\.[^.]+)$/, ` (Conflict - Local)$1`);
                         logger.warn(`[VaultSync] Binary conflict for "${path}". Renaming local to ${conflictPath}`);
                         await this.app.vault.rename(file, conflictPath);
                         this.getOrCreateNode(conflictPath, false, actualHash);
-                        // The original file will be re-downloaded by FileTransferService
+                        // The original file (at its original path) will be re-downloaded by FileTransferService
                     }
                 }
             }
@@ -470,6 +552,10 @@ export class VaultSyncService {
         logger.info('[VaultSync] Offline Audit Complete.');
     }
 
+    /**
+     * Schedules a micro-task to commit local CRDT changes.
+     * Prevents multiple sequential edits from generating a flood of tiny Loro commits.
+     */
     private scheduleBatchCommit() {
         if (this.batchTimer) clearTimeout(this.batchTimer);
         this.batchTimer = setTimeout(() => {
@@ -483,9 +569,14 @@ export class VaultSyncService {
         return false;
     }
 
+    /**
+     * Recursively ensures that all parent directories for a given path exist in the vault.
+     * 
+     * @param path The full file path (or folder path).
+     */
     private async ensureFolder(path: string) {
         const parts = path.split('/');
-        parts.pop();
+        parts.pop(); // Remove the filename/last part
         let current = '';
         for (const part of parts) {
             current = current ? `${current}/${part}` : part;

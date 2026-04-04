@@ -4,12 +4,13 @@ import { P2PSettings } from '../settings';
 import { logger } from './logger.service';
 import { IBlobStorage } from './storage/blob-storage';
 import { LruCache } from '../utils/lru-cache';
+import { INoteBlobService } from './interfaces';
 
 /**
  * Manages the lifecycle of individual Markdown note Loro Documents.
  * Coordinates between RAM (LRU Cache) and Persistence (IBlobStorage).
  */
-export class NoteBlobService {
+export class NoteBlobService implements INoteBlobService {
     private cache: LruCache<LoroDoc>;
     private mainPeerId: string | null = null;
     private initialized = false;
@@ -21,6 +22,7 @@ export class NoteBlobService {
         private events: Events,
         private storage: IBlobStorage
     ) {
+        // Lightweight constructor - only setup RAM data structures
         this.cache = new LruCache<LoroDoc>({
             maxSize: this.settings.maxLruNoteDocs || 30,
             onEvict: async (id, doc) => {

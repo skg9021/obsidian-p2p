@@ -1,8 +1,7 @@
-import { Events } from 'obsidian';
-import { NoteBlobService } from './note-blob.service';
-import { ProviderManager } from './provider-manager.service';
+import { App, Events } from 'obsidian';
 import { LoroService } from './loro.service';
 import { logger } from './logger.service';
+import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState } from './interfaces';
 
 /**
  * The 'Glue' class that orchestrates synchronization events between
@@ -10,18 +9,24 @@ import { logger } from './logger.service';
  */
 export class SyncOrchestrator {
     constructor(
+        private app: App,
+        private events: Events,
         private loro: LoroService,
-        private noteBlob: NoteBlobService,
-        private providerManager: ProviderManager,
-        private events: Events
+        private noteBlob: INoteBlobService,
+        private providerManager: IProviderManager,
+        private stateTracker: ISystemStateTracker
     ) {
+        // Lightweight constructor
+    }
+
+    public initialize() {
         this.setupEventListeners();
     }
 
     private setupEventListeners() {
         // 1. Local Note Update -> Broadcast to Network
         this.events.on('note:local-update', (nodeId: string, update: Uint8Array) => {
-            if (this.loro.isRemoteUpdate) return;
+            if (this.loro.isRemoteUpdate || this.stateTracker.getState() < SystemState.READY) return;
             
             this.providerManager.getStrategies().forEach(strategy => {
                 if (strategy.provider) {
@@ -32,6 +37,7 @@ export class SyncOrchestrator {
 
         // 2. Remote Note Update Received -> Import into NoteBlob
         this.events.on('note:remote-update', async (nodeId: string, update: Uint8Array) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
             try {
                 this.loro.isRemoteUpdate = true;
                 await this.noteBlob.importRemoteUpdate(nodeId, update);
@@ -45,6 +51,7 @@ export class SyncOrchestrator {
 
         // 3. Remote Sync Request -> Export from NoteBlob & Send Response
         this.events.on('note:sync-request', async (nodeId: string, remoteVV: Uint8Array, peerId: string, strategyId: string) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
             try {
                 const noteDoc = await this.noteBlob.getDoc(nodeId);
                 if (!noteDoc) return;
@@ -69,12 +76,16 @@ export class SyncOrchestrator {
         });
 
         // 4. Peer Updates -> Refresh Loro State
-        this.providerManager.onPeersUpdated((peers) => {
-            this.loro.refreshPeerList(peers);
+        this.events.on('note:local-update', async (data: { nodeId: string, update: Uint8Array }) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Note Local Update: ${data.nodeId}`);
+            this.providerManager.broadcastNoteUpdate(data.nodeId, data.update);
         });
 
-        // 5. Local Registry Update -> Broadcast to Network
-        this.events.on('loro:local-update', (update: Uint8Array) => {
+        this.events.on('crdt:local-update', (update: Uint8Array) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            
             this.providerManager.broadcast(update);
         });
 

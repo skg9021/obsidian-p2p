@@ -4,6 +4,7 @@ import { logger } from './logger.service';
 import { P2PSettings } from '../settings';
 import { PeerInfo } from './p2p-types';
 import { debounce } from 'obsidian';
+import { IProviderManager } from './interfaces';
 
 // Sub-services
 import { LoroCore } from './loro/loro-core';
@@ -22,59 +23,54 @@ export class LoroService {
     public get assetRegistry(): LoroMap { return this.core?.assetRegistry; }
     public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
 
-    // Sub-service instances
-    private core: LoroCore;
-    private index: TreeIndexService;
-    private sync: VaultSyncService;
-    private conflict: ConflictResolver;
-    private presence: PresenceService;
-    private history: HistoryService;
-    private providerManager: any; // Injected later
+    // Sub-service instances are now injected
+    private providerManager!: IProviderManager;
     private registryDebouncer: any;
     private readonly STATE_FILE_PATH: string;
 
-    private initialized: boolean = false;
+    public initialized: boolean = false;
 
     constructor(
         private app: App,
         private plugin: Plugin,
         private settings: P2PSettings,
-        private events: Events
+        public events: Events,
+        private core: LoroCore,
+        private index: TreeIndexService,
+        private sync: VaultSyncService,
+        private conflict: ConflictResolver,
+        private presence: PresenceService,
+        private history: HistoryService
     ) {
-        this.core = new LoroCore();
-        this.presence = new PresenceService(this.core);
-        this.index = new TreeIndexService(this.core, this.settings);
-        this.conflict = new ConflictResolver(this.core, this.settings);
-        this.history = new HistoryService(this.core, this.presence);
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
 
-    async initialize(noteBlobService: any, providerManager: any) {
-        if (this.initialized) return;
+    /**
+     * Injects the ProviderManager after instantiation to break circular dependencies.
+     * 
+     * @param providerManager The network provider manager.
+     */
+    public setProviderManager(providerManager: IProviderManager) {
         this.providerManager = providerManager;
+    }
 
-
+    public async initializeSubServices(loro: any) {
+        if (this.initialized) return;
 
         try {
             logger.info('[LoroService] Initializing modular sync engine...');
-            const loro = await import('loro-crdt') as any;
-            if (typeof loro.initLoro === 'function') await loro.initLoro();
-
+            
             // 1. Initialize Core CRDTs
             await this.core.initialize(loro);
 
-            // 2. Ensure presence is set as early as possible for reconciliation logs
-            this.updatePresence({
+            // 2. Ensure presence is set as early as possible
+            this.presence.updatePresence({
                 name: this.settings.deviceName,
                 color: this.settings.userColor,
             });
 
-            // 2. Initialize Sync Layer (Still needs NoteBlob for disk I/O)
-            this.sync = new VaultSyncService(
-                this.app, this.plugin, this.settings, this.core, this.index,
-                this.conflict, noteBlobService,
-                { LoroText: loro.LoroText }
-            );
+            // 3. Initialize Sync Layer
+            this.sync.initialize({ LoroText: loro.LoroText });
 
             this.setupSubscriptions();
             this.initialized = true;
@@ -82,7 +78,6 @@ export class LoroService {
             logger.info('[LoroService] Modular engine ready');
         } catch (err) {
             logger.error('Failed to initialize LoroService', err);
-            new Notice('Failed to initialize P2P Sync (Loro).');
             throw err;
         }
     }

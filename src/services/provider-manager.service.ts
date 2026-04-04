@@ -3,9 +3,12 @@ import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
 import type { LoroDoc, EphemeralStore } from 'loro-crdt';
 import { debounce, Events } from 'obsidian';
+import { IProviderManager } from './interfaces';
 
-export class ProviderManager {
+export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
+    private doc: LoroDoc | null = null;
+    private ephemeral: EphemeralStore | null = null;
 
     /**
      * Aggregated list of all connected peers from all strategies.
@@ -34,7 +37,9 @@ export class ProviderManager {
     /**
      * Initialize strategies with the Loro document.
      */
-    public initialize(doc: LoroDoc, ephemeral: EphemeralStore) {
+    public setupLoro(doc: LoroDoc, ephemeral: EphemeralStore) {
+        this.doc = doc;
+        this.ephemeral = ephemeral;
         this.strategies.forEach(strategy => {
             strategy.initialize(doc, ephemeral);
         });
