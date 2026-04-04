@@ -250,7 +250,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         try {
                             const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
                             this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, name: value });
-                        } catch(e) {}
+                        } catch (e) { }
                     }
                 }));
 
@@ -288,7 +288,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         try {
                             const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
                             this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, color: value });
-                        } catch(e) {}
+                        } catch (e) { }
                     }
                 }));
 
@@ -958,7 +958,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             .addButton(button => button
                 .setButtonText('Reconnect')
                 .onClick(() => {
-                    this.plugin.bootstrapper.boot(this.plugin, this.app, this.plugin.settings, this.plugin.events);
+                    this.plugin.initializeP2P();
                     new Notice('Reconnecting...');
                 }));
     }

@@ -219,11 +219,17 @@ export default class P2PSyncPlugin extends Plugin {
         }
     }
 
-    // initializeP2P replaced by P2PBootstrapper.boot()
-    
+    async initializeP2P() {
+        if (this.bootstrapper) {
+            this.bootstrapper.destroy();
+        }
+        this.bootstrapper = new P2PBootstrapper();
+        const internalEvents = new Events();
+        await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
+        this.setupPluginEvents();
+    }
 
-    async reloadLocalStrategy() {
-        if (!this.loroService?.doc) return;
+    async reloadLocalStrategy() {        if (!this.loroService?.doc) return;
         const roomName = this.settings.secretKey || 'default-room';
         await this.providerManager.disconnectStrategy('local');
         

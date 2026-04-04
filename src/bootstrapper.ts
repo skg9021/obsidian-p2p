@@ -78,7 +78,6 @@ export class P2PBootstrapper {
             this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
             
             this.providerManager = new ProviderManager(events);
-            this.loroService.setProviderManager(this.providerManager);
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker);
             
@@ -93,7 +92,7 @@ export class P2PBootstrapper {
             
             this.fileTransfer = new FileTransferService(
                 app, this.loroService, this.providerManager, this.noteBlob, settings, 
-                s3Sync, reconciler, prober, chunkEngine, s3Fallback
+                s3Sync
             );
 
             // PHASE 1: Infrastructure & Storage
@@ -106,6 +105,10 @@ export class P2PBootstrapper {
                 const loro = await import('loro-crdt') as any;
                 if (typeof loro.initLoro === 'function') await loro.initLoro();
                 await this.loroCore.initialize(loro);
+                
+                // Missing Step: Re-hydrate from local .loro file before reconciliation
+                await this.loroService.loadRegistrySnapshot();
+
                 this.loroService.initializeSubServices(loro);
                 this.providerManager.setupLoro(this.loroCore.doc, this.loroCore.ephemeral);
             } catch (err) {
@@ -123,6 +126,7 @@ export class P2PBootstrapper {
 
             // PHASE 4: Network Active (Always active if booter is called, unless global enable flag added later)
             this.stateTracker.setState(SystemState.READY);
+            this.loroService.startSyncSubscriptions();
             this.syncOrchestrator.initialize();
             this.fileTransfer.initialize();
             await this.providerManager.connectAll(settings.secretKey || 'p2p-default-room', settings);

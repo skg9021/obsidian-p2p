@@ -4,7 +4,6 @@ import { logger } from './logger.service';
 import { P2PSettings } from '../settings';
 import { PeerInfo } from './p2p-types';
 import { debounce } from 'obsidian';
-import { IProviderManager } from './interfaces';
 
 // Sub-services
 import { LoroCore } from './loro/loro-core';
@@ -24,7 +23,6 @@ export class LoroService {
     public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
 
     // Sub-service instances are now injected
-    private providerManager!: IProviderManager;
     private registryDebouncer: any;
     private readonly STATE_FILE_PATH: string;
 
@@ -45,15 +43,6 @@ export class LoroService {
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
 
-    /**
-     * Injects the ProviderManager after instantiation to break circular dependencies.
-     * 
-     * @param providerManager The network provider manager.
-     */
-    public setProviderManager(providerManager: IProviderManager) {
-        this.providerManager = providerManager;
-    }
-
     public async initializeSubServices(loro: any) {
         if (this.initialized) return;
 
@@ -72,7 +61,6 @@ export class LoroService {
             // 3. Initialize Sync Layer
             this.sync.initialize({ LoroText: loro.LoroText });
 
-            this.setupSubscriptions();
             this.initialized = true;
 
             logger.info('[LoroService] Modular engine ready');
@@ -82,7 +70,7 @@ export class LoroService {
         }
     }
 
-    private setupSubscriptions() {
+    public startSyncSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
                 this.events.trigger('loro:local-update', this.exportUpdate());
@@ -261,16 +249,6 @@ export class LoroService {
             totalNodes, offloadedNotes, inlineNotes, assets,
             peersCount,
             isDetached: this.isDetached
-        };
-    }
-
-    getSyncDetails(fileTransfer: any) {
-        const peers = this.providerManager.getPeers(); // Core network peers
-        return {
-            metrics: this.getSyncMetrics(peers.length),
-            peers,
-            transfers: fileTransfer.getActiveTransfers(),
-            conflicts: fileTransfer.getConflicts()
         };
     }
 
