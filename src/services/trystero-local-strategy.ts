@@ -112,28 +112,35 @@ export const joinRoom = strategy({
                     });
 
                     internalWs.addEventListener('close', () => {
-                        if (manualClose) return;
+                        if (manualClose) {
+                            logger.info('[Trystero Local] WebSocket closed (manual). Stopping reconnect loop.');
+                            return;
+                        }
                         socketProxy.readyState = 3; // CLOSED
-                        logger.info('[Trystero Local] WebSocket closed. Reconnecting...');
+                        logger.info(`[Trystero Local] WebSocket closed for ${url}. Reconnecting...`);
                         scheduleReconnect();
                     });
 
                     internalWs.addEventListener('error', (e) => {
-                        logger.error('[Trystero Local] WebSocket error', e);
-                        // Error usually leads to close
+                        if (!manualClose) {
+                            logger.error(`[Trystero Local] WebSocket error for ${url}`, e);
+                        }
                     });
 
                 } catch (e) {
-                    logger.error('[Trystero Local] Connection failed', e);
-                    scheduleReconnect();
+                    if (!manualClose) {
+                        logger.error(`[Trystero Local] Connection failed for ${url}`, e);
+                        scheduleReconnect();
+                    }
                 }
             };
 
             const scheduleReconnect = () => {
                 if (manualClose) return;
                 const timeout = Math.min(reconnectParams.delay * Math.pow(1.5, reconnectParams.attempts), reconnectParams.maxDelay);
-                logger.info(`[Trystero Local] Reconnecting in ${timeout}ms...`);
+                logger.debug(`[Trystero Local] Reconnecting to ${url} in ${timeout}ms...`);
                 setTimeout(() => {
+                    if (manualClose) return;
                     reconnectParams.attempts++;
                     connect();
                 }, timeout);
@@ -142,15 +149,6 @@ export const joinRoom = strategy({
             // Initial connect
             connect();
 
-            // Resolve immediately with our proxy? 
-            // Trystero waits for resolution before using the socket.
-            // We should ideally wait for the first 'open' but to support transparent auto-reconnect,
-            // we return the proxy. Trystero attaches listeners to it.
-            // When real socket opens, we trigger 'open'.
-
-            // Wait, does Trystero wait for 'open' event? 
-            // Looking at source: `socket.addEventListener('open', ...)`
-            // So yes, returning proxy immediately is fine.
             resolve(socketProxy);
         });
     },
@@ -167,19 +165,10 @@ export const joinRoom = strategy({
                 const msg = JSON.parse(event.data);
 
                 if (msg.type === 'publish' && msg.topic) {
-                    // Check if this message is relevant to our subscribed topics
                     if (msg.topic === rootTopic || msg.topic === selfTopic) {
-                        // Trystero expects onMessage(topic, data, sender)
-                        // where 'data' is the application payload (wrapped in msg.data)
-                        // and 'sender' is a function to reply to the sender (or the senderId in some contexts, but mostly reply func)
-                        // We use the 'data' property to avoid collision with our 'type'='publish'.
-
                         if (msg.data) {
-                            // Trystero expects onMessage(topic, data, signalPeer)
-                            // signalPeer is a function (topic, data) => void used to reply/signal back
                             const signalPeer = (targetTopic: string, payload: any) => {
                                 if (ws.readyState === 1) {
-                                    // Handle binary data for JSON relay (replies)
                                     let finalPayload = payload;
                                     if (payload instanceof Uint8Array) {
                                         finalPayload = { __bin: true, data: Array.from(payload) };
@@ -193,7 +182,6 @@ export const joinRoom = strategy({
                                 }
                             };
 
-                            // Handle decoded binary data from JSON relay
                             let finalData = msg.data;
                             if (msg.data && typeof msg.data === 'object' && msg.data.__bin) {
                                 finalData = new Uint8Array(msg.data.data);
@@ -212,13 +200,16 @@ export const joinRoom = strategy({
 
         // Return unsubscribe function
         return () => {
-            logger.info(`[Trystero Local] Unsubscribing from topics: ${rootTopic}, ${selfTopic}`);
-            send({ type: 'unsubscribe', topics: [rootTopic, selfTopic] });
-            ws.removeEventListener('message', handler);
-            if (typeof ws.close === 'function') {
-                logger.info(`[Trystero Local] Forcing WebSocket close on unsubscribe.`);
-                ws.close();
+            logger.debug(`[Trystero Local] Unsubscribing from topics: ${rootTopic}, ${selfTopic}`);
+            if (ws.readyState === 1) {
+                try {
+                    send({ type: 'unsubscribe', topics: [rootTopic, selfTopic] });
+                } catch {}
             }
+            ws.removeEventListener('message', handler);
+            // DESIGN DECISION: We DO NOT close the socket here. 
+            // Trystero calls this when cleaning up topics, but the socket might be shared or needed for reconnection logic.
+            // The socket is only closed via socketProxy.close() or leave().
         };
     },
 

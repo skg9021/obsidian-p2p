@@ -43,6 +43,7 @@ export class LocalNetworkHostElectionService {
         this.cancelLeaderElection();
         this.lanDiscoveryService.stop();
         this.isLocalHost = false;
+        this.settings.discoveredLocalAddress = null;
 
         this.loro.setLocalNetworkMetadata([], false);
     }
@@ -99,7 +100,7 @@ export class LocalNetworkHostElectionService {
         this.isLocalHost = true;
 
         try {
-            const targetPort = this.settings.localSyncPort || 8080;
+            const targetPort = this.settings.localSyncPort || 3030;
             const ips = await this.plugin.localServer.getLocalIPs();
             const ipDisplay = ips.length > 0 ? ips[0] : 'localhost';
             

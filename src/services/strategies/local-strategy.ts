@@ -20,32 +20,61 @@ export class LocalStrategy implements ConnectionStrategy {
     constructor() {}
 
     initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
+        const docChanged = this.doc !== doc;
         this.doc = doc;
         this.ephemeral = ephemeral;
         
-        // If we already have a provider, we must update its doc reference and re-initialize it
-        if (this.provider) {
-            logger.info(`[LocalStrategy] Refreshing provider with new LoroDoc...`);
-            this.provider.doc = doc;
-            this.provider.ephemeral = ephemeral;
-            // Note: Since LoroProvider subscriptions are tied to the doc instance,
-            // the safest path is to recreate the provider or re-run setupSync.
-            // For now, we'll re-instantiate to ensure all internal listeners are fresh.
-            this.connect(this.provider.options.roomName.replace('lan-', ''), { 
-                secretKey: this.provider.options.roomName.split('-').pop(), // Approximation
-                enableLocalSync: true 
+        // If we already have a provider and the document has changed, 
+        // we must refresh the provider to ensure it's subscribed to the correct doc.
+        if (this.provider && docChanged) {
+            logger.info(`[LocalStrategy] LoroDoc changed. Refreshing provider...`);
+            
+            const currentRoomName = this.provider.options.roomName.replace('lan-', '');
+            // We use the existing provider options but the new doc
+            this.connect(currentRoomName, { 
+                ...this.provider.options,
+                enableLocalSync: true,
+                discoveredLocalAddress: this.provider.room.url // Approximation of current URL
+            }).catch(err => {
+                logger.error('[LocalStrategy] Failed to refresh provider after doc change', err);
             });
         }
     }
 
     async connect(roomName: string, settings: any): Promise<void> {
         let signalingUrl = settings.discoveredLocalAddress;
-        if (!settings.enableLocalSync || !signalingUrl) return;
+        
+        if (!settings.enableLocalSync) {
+            logger.debug('[LocalStrategy] Local sync disabled in settings. Skipping connect.');
+            return;
+        }
 
-        if (!this.doc || !this.ephemeral) throw new Error('LocalStrategy not initialized with doc/ephemeral');
-        if (this.provider) this.disconnect();
+        if (!signalingUrl) {
+            logger.debug('[LocalStrategy] No signaling URL discovered yet. Waiting for host election.');
+            return;
+        }
+
+        if (!this.doc || !this.ephemeral) {
+            logger.warn('[LocalStrategy] Cannot connect: doc or ephemeral store not initialized.');
+            return;
+        }
 
         const fullRoomName = `lan-${roomName}`;
+        
+        // Skip if already connected to the same room and URL
+        if (this.provider && 
+            this.provider.options.roomName === fullRoomName && 
+            this.provider.room.url === signalingUrl &&
+            this.provider.doc === this.doc) {
+            logger.debug(`[LocalStrategy] Already connected to ${fullRoomName} at ${signalingUrl}. Skipping.`);
+            return;
+        }
+
+        if (this.provider) {
+            logger.info(`[LocalStrategy] Disconnecting existing provider before connecting to ${fullRoomName}`);
+            this.disconnect();
+        }
+
         logger.info(`[LocalStrategy] Connecting to room: ${fullRoomName} via ${signalingUrl}`);
         this.emitStatus('connecting');
 
