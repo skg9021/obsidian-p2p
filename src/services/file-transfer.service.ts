@@ -356,7 +356,7 @@ export class FileTransferService {
 
             // If missing metadata, log that specifically
             if (!metadata) {
-                logger.debug(`[FileSync] Missing metadata for ${hash.substring(0, 8)}. Waiting for AssetRegistry sync or probe response.`);
+                logger.debug(`[FileSync] Missing metadata for ${path} (${hash.substring(0, 8)}). Waiting for AssetRegistry sync or probe response.`);
             }
         }
     }
