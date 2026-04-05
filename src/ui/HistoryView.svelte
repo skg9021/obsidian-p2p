@@ -9,6 +9,8 @@
 
     $: history = $loroState.history || [];
     $: isDetached = $loroState.isDetached;
+    $: historyTitle = $loroState.historyTitle || 'Activity Feed';
+    $: currentDoc = $loroState.currentDoc;
 
     let expandedCommitId: string | null = null;
     let selectedDiff: any[] | null = null;
@@ -43,26 +45,26 @@
 
         expandedCommitId = id;
         if (plugin?.loroService) {
-            selectedDiff = plugin.loroService.getDiff(item.deps, item.frontiers);
+            selectedDiff = plugin.loroService.getDiff(item.deps, item.frontiers, currentDoc);
         }
     }
 
     async function checkout(item: any) {
         if (plugin?.loroService) {
-            await plugin.loroService.checkout(item.frontiers);
+            await plugin.loroService.checkout(item.frontiers, currentDoc);
         }
     }
 
     async function returnToPresent() {
         if (plugin?.loroService) {
-            await plugin.loroService.checkoutToLatest();
+            await plugin.loroService.checkoutToLatest(currentDoc);
         }
     }
 </script>
 
 <div class="p2p-history-container">
     <div class="p2p-timeline-header">
-        <span class="p2p-label-sm">Activity Feed</span>
+        <span class="p2p-label-sm">{historyTitle}</span>
         {#if isDetached}
             <button class="p2p-badge mint clickable" on:click={returnToPresent}>RESTORE PRESENT</button>
         {/if}

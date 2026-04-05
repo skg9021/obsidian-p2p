@@ -8,11 +8,17 @@ import { logger } from '../logger.service';
 export class HistoryService {
     constructor(private core: LoroCore, private presence: PresenceService) {}
 
-    getHistory(): any[] {
-        if (!this.core.doc) return [];
+    /**
+     * Extracts the full edit history from a Loro document.
+     * 
+     * @param doc Optional document to traverse. Defaults to the main vault doc.
+     * @returns Array of history items with peer metadata.
+     */
+    getHistory(doc: any = this.core.doc): any[] {
+        if (!doc) return [];
         const history: any[] = [];
         try {
-            this.core.doc.travelChangeAncestors(this.core.doc.frontiers(), (change) => {
+            doc.travelChangeAncestors(doc.frontiers(), (change: any) => {
                 const peerName = this.presence.getPeerName(change.peer);
 
                 history.push({
@@ -20,7 +26,7 @@ export class HistoryService {
                     peerName: peerName,
                     timestamp: (change.timestamp || Date.now() / 1000) * 1000, 
                     lamport: change.lamport,
-                    message: change.message || 'Synchronized vault updates',
+                    message: change.message || (doc === this.core.doc ? 'Synchronized vault updates' : 'Edited note content'),
                     frontiers: [{ peer: change.peer, counter: change.counter }],
                     deps: change.deps 
                 });
@@ -32,26 +38,39 @@ export class HistoryService {
         return history.sort((a,b) => b.timestamp - a.timestamp);
     }
 
-    getDiff(fromFrontiers: any[], toFrontiers: any[]) {
+    /**
+     * Computes a semantic diff between two frontiers.
+     */
+    getDiff(fromFrontiers: any[], toFrontiers: any[], doc: any = this.core.doc) {
+        if (!doc) return [];
         try {
-            return this.core.doc.diff(fromFrontiers, toFrontiers, true);
+            return doc.diff(fromFrontiers, toFrontiers, true);
         } catch (e) {
             logger.error('Failed to compute diff', e);
             return [];
         }
     }
 
-    get isDetached(): boolean {
+    /**
+     * Indicates if the document view is currently "Time Traveled".
+     */
+    getIsDetached(doc: any = this.core.doc): boolean {
+        if (!doc) return false;
         // @ts-ignore
-        return this.core.doc.isDetached ? this.core.doc.isDetached() : false;
+        return doc.isDetached ? doc.isDetached() : false;
     }
 
-    async checkout(frontiers: any[]) {
-        if (!frontiers || frontiers.length === 0) return;
-        this.core.doc.checkout(frontiers);
+    get isDetached(): boolean {
+        return this.getIsDetached(this.core.doc);
     }
 
-    async checkoutToLatest() {
-        this.core.doc.checkoutToLatest();
+    async checkout(frontiers: any[], doc: any = this.core.doc) {
+        if (!doc || !frontiers || frontiers.length === 0) return;
+        doc.checkout(frontiers);
+    }
+
+    async checkoutToLatest(doc: any = this.core.doc) {
+        if (!doc) return;
+        doc.checkoutToLatest();
     }
 }

@@ -168,15 +168,21 @@ export default class P2PSyncPlugin extends Plugin {
             docStore.set(newDoc);
         });
 
+        this.events.on('loro:history-updated', (history: any[], isDetached: boolean, frontiers: any[]) => {
+            updateLoroState({ 
+                history: history as any,
+                isDetached,
+                currentFrontiers: frontiers
+            });
+        });
+
+        this.registerEvent(this.app.workspace.on('file-open', () => {
+            this.refreshHistory();
+        }));
+
         this.registerInterval(
             window.setInterval(() => {
-                if (this.fileTransfer) {
-                    updateLoroState({
-                        activeTransfers: this.fileTransfer.getActiveTransfers(),
-                        conflicts: this.fileTransfer.getConflicts()
-                    });
-                    this.updateStatusBar(this.fileTransfer.getStatusSummary());
-                }
+                this.refreshHistory();
             }, 3000)
         );
 
@@ -244,6 +250,39 @@ export default class P2PSyncPlugin extends Plugin {
         this.bootstrapper = new P2PBootstrapper(internalEvents);
         await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
         this.setupPluginEvents();
+    }
+
+    async refreshHistory() {
+        if (!this.fileTransfer) return;
+
+        const patch: Partial<any> = {
+            activeTransfers: this.fileTransfer.getActiveTransfers(),
+            conflicts: this.fileTransfer.getConflicts()
+        };
+
+        // Also refresh history for active file if it's a markdown file
+        const activeFile = this.app.workspace.getActiveFile();
+        if (activeFile && activeFile.extension === 'md' && this.noteBlobService && this.loroService) {
+            const nodeId = this.loroService.getIDByPath(activeFile.path);
+            if (nodeId) {
+                const noteDoc = await this.noteBlobService.getDoc(nodeId);
+                if (noteDoc) {
+                    patch.history = this.loroService.getHistory(noteDoc);
+                    patch.isDetached = this.loroService.getIsDetached(noteDoc);
+                    patch.historyTitle = `History: ${activeFile.name}`;
+                    patch.currentDoc = noteDoc;
+                }
+            }
+        } else if (this.loroService) {
+            // Fallback to global history if no file is active
+            patch.history = this.loroService.getHistory();
+            patch.isDetached = this.loroService.isDetached;
+            patch.historyTitle = 'Global Activity';
+            patch.currentDoc = this.loroService.doc;
+        }
+
+        updateLoroState(patch);
+        this.updateStatusBar(this.fileTransfer.getStatusSummary());
     }
 
     async reloadLocalStrategy() {

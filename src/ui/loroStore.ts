@@ -19,6 +19,8 @@ export interface LoroState {
     roomName: string;
     isSyncing: boolean;
     history: HistoryItem[];
+    historyTitle: string; // To differentiate between Global Activity and Note History
+    currentDoc: any; // The LoroDoc instance for the displayed history
     isDetached: boolean;
     currentFrontiers: any[];
     activeTransfers: TransferProgress[];
@@ -32,6 +34,8 @@ export const loroState: Writable<LoroState> = writable({
     roomName: '',
     isSyncing: false,
     history: [],
+    historyTitle: 'Global Activity',
+    currentDoc: null,
     isDetached: false,
     currentFrontiers: [],
     activeTransfers: [],

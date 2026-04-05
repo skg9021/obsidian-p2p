@@ -196,20 +196,22 @@ export class LoroService {
     // History
 
     /** Returns the full edit history of the document. */
-    getHistory() { return this.history.getHistory(); }
+    getHistory(doc?: any) { return this.history.getHistory(doc); }
     /** Computes a semantic diff between two frontiers (version vectors). */
-    getDiff(from: any[], to: any[]) { return this.history.getDiff(from, to); }
+    getDiff(from: any[], to: any[], doc?: any) { return this.history.getDiff(from, to, doc); }
     /** Returns true if the document view is currently "Time Traveled" (detached from latest). */
+    getIsDetached(doc?: any) { return this.history.getIsDetached(doc); }
+    /** Proxy for main doc isDetached. */
     get isDetached() { return this.history.isDetached; }
     /** Checks out the document to a specific point in time and reconciles the disk. */
-    async checkout(frontiers: any[]) {
-        await this.history.checkout(frontiers);
-        await this.sync.applyToDisk();
+    async checkout(frontiers: any[], doc?: any) {
+        await this.history.checkout(frontiers, doc);
+        if (!doc || doc === this.core.doc) await this.sync.applyToDisk();
     }
     /** Returns the document to its latest version and reconciles the disk. */
-    async checkoutToLatest() {
-        await this.history.checkoutToLatest();
-        await this.sync.applyToDisk();
+    async checkoutToLatest(doc?: any) {
+        await this.history.checkoutToLatest(doc);
+        if (!doc || doc === this.core.doc) await this.sync.applyToDisk();
     }
 
     // Tree Mapping
