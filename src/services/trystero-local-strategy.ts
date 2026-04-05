@@ -252,8 +252,6 @@ export const joinRoom = strategy({
 
     // 5. Leave room
     leave: (ws: WebSocket) => {
-        if (ws.readyState === WebSocket.OPEN) {
-            ws.close();
-        }
+        ws.close();
     }
 });

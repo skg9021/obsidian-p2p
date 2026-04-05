@@ -17,6 +17,7 @@ export class LocalStrategy implements ConnectionStrategy {
     private statusCallback: (status: ConnectionStatus) => void = () => { };
     private currentStatus: ConnectionStatus = 'disconnected';
     private isConnecting: boolean = false;
+    private currentSignalingUrl?: string;
 
     constructor() {}
 
@@ -71,12 +72,13 @@ export class LocalStrategy implements ConnectionStrategy {
         // Skip if already connected to the same room and URL
         if (this.provider && 
             this.provider.options.roomName === fullRoomName && 
-            this.provider.room.url === signalingUrl &&
+            this.currentSignalingUrl === signalingUrl &&
             this.provider.doc === this.doc) {
             logger.debug(`[LocalStrategy] Already connected to ${fullRoomName} at ${signalingUrl}. Skipping.`);
             return;
         }
 
+        this.currentSignalingUrl = signalingUrl;
         this.isConnecting = true;
         try {
             if (this.provider) {
@@ -131,6 +133,7 @@ export class LocalStrategy implements ConnectionStrategy {
             this.provider = null;
             logger.info('[LocalStrategy] Disconnected');
         }
+        this.currentSignalingUrl = undefined;
         this.notifyPeersChanged();
         this.emitStatus('disconnected');
     }
