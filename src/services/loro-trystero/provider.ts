@@ -1,4 +1,4 @@
-import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers, VersionVector } from 'loro-crdt';
+import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
 
@@ -184,14 +184,15 @@ export class LoroProvider {
             }
         });
 
-        getVVReq((receivedBytes: any, peerId: string) => {
+        getVVReq(async (receivedBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Received VV Request Fallback from ${peerId}. Exporting missing delta...`);
             
             try {
-                // 1. Decode remote peer's Version Vector
+                // 1. Decode remote peer's Version Vector using dynamic import for WASM safety
                 const bytes = new Uint8Array(receivedBytes);
-                const remoteVV = VersionVector.decode(bytes);
+                const loroWasm = await import('loro-crdt') as any;
+                const remoteVV = loroWasm.VersionVector.decode(bytes);
                 
                 // 2. Export delta of what they are missing
                 const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV });
@@ -207,14 +208,15 @@ export class LoroProvider {
             }
         });
 
-        getVVRes((receivedBytes: any, peerId: string) => {
+        getVVRes(async (receivedBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Received VV Response Fallback from ${peerId}. Exporting final delta...`);
             
             try {
-                // 1. Decode remote peer's Version Vector
+                // 1. Decode remote peer's Version Vector using dynamic import for WASM safety
                 const bytes = new Uint8Array(receivedBytes);
-                const remoteVV = VersionVector.decode(bytes);
+                const loroWasm = await import('loro-crdt') as any;
+                const remoteVV = loroWasm.VersionVector.decode(bytes);
                 
                 // 2. Export delta of what they are missing
                 const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV });

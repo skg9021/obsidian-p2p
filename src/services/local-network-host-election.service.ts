@@ -100,6 +100,9 @@ export class LocalNetworkHostElectionService {
         this.isLocalHost = true;
 
         try {
+            // Ensure no stale local connections before promoting
+            this.providerManager.disconnectStrategy('local');
+            
             const targetPort = this.settings.localSyncPort || 3030;
             const ips = await this.plugin.localServer.getLocalIPs();
             const ipDisplay = ips.length > 0 ? ips[0] : 'localhost';
@@ -142,6 +145,11 @@ export class LocalNetworkHostElectionService {
 
     private async handleDiscoveredHost(host: DiscoveryPeerInfo) {
         if (!this.settings.enableLocalSync) return;
+
+        // Don't flip-flop if we are already connected to this EXACT host
+        if (!this.isLocalHost && this.settings.discoveredLocalAddress === `ws://${host.ip}:${host.port}`) {
+            return;
+        }
 
         if (this.isLocalHost) {
             const myId = this.loro.peerId;
