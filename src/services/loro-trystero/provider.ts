@@ -101,8 +101,8 @@ export class LoroProvider {
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
         const [sendNoteSyncReq, getNoteSyncReq] = this.room.makeAction('n-sync-req');
         const [sendNoteSyncRes, getNoteSyncRes] = this.room.makeAction('n-sync-res');
-        const [sendVVReq, getVVReq] = this.room.makeAction('loro-sync-vv-req');
-        const [sendVVRes, getVVRes] = this.room.makeAction('loro-sync-vv-res');
+        const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
+        const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
 
         this.sendUpdate = sendUpdate;
         this.sendSnapshot = sendSnapshot;
