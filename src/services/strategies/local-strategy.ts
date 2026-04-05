@@ -21,21 +21,22 @@ export class LocalStrategy implements ConnectionStrategy {
     constructor() {}
 
     initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
-        const docChanged = this.doc !== doc;
+        const docIdChanged = this.doc?.peerIdStr !== doc.peerIdStr;
+        const isNewDoc = this.doc !== doc;
+        
         this.doc = doc;
         this.ephemeral = ephemeral;
         
-        // If we already have a provider and the document has changed, 
-        // we must refresh the provider to ensure it's subscribed to the correct doc.
-        if (this.provider && docChanged) {
-            logger.info(`[LocalStrategy] LoroDoc changed. Refreshing provider...`);
+        // If we already have a provider and the actual PeerID/Instance has changed fundamentally,
+        // we must refresh it. Otherwise, we keep the existing stable connection.
+        if (this.provider && isNewDoc && docIdChanged) {
+            logger.info(`[LocalStrategy] LoroDoc PeerID changed. Refreshing provider...`);
             
             const currentRoomName = this.provider.options.roomName.replace('lan-', '');
-            // We use the existing provider options but the new doc
             this.connect(currentRoomName, { 
                 ...this.provider.options,
                 enableLocalSync: true,
-                discoveredLocalAddress: this.provider.room.url // Approximation of current URL
+                discoveredLocalAddress: this.provider.room.url
             }).catch(err => {
                 logger.error('[LocalStrategy] Failed to refresh provider after doc change', err);
             });

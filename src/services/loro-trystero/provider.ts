@@ -300,14 +300,21 @@ export class LoroProvider {
      * This includes the initial handshake when a peer joins and subscribing to local document changes.
      */
     private setupSync() {
-        this.room.onPeerJoin((peerId: string) => {
+        this.room.onPeerJoin(async (peerId: string) => {
             if (this.isDestroyed) return;
-            this.log(`Peer joined: ${peerId}`);
-            // Mode 1: Handshake
-            // Use Frontiers for network efficiency. Encode them safely as binary arrays
-            // to bypass BigInt JSON stringify errors and WASM pointer issues.
-            const frontiersArray = Array.from(encodeFrontiers(this.doc.frontiers()));
-            this.sendHandshake(frontiersArray, peerId);
+            this.log(`Incoming Peer Join: ${peerId}. Preparing handshake...`);
+
+            try {
+                // 1. Calculate our current state
+                const frontiers = this.doc.frontiers();
+                const frontiersArray = Array.from(encodeFrontiers(frontiers));
+                
+                // 2. Transmit Handshake
+                this.log(`Sending Handshake to ${peerId} (Frontiers: ${frontiersArray.length} bytes)`);
+                this.sendHandshake(frontiersArray, peerId);
+            } catch (e) {
+                logger.error(`[LoroProvider] Handshake initialization failed for ${peerId}`, e);
+            }
         });
 
         // Mode 2: Optimized Live Stream (Throttled)

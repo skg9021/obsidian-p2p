@@ -171,6 +171,7 @@ export class LocalNetworkHostElectionService {
         } else if (!this.leaderElectionTimeout) {
             const url = `ws://${host.ip}:${host.port}`;
             if (this.settings.discoveredLocalAddress !== url) {
+                logger.info(`[LeaderElection] New Host discovered via UDP: ${url}. Switching...`);
                 const roomName = this.settings.secretKey || 'default-room';
                 this.providerManager.disconnectStrategy('local');
                 this.connectToDiscoveredHost(host, roomName);
