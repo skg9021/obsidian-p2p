@@ -221,35 +221,31 @@ export class LocalServerService {
                                     let payloadType = 'unknown';
                                     let payloadSummary: any = null;
                                     try {
-                                        if (message.data && Array.isArray(message.data)) {
-                                            const payloadParts = message.data;
-                                            if (payloadParts.length >= 2) {
-                                                const actionName = payloadParts[1];
-                                                const content = payloadParts[2];
-                                                payloadType = typeof content;
-                                                
-                                                let context = '';
-                                                if (payloadType === 'string') {
-                                                    context = `: ${content.substring(0, 8)}`;
-                                                    payloadSummary = content;
-                                                } else if (content && payloadType === 'object') {
-                                                    const id = content.hash || content.nodeId || content.id;
-                                                    if (id !== undefined && id !== null) {
-                                                        const idStr = String(id);
-                                                        context = `: ${idStr.substring(0, 8)}`;
-                                                        payloadSummary = idStr;
-                                                    } else {
-                                                        payloadSummary = '[Object]';
-                                                    }
-                                                }
-                                                actionDesc = `${actionName}${context}`;
+                                        const payload = message.data;
+                                        if (Array.isArray(payload) && payload.length >= 2) {
+                                            const actionName = payload[1];
+                                            const content = payload[2];
+                                            payloadType = typeof content;
+                                            
+                                            let context = '';
+                                            if (payloadType === 'string') {
+                                                context = `: ${content.substring(0, 8)}`;
+                                                payloadSummary = content;
+                                            } else if (content && payloadType === 'object') {
+                                                const id = content.hash || content.nodeId || content.id;
+                                                payloadSummary = id !== undefined ? String(id).substring(0, 8) : '[Object]';
+                                                context = `: ${payloadSummary}`;
                                             }
+                                            actionDesc = `${actionName}${context}`;
+                                        } else if (payload && typeof payload === 'object') {
+                                            payloadType = 'object';
+                                            actionDesc = payload.type || 'data';
+                                            payloadSummary = payload.peerId || payload.id || null;
                                         }
                                     } catch {}
 
                                     receivers.forEach((receiver: any) => {
-                                        // Do NOT relay back to the sender (unless protocol requires it, Trystero usually doesn't)
-                                        if (receiver !== ws && receiver.readyState === 1) { 
+                                        if (receiver.readyState === 1) { // OPEN
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });

@@ -155,6 +155,8 @@ export const joinRoom = strategy({
 
     // 2. Subscribe to topics (root room topic and our own topic)
     subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, peerId: string | ((t: string, d: any) => void)) => void) => {
+
+        logger.debug(`[Trystero Local] Subscribing to topics: ${rootTopic}, ${selfTopic}`);
         // Send subscribe message
         const send = (msg: SignalMessage) => ws.send(JSON.stringify(msg));
 
@@ -166,28 +168,16 @@ export const joinRoom = strategy({
 
                 if (msg.type === 'publish' && msg.topic) {
                     if (msg.topic === rootTopic || msg.topic === selfTopic) {
-                        if (msg.data) {
-                            const signalPeer = (targetTopic: string, payload: any) => {
-                                if (ws.readyState === 1) {
-                                    let finalPayload = payload;
-                                    if (payload instanceof Uint8Array) {
-                                        finalPayload = { __bin: true, data: Array.from(payload) };
-                                    }
-                                    ws.send(JSON.stringify({
-                                        type: 'publish',
-                                        topic: targetTopic,
-                                        sender: selfId,
-                                        data: finalPayload
-                                    }));
-                                }
-                            };
+                        // Ignore messages from ourselves (loopback)
+                        if (msg.sender === selfId) return;
 
+                        if (msg.data) {
                             let finalData = msg.data;
                             if (msg.data && typeof msg.data === 'object' && msg.data.__bin) {
                                 finalData = new Uint8Array(msg.data.data);
                             }
 
-                            onMessage(msg.topic, finalData, signalPeer);
+                            onMessage(msg.topic, finalData, msg.sender);
                         }
                     }
                 }
@@ -204,7 +194,7 @@ export const joinRoom = strategy({
             if (ws.readyState === 1) {
                 try {
                     send({ type: 'unsubscribe', topics: [rootTopic, selfTopic] });
-                } catch {}
+                } catch { }
             }
             ws.removeEventListener('message', handler);
             // DESIGN DECISION: We DO NOT close the socket here. 
