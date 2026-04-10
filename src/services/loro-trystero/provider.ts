@@ -78,8 +78,8 @@ export class LoroProvider {
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
-    /** Registered callback for multiplexed note sync requests. */
     private onNoteSyncReqCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
+    private onNoteSyncResCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
 
     /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
@@ -320,9 +320,9 @@ export class LoroProvider {
          * Applies the received delta to the specific sub-document.
          */
         getNoteSyncRes((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-            // A sync response is just a large update (delta)
-            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
+            if (this.isDestroyed || !this.onNoteSyncResCallback) return;
+            // A sync response is routed to the dedicated reconciliation callback if present
+            this.onNoteSyncResCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
         /**
@@ -574,10 +574,12 @@ export class LoroProvider {
      */
     public setNoteSyncCallbacks(
         onUpdate: (nodeId: string, update: Uint8Array) => void,
-        onSyncReq: (nodeId: string, vv: Uint8Array, peerId: string) => void
+        onSyncReq: (nodeId: string, vv: Uint8Array, peerId: string) => void,
+        onSyncRes?: (nodeId: string, update: Uint8Array) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
         this.onNoteSyncReqCallback = onSyncReq;
+        this.onNoteSyncResCallback = onSyncRes || onUpdate; // Fallback to onUpdate for backward compatibility
     }
 
     /**

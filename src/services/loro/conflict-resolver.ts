@@ -108,15 +108,7 @@ export class ConflictResolver {
 
                         // Divergent Content -> Rename
                         const peerId = loserMeta.peer_id || 'unknown';
-                        let peerName = 'Unknown';
-                        
-                        if (peerId === this.core.doc.peerIdStr) {
-                            peerName = this.settings.deviceName || 'Local Device';
-                        } else {
-                            peerName = (this.core.presenceMap.get(peerId) as any)?.name || 'Unknown';
-                        }
-                        
-                        const conflictSuffix = ` (Conflict - ${peerName}@${peerId.substring(0, 4)})`;
+                        const conflictSuffix = ` (Conflict - ${peerId.substring(0, 8)})`;
 
                         if (!originalName.includes(conflictSuffix)) {
                             const lastDot = originalName.lastIndexOf('.');

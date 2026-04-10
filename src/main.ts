@@ -1,5 +1,6 @@
 import { App, Plugin, TFile, Notice, debounce, Events } from 'obsidian';
-import { P2PSettings, DEFAULT_SETTINGS, P2PSyncSettingTab } from './settings';
+import { P2PSettings, DEFAULT_SETTINGS } from './settings-types';
+import { P2PSyncSettingTab } from './settings';
 import { LoroService } from './services/loro.service';
 import { logger, updateLoggerSettings } from './services/logger.service';
 import { S3SyncService } from './services/s3-sync.service';
@@ -9,11 +10,10 @@ import { ConfigSharingService } from './services/config-sharing.service';
 import { buildCursorExtension } from './cursor-extension';
 import { FileTransferService } from './services/file-transfer.service';
 import { LocalServerService } from './services/local-server.service';
-import { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
 import { PeerInfo } from './services/p2p-types';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/SidebarView';
 import { docStore, updateLoroState } from './ui/loroStore';
-
+import { ENABLE_QR_FUNCTIONALITY } from './settings-types';
 import { NoteBlobService } from './services/note-blob.service';
 import { ProviderManager } from './services/provider-manager.service';
 import { SyncOrchestrator } from './services/sync-orchestrator';
@@ -352,5 +352,3 @@ export default class P2PSyncPlugin extends Plugin {
         return window.confirm("DANGER: WIPE SYNC STATE?\n\nThis will clear all CRDT metadata and IndexedDB caches. Physical files will NOT be deleted, but sync history will be LOST and the vault will be re-indexed.\n\nContinue?");
     }
 }
-
-export const ENABLE_QR_FUNCTIONALITY = false;

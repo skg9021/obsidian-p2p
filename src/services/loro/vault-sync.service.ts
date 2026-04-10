@@ -49,7 +49,8 @@ export class VaultSyncService implements IVaultSyncService {
         private core: LoroCore,
         private index: TreeIndexService,
         private conflict: ConflictResolver,
-        private noteBlob: NoteBlobService
+        private noteBlob: NoteBlobService,
+        private noteReconciler: any // NoteReconciler
     ) {
         // Lightweight constructor
     }
@@ -76,6 +77,18 @@ export class VaultSyncService implements IVaultSyncService {
      * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
     public applyToDisk = debounce(async () => {
+        // --- Phase 2 Gate: Note Reconciliation ---
+        if (!this.noteReconciler.isReadyForDiskSync()) {
+            logger.debug('[VaultSync] Note reconciliation pending. Deferring applyToDisk.');
+            // Re-trigger the debounced function to check again in another cycle.
+            // This is effectively a polling loop that stops when reconciliation clears.
+            this.applyToDisk();
+            return;
+        }
+
+        // Clean up reconciler state (all resolved or timed out)
+        this.noteReconciler.clear();
+
         this.isRemoteUpdate = true;
 
         // 1. Deterministically resolve collisions in Loro (e.g. two peers creating same filename)

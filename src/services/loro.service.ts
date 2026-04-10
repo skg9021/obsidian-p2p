@@ -38,7 +38,8 @@ export class LoroService {
         private sync: VaultSyncService,
         private conflict: ConflictResolver,
         private presence: PresenceService,
-        private history: HistoryService
+        private history: HistoryService,
+        private noteReconciler: any // NoteReconciler
     ) {
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
@@ -87,6 +88,10 @@ export class LoroService {
                 this.events.trigger('loro:local-update', this.exportUpdate());
                 this.scheduleRegistrySave();
             } else {
+                // Phase 1: Scan for divergent notes and request deltas.
+                // This is fire-and-forget; applyToDisk will wait for these results via its gate.
+                void this.noteReconciler.scanAndRequestMerges();
+
                 this.sync.applyToDisk();
                 this.scheduleRegistrySave();
             }

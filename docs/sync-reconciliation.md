@@ -29,33 +29,50 @@ After every remote sync session, the `ConflictResolver` is triggered to handle t
 
 ---
 
-## 3. Proactive Note Handshaking
-We have transitioned from "Passive Note Loading" to "Proactive Handshaking" to solve data visibility gaps.
+## 3. Two-Phase Note Synchronization (Native CRDT Merge)
 
-### Sequence Flow
-When a hash mismatch is detected (or a missing note blob):
-1.  **Handshake Initiation**: The `FileTransferService` calls `noteBlob.getVV()` for the local version vector.
-2.  **Sync Request**: We send a `n-sync-req` to the peer who advertised the newer hash.
-3.  **Delta Application**: The peer sends back a `Loro Update` (Binary Delta) containing only the missing history.
-4.  **Convergence**: The local `LoroDoc` imports the update, resulting in a perfectly merged state.
+To ensure that diverged markdown files merge properly (instead of getting overwritten entirely), we employ a Two-Phase synchronization pipeline that hooks directly into the remote update stream.
+
+### Phase 1: Scan & Request (Divergence Detection)
+When a remote update is imported from the network, the `NoteReconciler` eagerly scans the `LoroTree` to cross-reference local content hashes with the updated remote hashes in the `vaultRegistry`. If a file has the same `NodeID` but different hashes, it immediately:
+1. Calculates the local `VersionVector`.
+2. Emits a `note:reconcile-request`, asking the specific peer for a CRDT Delta update.
+
+### Phase 2: Deferred Disk Application (Gating)
+To prevent the physical file system from thrashing or saving incomplete data, the central `applyToDisk` function acts as a safety gate. It will recursively delay disk writes (using a debounce timer) as long as `NoteReconciler` has unresolved active merges, until all `note:reconcile-response` deltas are processed or a timeout (default 5s) occurs.
 
 ```mermaid
 sequenceDiagram
-    participant F as FileTransferService
-    participant N as NoteBlobService
-    participant P as Provider (Network)
+    participant O as Orchestrator
+    participant R as NoteReconciler
+    participant V as VaultSyncService
+    participant C as LoroCore
     participant B as Peer B
 
-    Note over F,B: Proactive Handshake (MD Files)
-    F->>F: Detected Hash Mismatch
-    F->>N: getVV(nodeId)
-    N-->>F: VersionVector (Uint8Array)
-    F->>P: requestNoteSync(id, vv)
-    P->>B: Broadcast (n-sync-req)
-    Note right of B: Calculate Delta (Snapshot - VV)
-    B-->>P: Binary Update (Delta)
-    P->>N: importRemoteUpdate()
-    N->>N: Merge Complete
+    O->>C: Import Loro Update (Handshake)
+    O->>R: Trigger scanAndRequestMerges()
+    R->>R: Identify divergent Note IDs
+    
+    rect rgb(200, 230, 255)
+        Note right of R: PHASE 1: Active Recon
+        R->>B: note:reconcile-request (VV)
+    end
+
+    V->>V: applyToDisk() initiated
+    V->>R: isReadyForDiskSync() check
+    
+    rect rgb(255, 230, 200)
+        Note right of V: PHASE 2: Checkpoint Gating
+        V-->>V: Defer (wait for responses)
+    end
+    
+    B-->>R: remote sends CRDT Delta (response)
+    R->>C: Apply Delta (merge notes)
+    R->>R: Mark Request as resolved
+    
+    V->>V: applyToDisk() retry
+    V->>R: isReadyForDiskSync() check -> TRUE
+    V->>O: Write reconciled content to local file
 ```
 
 ## 4. Metadata & Registry Lifecycle

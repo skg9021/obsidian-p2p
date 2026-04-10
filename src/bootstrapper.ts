@@ -1,5 +1,6 @@
 import { App, Plugin, Events, Notice } from 'obsidian';
 import { P2PSettings } from './settings';
+import { NoteReconciler } from './services/loro/note-reconciler.service';
 import { logger } from './services/logger.service';
 import { SecurityService } from './security';
 import { LeaderElectionService } from './services/leader-election.service';
@@ -93,13 +94,14 @@ export class P2PBootstrapper {
             this.loroCore = new LoroCore();
             const index = new TreeIndexService(this.loroCore, settings);
             const conflict = new ConflictResolver(this.loroCore, settings);
-            const sync = new VaultSyncService(app, plugin, settings, this.loroCore, index, conflict, this.noteBlob);
+            const noteReconciler = new NoteReconciler(this.loroCore, index, this.noteBlob, events);
+            const sync = new VaultSyncService(app, plugin, settings, this.loroCore, index, conflict, this.noteBlob, noteReconciler);
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
             
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history, noteReconciler);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, noteReconciler);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);

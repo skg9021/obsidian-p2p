@@ -14,7 +14,8 @@ export class SyncOrchestrator {
         private loro: LoroService,
         private noteBlob: INoteBlobService,
         private providerManager: IProviderManager,
-        private stateTracker: ISystemStateTracker
+        private stateTracker: ISystemStateTracker,
+        private noteReconciler: any // NoteReconciler
     ) {
         // Lightweight constructor
     }
@@ -31,8 +32,31 @@ export class SyncOrchestrator {
             logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
             this.providerManager.broadcastNoteUpdate(nodeId, update);
         });
+        
+        // --- Note Reconciliation (Two-Phase Handshake) ---
 
-        // 2. Remote Note Update Received -> Import into NoteBlob
+        // 3. Local Phase 1 Trigger -> Request note state from network
+        this.events.on('note:reconcile-request', (nodeId: string, localVV: Uint8Array) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Broadcasting reconcile-request for note ${nodeId}`);
+            // Use multiplexed requestNoteSync to ask all peers for updates from our local VV
+            this.providerManager.getStrategies().forEach(strategy => {
+                if (strategy.isConnected() && strategy.provider) {
+                    strategy.provider.requestNoteSync(nodeId, localVV);
+                }
+            });
+        });
+
+        // 4. Remote Phase 1 Response -> Inject into Reconciler
+        this.events.on('note:reconcile-response', async (nodeId: string, delta: Uint8Array) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Note reconcile-response received for ${nodeId}`);
+            await this.noteReconciler.handleMergeResponse(nodeId, delta);
+        });
+
+        // 5. Remote Note Update Received -> Import into NoteBlob
         this.events.on('note:remote-update', async (nodeId: string, update: Uint8Array) => {
             if (this.stateTracker.getState() < SystemState.READY) return;
             try {

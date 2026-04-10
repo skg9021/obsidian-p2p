@@ -85,6 +85,9 @@ export class ProviderManager implements IProviderManager {
                 },
                 (nodeId: string, vv: Uint8Array, peerId: string) => {
                     this.events.trigger('note:sync-request', nodeId, vv, peerId, strategy.id);
+                },
+                (nodeId: string, delta: Uint8Array) => {
+                    this.events.trigger('note:reconcile-response', nodeId, delta);
                 }
             );
         }
