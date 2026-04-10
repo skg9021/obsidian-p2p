@@ -128,4 +128,42 @@ export class LoroCore implements ILoroCore {
         this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
         logger.warn('[LoroCore] Factory Reset - CRDT document replaced');
     }
+
+    /**
+     * Generates a hierarchical debug string representing the current Loro Tree.
+     * Useful for troubleshooting metadata desyncs.
+     */
+    dumpTree(): string {
+        if (!this.tree) return 'Tree not initialized';
+        
+        const lines: string[] = ['--- Loro Tree Structure ---'];
+        const processNode = (node: any, depth: number) => {
+            const nodeId = LoroCore.stringifyID(node.id);
+            const meta = this.vaultRegistry.get(nodeId) as any;
+
+            const name = meta?.filename || 'unnamed';
+            const type = meta?.type || 'unknown';
+            const hash = meta?.hash || '';
+            const indent = '  '.repeat(depth);
+
+            let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}`;
+            if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
+            line += ` (id: ${nodeId})`;
+            if (node.isDeleted()) line += ' [DELETED]';
+
+            lines.push(line);
+
+            // Recurse into children
+            const children = (node as any).children ? ((node as any).children() || []) : [];
+            for (const child of children) {
+                processNode(child, depth + 1);
+            }
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        for (const root of roots) {
+            processNode(root, 0);
+        }
+        return lines.join('\n');
+    }
 }

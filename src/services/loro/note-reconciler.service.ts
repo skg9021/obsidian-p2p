@@ -75,6 +75,10 @@ export class NoteReconciler {
 
         await walk(roots);
 
+        if (this.core.doc.frontiers().length > 0) {
+            logger.debug(`[NoteReconciler] Tree state after scan:\n${this.core.dumpTree()}`);
+        }
+
         if (divergentNotes.length === 0) return false;
 
         this.reconciliationActive = true;
