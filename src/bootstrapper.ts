@@ -173,7 +173,10 @@ export class P2PBootstrapper {
                 await this.localHostElection.initialize();
             }
 
-            await this.providerManager.connectAll(settings.secretKey || 'p2p-default-room', settings);
+            // DO NOT call connectAll, as localHostElection manages the 'local' strategy
+            if (settings.enableMqttDiscovery) {
+                await this.providerManager.connectStrategy('mqtt', settings.secretKey || 'p2p-default-room', settings);
+            }
 
             logger.info('[Bootstrapper] Plugin READY');
         } catch (err) {

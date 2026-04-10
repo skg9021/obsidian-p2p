@@ -72,6 +72,9 @@ export class LocalNetworkHostElectionService {
                 this.connectLocalClient(this.settings.discoveredLocalAddress, roomName);
             }
         } else {
+            // Desktop: Clear stale discovery address to prevent premature connections
+            this.settings.discoveredLocalAddress = null;
+            
             if (this.settings.isPrimaryHost) {
                 logger.info('Desktop device: Forcing promotion to Host due to manual override...');
                 this.promoteToHost(roomName);
