@@ -28,40 +28,67 @@ export interface LoroProviderOptions {
  * 3. Note Multiplexing: Allows syncing specific sub-documents (notes) on demand.
  */
 export class LoroProvider {
+    /** Whether the provider has been destroyed and should no longer process events. */
     private isDestroyed = false;
+    /** Current P2P connection status. */
     private status: ConnectionStatus = 'disconnected';
+    /** Registered callbacks for when the known peer list changes. */
     private onPeerUpdateCallbacks: Set<() => void> = new Set();
+    /** Registered callbacks for when the connection status changes. */
     private onStatusChangedCallbacks: Set<(status: ConnectionStatus) => void> = new Set();
+    /** Registered callbacks for when a full sync cycle completes. */
     private onSyncSessionCompleteCallbacks: Set<() => void> = new Set();
     
-    // Mapping of internal trystero peerId to our PeerInfo
+    /** Map of internal Trystero peer IDs to our abstract PeerInfo objects. */
     private peers: Map<string, PeerInfo> = new Map();
 
+    /** Trystero action to send incremental Loro updates. */
     private sendUpdate: any;
+    /** Trystero action to send full Loro document snapshots. */
     private sendSnapshot: any;
+    /** Trystero action to send presence/cursor data. */
     private sendPresence: any;
+    /** Trystero action to initiate a Loro handshake (Frontiers). */
     private sendHandshake: any;
+    /** Trystero action to signal a sync failure requiring a full snapshot. */
     private sendPanic: any;
+    /** Trystero action to broadcast a file discovery probe. */
     private sendProbe: any;
+    /** Trystero action to respond to a file discovery probe. */
     private sendProbeRes: any;
+    /** Trystero action to send sub-document (note) updates. */
     private sendNoteUpdate: any;
+    /** Trystero action to request sub-document sync. */
     private sendNoteSyncReq: any;
+    /** Trystero action to respond to sub-document sync requests. */
     private sendNoteSyncRes: any;
+    /** Trystero action to request a VersionVector-based delta (fallback). */
     private sendVVReq: any;
+    /** Trystero action to send a VersionVector-based delta (fallback response). */
     private sendVVRes: any;
 
+    /** Tracks the latest known VersionVector of each peer to optimize outgoing updates. */
     private peerFrontiers: Map<string, Uint8Array> = new Map();
+    /** Buffer for outgoing local updates to allow for throttling and batching. */
     private updateBuffer: Uint8Array[] = [];
+    /** Cumulative size in bytes of the current updateBuffer. */
     private bufferSize: number = 0;
+    /** Timer handle for the throttled update flush. */
     private throttleTimer: any = null;
 
+    /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    /** Registered callback for multiplexed note sync requests. */
     private onNoteSyncReqCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
 
+    /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
+    /** Timestamp of the last processed throughput log. */
     private lastLogTime = Date.now();
 
+    /** List of unsubscription functions to call during destruction. */
     private unsubs: (() => void)[] = [];
+    /** Guard to ensure Trystero actions are only initialized once. */
     private actionsInitialized = false;
 
     /**
@@ -117,7 +144,10 @@ export class LoroProvider {
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
 
-        // Listener for incremental document updates from peers
+        /**
+         * Action listener for incremental document updates.
+         * Applies the received delta to the local Loro document.
+         */
         getUpdate((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
             try {
@@ -129,7 +159,10 @@ export class LoroProvider {
             }
         });
 
-        // Listener for full document snapshots (usually sent after a PANIC or failed handshake)
+        /**
+         * Action listener for full document snapshots.
+         * Used to recover from sync drift or catastrophic application errors.
+         */
         getSnapshot((data: Uint8Array, peerId: string) => {
             if (this.isDestroyed) return;
             try {
@@ -141,7 +174,10 @@ export class LoroProvider {
             }
         });
 
-        // Listener for initial sync handshakes using Frontiers/VersionVectors
+        /**
+         * Action listener for Frontiers-based handshakes.
+         * Uses binary frontiers to identify what a remote peer is missing.
+         */
         getHandshake((receivedFrontierBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Handshake received from ${peerId}`);
@@ -184,6 +220,10 @@ export class LoroProvider {
             }
         });
 
+        /**
+         * Action listener for Version Vector sync requests (Fallback Mode).
+         * Triggered if a Frontiers-based lookup fails due to missing history.
+         */
         getVVReq(async (receivedBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Received VV Request Fallback from ${peerId}. Exporting missing delta...`);
@@ -208,6 +248,9 @@ export class LoroProvider {
             }
         });
 
+        /**
+         * Action listener for Version Vector sync responses (Fallback Mode Completion).
+         */
         getVVRes(async (receivedBytes: any, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Received VV Response Fallback from ${peerId}. Exporting final delta...`);
@@ -228,49 +271,64 @@ export class LoroProvider {
             }
         });
 
-        // Listener for PANIC messages (sent when a peer cannot apply an update)
+        /**
+         * Action listener for PANIC messages.
+         * Triggered by a peer when they encounter an unrecoverable update import error.
+         */
         getPanic((_, peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
             this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
         });
 
-        // Listener for file discovery probes
+        /**
+         * Action listener for content discovery probes (f-probe).
+         * Used to locate peers holding specific file hashes.
+         */
         getProbe((hash: string, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             this.onProbeCallback(hash, peerId);
         });
 
-        // Listener for file discovery probe responses
+        /**
+         * Action listener for content discovery probe responses (f-probe-res).
+         */
         getProbeRes((payload: { hash: string, loroId: string }, peerId: string) => {
             if (this.isDestroyed || !this.onProbeResCallback) return;
             this.onProbeResCallback(payload.hash, payload.loroId);
         });
 
-        // IMPORTANT: Trystero JSON-serializes object payloads, which mangles Uint8Array
-        // into plain objects like {"0":1,"1":2,...}. We must reconstruct Uint8Array on receive
-        // and convert to Array<number> on send (see broadcastNoteUpdate, requestNoteSync, etc.)
-
-        // Listener for multiplexed note updates
+        /**
+         * Action listener for sub-document (note) incremental updates.
+         * Used for high-traffic multiplexed streams that bypass the main doc loop.
+         */
         getNoteUpdate((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
             this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
-        // Listener for multiplexed note sync requests
+        /**
+         * Action listener for sub-document (note) sync requests.
+         */
         getNoteSyncReq((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteSyncReqCallback) return;
             this.onNoteSyncReqCallback(payload.nodeId, new Uint8Array(payload.vv), peerId);
         });
 
-        // Listener for multiplexed note sync responses (deltas)
+        /**
+         * Action listener for sub-document (note) sync responses.
+         * Applies the received delta to the specific sub-document.
+         */
         getNoteSyncRes((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
             // A sync response is just a large update (delta)
             this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
-        // Listener for ephemeral presence data (cursors, names, etc.)
+        /**
+         * Action listener for ephemeral presence data.
+         * Updates both the internal peer list and the Loro EphemeralStore.
+         */
         getPresence((data: any, peerId: string) => {
             if (this.isDestroyed) return;
             
@@ -300,6 +358,10 @@ export class LoroProvider {
      * This includes the initial handshake when a peer joins and subscribing to local document changes.
      */
     private setupSync() {
+        /**
+         * Peer Join Listener.
+         * Initiates the synchronization handshake by sending our current Loro Frontiers.
+         */
         this.room.onPeerJoin(async (peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Incoming Peer Join: ${peerId}. Preparing handshake...`);
@@ -317,8 +379,10 @@ export class LoroProvider {
             }
         });
 
-        // Mode 2: Optimized Live Stream (Throttled)
-        // Subscribe to local document changes and batch them into a buffer.
+        /**
+         * Local Update Subscriber.
+         * Captures all changes made to the local Loro document and adds them to a throttled buffer.
+         */
         const unsub = this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
             this.updateBuffer.push(update);
@@ -388,8 +452,10 @@ export class LoroProvider {
      * Local changes are broadcast, and a periodic heartbeat ensures state consistency.
      */
     private setupPresence() {
-        // Subscribe to ALL local EphemeralStore changes (including cursors)
-        // and broadcast them immediately to all peers.
+        /**
+         * Ephemeral Store Subscriber.
+         * Immediately broadcasts presence changes (cursors, selection) to all peers.
+         */
         const unsub = this.ephemeral.subscribe(() => {
             if (this.isDestroyed) return;
             const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
@@ -402,7 +468,10 @@ export class LoroProvider {
         });
         this.unsubs.push(unsub);
 
-        // Fallback heartbeat listener to keep presence alive for late-joiners
+        /**
+         * Presence Heartbeat.
+         * Periodically re-broadcasts presence to ensure late-joiners receive current state.
+         */
         const interval = setInterval(() => {
             if (this.isDestroyed) {
                 clearInterval(interval);
@@ -418,8 +487,11 @@ export class LoroProvider {
         }, 10000);
     }
 
+    /**
+     * @deprecated Replaced by automatic Frontiers-based handshake flow in setupSync.
+     */
     private async syncWithPeer(peerId: string) {
-        // No longer used, replaced by Handshake flow
+        // No longer used
     }
 
     /**
@@ -436,7 +508,9 @@ export class LoroProvider {
         this.onStatusChangedCallbacks.add(callback);
     }
 
+    /** Callback handle for incoming file discovery probes. */
     private onProbeCallback: ((hash: string, peerId: string) => void) | null = null;
+    /** Callback handle for incoming file discovery probe responses. */
     private onProbeResCallback: ((hash: string, peerId: string) => void) | null = null;
 
     /**
