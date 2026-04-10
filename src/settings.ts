@@ -1,9 +1,9 @@
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
-import P2PSyncPlugin, { ENABLE_QR_FUNCTIONALITY } from './main';
+import type P2PSyncPlugin from './main';
 import { logger } from './services/logger.service';
+import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
 
-import { P2PSettings, DEFAULT_SETTINGS } from './settings-types';
-export { P2PSettings, DEFAULT_SETTINGS };
+export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
 
 export class P2PSyncSettingTab extends PluginSettingTab {
     plugin: P2PSyncPlugin;
