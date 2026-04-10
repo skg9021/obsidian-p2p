@@ -170,9 +170,9 @@ const context = await esbuild.context({
     format: "cjs",
     target: "es2022",
     logLevel: "info",
-    sourcemap: prod ? false : "inline",
+    sourcemap: "inline",
     treeShaking: true,
-    minify: prod,
+    minify: false,
     outfile: "main.js",
     plugins: [
         esbuildSvelte({
