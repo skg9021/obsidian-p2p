@@ -1,6 +1,7 @@
 import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
+import { DEV_CONFIG } from '../../dev-config';
 
 /**
  * Configuration options for the LoroProvider.
@@ -69,10 +70,11 @@ export class LoroProvider {
 
     /** Tracks the latest known VersionVector of each peer to optimize outgoing updates. */
     private peerFrontiers: Map<string, Uint8Array> = new Map();
-    /** Buffer for outgoing local updates to allow for throttling and batching. */
-    private updateBuffer: Uint8Array[] = [];
-    /** Cumulative size in bytes of the current updateBuffer. */
-    private bufferSize: number = 0;
+    /** VersionVector checkpoint from the last successful flush.
+     *  Used to re-export a single merged delta covering all changes since. */
+    private lastFlushedVV: any = null;
+    /** Approximate bytes of pending local changes since last flush (for critical-flush threshold). */
+    private pendingBytes: number = 0;
     /** Timer handle for the throttled update flush. */
     private throttleTimer: any = null;
 
@@ -381,22 +383,26 @@ export class LoroProvider {
             }
         });
 
+        // Capture the initial VV checkpoint before any local updates are tracked
+        this.lastFlushedVV = this.doc.frontiersToVV(this.doc.frontiers());
+
         /**
          * Local Update Subscriber.
-         * Captures all changes made to the local Loro document and adds them to a throttled buffer.
+         * Instead of buffering raw update blobs, we simply track that pending changes
+         * exist and their approximate size. At flush time, we re-export a single merged
+         * delta from the doc using the stored VV checkpoint — this produces exactly one
+         * properly-framed Loro binary per flush interval regardless of how many keystrokes.
          */
         const unsub = this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
-            // CRITICAL: Copy the WASM memory view into a stable buffer before queuing
-            this.updateBuffer.push(new Uint8Array(update));
-            this.bufferSize += update.byteLength;
+            this.pendingBytes += update.byteLength;
             
-            // Critical Flush: If buffer > 50KB, flush immediately to prevent memory pressure
-            if (this.bufferSize > 50 * 1024) {
+            // Critical Flush: If pending exceeds threshold, flush immediately to prevent memory pressure
+            if (this.pendingBytes > DEV_CONFIG.network.updateBufferFlushThresholdBytes) {
                 this.flushUpdates();
             } else if (!this.throttleTimer) {
                 // Otherwise, use a timer to batch updates within the configured frequency
-                const interval = (this.options as any).syncDeltaFrequency || 1000;
+                const interval = this.options.syncDeltaFrequency ?? DEV_CONFIG.network.defaultSyncDeltaFrequencyMs;
                 this.throttleTimer = setTimeout(() => this.flushUpdates(), interval);
             }
         });
@@ -404,50 +410,35 @@ export class LoroProvider {
     }
 
     /**
-     * Flushes the current buffer of local updates to the network.
-     * Combines multiple small updates into a single broadcast for efficiency.
+     * Flushes pending local changes to the network as a single merged delta.
+     * 
+     * Instead of buffering raw Loro update blobs (which can't be concatenated without
+     * corrupting checksums), we re-export a single delta from the doc using the stored
+     * VersionVector checkpoint. This produces exactly ONE properly-framed Loro binary
+     * per flush, regardless of how many individual updates accumulated.
      */
     private flushUpdates() {
-        if (this.isDestroyed || this.updateBuffer.length === 0) return;
+        if (this.isDestroyed || this.pendingBytes === 0) return;
         
         if (this.throttleTimer) {
             clearTimeout(this.throttleTimer);
             this.throttleTimer = null;
         }
 
-        // Loro often produces multiple small updates. 
-        // We can join them or just send them in sequence.
-        // Joining is safer for Loro's atomicity if they are from one commit.
         try {
-            const combined = this.updateBuffer.length === 1 
-                ? this.updateBuffer[0] 
-                : this.joinUpdates(this.updateBuffer);
-            
-            this.sendUpdate(combined);
+            // Re-export a single merged delta covering all changes since the last checkpoint
+            const delta = this.doc.export({ mode: 'update', from: this.lastFlushedVV });
+            if (delta.byteLength > 0) {
+                this.sendUpdate(delta);
+            }
         } catch (e) {
             logger.error('[LoroProvider] Update Flush failed', e);
         } finally {
-            this.updateBuffer = [];
-            this.bufferSize = 0;
+            // Advance the checkpoint to the current doc state
+            this.lastFlushedVV = this.doc.frontiersToVV(this.doc.frontiers());
+            this.pendingBytes = 0;
             this.notifySyncComplete();
         }
-    }
-
-    /**
-     * Concatenates multiple Uint8Array updates into a single contiguous buffer.
-     * @param updates Array of updates to join.
-     * @returns A single Uint8Array containing all updates.
-     */
-    private joinUpdates(updates: Uint8Array[]): Uint8Array {
-        // Simple concat for multiple binary updates
-        const totalSize = updates.reduce((acc, u) => acc + u.byteLength, 0);
-        const result = new Uint8Array(totalSize);
-        let offset = 0;
-        for (const u of updates) {
-            result.set(u, offset);
-            offset += u.byteLength;
-        }
-        return result;
     }
 
     /**
