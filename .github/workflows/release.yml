@@ -29,8 +29,8 @@ jobs:
           echo "hash=$WASM_HASH" >> $GITHUB_OUTPUT
           echo "Loro WASM hash: $WASM_HASH"
 
-      - name: Cache Loro WASM
-        uses: actions/cache@v4
+      - name: Restore Loro WASM cache
+        uses: actions/cache/restore@v4
         with:
           path: .cache/loro-wasm
           key: ${{ runner.os }}-loro-wasm-${{ steps.loro-wasm.outputs.hash }}

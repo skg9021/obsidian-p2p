@@ -154,7 +154,7 @@ export const joinRoom = strategy({
     },
 
     // 2. Subscribe to topics (root room topic and our own topic)
-    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, peerId: string | ((t: string, d: any) => void)) => void) => {
+    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, signalPeer: (targetTopic: string, signalData: any) => void) => void) => {
 
         logger.debug(`[Trystero Local] Subscribing to topics: ${rootTopic}, ${selfTopic}`);
         // Send subscribe message
@@ -177,7 +177,21 @@ export const joinRoom = strategy({
                                 finalData = new Uint8Array(msg.data.data);
                             }
 
-                            onMessage(msg.topic, finalData, msg.sender);
+                            // Trystero expects signalPeer to be a FUNCTION: (targetTopic, data) => void
+                            // It calls signalPeer(topic, data) to send WebRTC offer/answer back
+                            // to a specific peer's topic via the signaling server.
+                            const signalPeer = (targetTopic: string, signalData: any) => {
+                                if (ws.readyState === 1) {
+                                    ws.send(JSON.stringify({
+                                        type: 'publish',
+                                        topic: targetTopic,
+                                        sender: selfId,
+                                        data: signalData
+                                    }));
+                                }
+                            };
+
+                            onMessage(msg.topic, finalData, signalPeer);
                         }
                     }
                 }
@@ -204,20 +218,15 @@ export const joinRoom = strategy({
     },
 
     // 3. Announce presence
-    announce: (ws: WebSocket, rootTopic: string) => {
-        // Trystero sends its own announce packet, usually? 
-        // No, 'announce' is called by Trystero to say "I am here".
-        // We should just broadcast a presence message?
-        // Actually, Trystero usually handles the payload logic if we just provide the channel.
-        // But here 'announce' is part of the strategy interface. 
-        // The default strategy sends a 'multicast' packet?
-        // Let's just do a simple publish to rootTopic.
-
+    // Trystero calls: announce(relay, rootTopic, selfTopic)
+    // The data must be a JSON string matching {peerId, offer?, answer?} shape,
+    // because strategy.js parses it via fromJson(msg) on line 119-120.
+    announce: (ws: WebSocket, rootTopic: string, selfTopic: string) => {
         ws.send(JSON.stringify({
             type: 'publish',
             topic: rootTopic,
             sender: selfId,
-            data: { type: 'announce', peerId: selfId }
+            data: { peerId: selfId }
         }));
     },
 
