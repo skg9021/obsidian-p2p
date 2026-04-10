@@ -148,11 +148,12 @@ export class LoroProvider {
          * Action listener for incremental document updates.
          * Applies the received delta to the local Loro document.
          */
-        getUpdate((data: Uint8Array, peerId: string) => {
+        getUpdate((data: any, peerId: string) => {
             if (this.isDestroyed) return;
             try {
-                this.doc.import(data);
-                this.throttledLog(data.byteLength);
+                const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+                this.doc.import(bytes);
+                this.throttledLog(bytes.byteLength);
             } catch (err) {
                 logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
                 this.sendPanic({}, peerId);
@@ -163,11 +164,12 @@ export class LoroProvider {
          * Action listener for full document snapshots.
          * Used to recover from sync drift or catastrophic application errors.
          */
-        getSnapshot((data: Uint8Array, peerId: string) => {
+        getSnapshot((data: any, peerId: string) => {
             if (this.isDestroyed) return;
             try {
-                this.doc.import(data);
-                this.log(`Imported full snapshot from ${peerId} (${data.byteLength} bytes)`);
+                const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+                this.doc.import(bytes);
+                this.log(`Imported full snapshot from ${peerId} (${bytes.byteLength} bytes)`);
                 this.notifySyncComplete();
             } catch (err) {
                 logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
@@ -385,7 +387,8 @@ export class LoroProvider {
          */
         const unsub = this.doc.subscribeLocalUpdates(update => {
             if (this.isDestroyed) return;
-            this.updateBuffer.push(update);
+            // CRITICAL: Copy the WASM memory view into a stable buffer before queuing
+            this.updateBuffer.push(new Uint8Array(update));
             this.bufferSize += update.byteLength;
             
             // Critical Flush: If buffer > 50KB, flush immediately to prevent memory pressure
