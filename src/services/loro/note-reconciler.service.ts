@@ -85,7 +85,8 @@ export class NoteReconciler {
             this.events.trigger('note:reconcile-request', req.nodeId, localVV);
         }
 
-        logger.info(`[NoteReconciler] Phase 1: ${divergentNotes.length} divergent notes detected. Requesting merges.`);
+        const paths = divergentNotes.map(n => `"${n.path}"`).join(', ');
+        logger.info(`[NoteReconciler] Phase 1: ${divergentNotes.length} divergent notes detected. Requesting merges for: ${paths}`);
         return true;
     }
 
