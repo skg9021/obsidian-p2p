@@ -156,7 +156,7 @@ export class P2PBootstrapper {
             // PHASE 3: Local Disk Reconciliation (Offline Mode)
             this.stateTracker.setState(SystemState.RECONCILING);
             // We ensure we have an initial index before networking starts
-            await sync.auditDisk();
+            await this.loroService.auditDisk();
             
             this.stateTracker.setState(SystemState.RECONCILED);
             logger.info('[Bootstrapper] Local data reconciled. UI Unlocked.');

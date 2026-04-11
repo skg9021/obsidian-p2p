@@ -12,6 +12,7 @@ import { VaultSyncService } from './loro/vault-sync.service';
 import { ConflictResolver } from './loro/conflict-resolver';
 import { PresenceService } from './loro/presence.service';
 import { HistoryService } from './loro/history.service';
+import { DEV_CONFIG } from '../dev-config';
 
 export class LoroService {
     // Core Components (Proxied from LoroCore)
@@ -169,9 +170,10 @@ export class LoroService {
      */
     private scheduleRegistrySave() {
         if (!this.registryDebouncer) {
+            const debounceMs = DEV_CONFIG.syncPipeline.registrySaveDebounceMs || 5000;
             this.registryDebouncer = debounce(async () => {
                 await this.flushRegistry();
-            }, 5000, true);
+            }, debounceMs, true);
         }
         this.registryDebouncer();
     }
@@ -259,9 +261,13 @@ export class LoroService {
 
     /**
      * Compares the Loro tree against the disk and reconciles discrepancies.
+     * Proactively saves the state to disk after completion to ensure offline changes are persisted.
      */
     async auditDisk() {
-        if (this.sync) await this.sync.auditDisk();
+        if (this.sync) {
+            await this.sync.auditDisk();
+            await this.flushRegistry();
+        }
     }
 
     /**
@@ -287,6 +293,9 @@ export class LoroService {
         // 5. Notify network of the new state (genesis)
         this.events.trigger('loro:doc-replaced', this.core.doc);
         this.events.trigger('loro:local-update', this.exportUpdate());
+
+        // 6. Proactively save the new genesis state to disk
+        await this.flushRegistry();
 
         new Notice('P2P Master Reset: Sync history and IndexedDB cleared.');
     }
