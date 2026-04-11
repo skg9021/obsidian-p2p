@@ -1,5 +1,6 @@
 import { LoroTreeNode } from 'loro-crdt';
 import { LoroCore } from './loro-core';
+import { NoteBlobService } from '../note-blob.service';
 import { logger } from '../logger.service';
 import { P2PSettings } from '../../settings';
 
@@ -7,7 +8,11 @@ import { P2PSettings } from '../../settings';
  * ConflictResolver: Implements deterministic reconciliation for tree name collisions.
  */
 export class ConflictResolver {
-    constructor(private core: LoroCore, private settings: P2PSettings) {}
+    constructor(
+        private core: LoroCore, 
+        private settings: P2PSettings,
+        private noteBlob: NoteBlobService
+    ) {}
 
     /**
      * Deterministically resolves name collisions in the Loro Tree.
@@ -93,7 +98,10 @@ export class ConflictResolver {
 
                     // --- PASS 2: FILE DEDUPLICATION (HASH) ---
                     if (!isFolder && loserMeta.type === 'file') {
-                        if (winnerMeta?.hash && loserMeta.hash === winnerMeta.hash) {
+                        const winLocalMeta = await this.noteBlob.getNoteMeta(winnerId);
+                        const losLocalMeta = await this.noteBlob.getNoteMeta(loserId);
+
+                        if (winLocalMeta && losLocalMeta && winLocalMeta.hash === losLocalMeta.hash) {
                             logger.info(`[ConflictResolver] Silent Merge: "${originalName}" (Identical Hashes)`);
                             if (!loser.isDeleted()) {
                                 try {

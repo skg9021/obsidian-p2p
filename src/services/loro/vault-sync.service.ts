@@ -19,7 +19,6 @@ import { IVaultSyncService } from '../interfaces';
  */
 export class VaultSyncService implements IVaultSyncService {
     public isRemoteUpdate: boolean = false;
-    private checkpointTimers: Map<string, any> = new Map();
     private LoroTextClass: any;
     private statusBar: HTMLElement | null = null;
 
@@ -30,18 +29,6 @@ export class VaultSyncService implements IVaultSyncService {
     // Injected by LoroService Facade
     public onPeersUpdated: () => void = () => { };
 
-    /**
-     * Initializes a new instance of the VaultSyncService.
-     * Use Pure Dependency Injection to pass core Loro and utility services.
-     * 
-     * @param app Obsidian App instance.
-     * @param plugin Obsidian Plugin instance.
-     * @param settings User-configurable plugin settings.
-     * @param core The primary Loro CRDT document wrapper.
-     * @param index Service for mapping vault paths to Loro Node IDs.
-     * @param conflict Service for resolving semantic namespace collisions.
-     * @param noteBlob Service for handling offloaded Markdown content.
-     */
     constructor(
         private app: App,
         private plugin: Plugin,
@@ -49,8 +36,7 @@ export class VaultSyncService implements IVaultSyncService {
         private core: LoroCore,
         private index: TreeIndexService,
         private conflict: ConflictResolver,
-        private noteBlob: NoteBlobService,
-        private noteReconciler: any // NoteReconciler
+        private noteBlob: NoteBlobService
     ) {
         // Lightweight constructor
     }
@@ -77,18 +63,6 @@ export class VaultSyncService implements IVaultSyncService {
      * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
     public applyToDisk = debounce(async () => {
-        // --- Phase 2 Gate: Note Reconciliation ---
-        if (!this.noteReconciler.isReadyForDiskSync()) {
-            logger.debug('[VaultSync] Note reconciliation pending. Deferring applyToDisk.');
-            // Re-trigger the debounced function to check again in another cycle.
-            // This is effectively a polling loop that stops when reconciliation clears.
-            this.applyToDisk();
-            return;
-        }
-
-        // Clean up reconciler state (all resolved or timed out)
-        this.noteReconciler.clear();
-
         this.isRemoteUpdate = true;
 
         // 1. Deterministically resolve collisions in Loro (e.g. two peers creating same filename)
@@ -128,21 +102,11 @@ export class VaultSyncService implements IVaultSyncService {
                     let content = '';
                     const hash = metadata?.hash;
 
-                    // Support for P2P offloading (Notes stored in separate Loro docs)
-                    if (this.settings.enableMdOffloading && isMd) {
-                        if (!hash) return;
-                        const snapshot = await this.noteBlob.getStoredSnapshot(hash);
-                        if (snapshot) {
-                            const noteDoc = await this.noteBlob.getDoc(nodeId, snapshot);
-                            content = noteDoc.getText('text').toString();
-                        } else {
-                            // Bytes missing locally; wait for FileTransferService to fetch them
-                            return;
-                        }
-                    } else if (isMd) {
-                        const loroText = node.data.get('content') as LoroText;
-                        if (!loroText) return;
-                        content = loroText.toString();
+                    if (isMd) {
+                        // In the new architecture, Markdown history is strictly offloaded to specialized docs.
+                        // We load the note doc by nodeId; manifest handshake ensures it's synchronized.
+                        const noteDoc = await this.noteBlob.getDoc(nodeId);
+                        content = noteDoc.getText('text').toString();
                         if (content === '' && !this.app.vault.getAbstractFileByPath(fullPath)) return;
                     } else {
                         // Binary file placeholder - ensures folder structure exists but doesn't write bytes.
@@ -277,22 +241,12 @@ export class VaultSyncService implements IVaultSyncService {
             return;
         }
 
-        // Branching logic for Notes Offloading vs Native LoroTree storage
-        if (this.settings.enableMdOffloading) {
-            const noteDoc = await this.noteBlob.getDoc(node.id.toString());
-            const text = noteDoc.getText('text');
-            if (text.toString() !== content) {
-                text.update(content);
-                noteDoc.commit();
-                // Schedule a lazy checkpoint to Registry
-                this.scheduleCheckpoint(node, noteDoc);
-            }
-        } else {
-            const loroText = node.data.get('content') as LoroText;
-            if (loroText && loroText.toString() !== content) {
-                loroText.update(content);
-                this.scheduleBatchCommit();
-            }
+        // In the manifest-handshake architecture, Markdown history is strictly offloaded.
+        const noteDoc = await this.noteBlob.getDoc(node.id.toString());
+        const text = noteDoc.getText('text');
+        if (text.toString() !== content) {
+            text.update(content);
+            noteDoc.commit();
         }
     }
 
@@ -303,10 +257,9 @@ export class VaultSyncService implements IVaultSyncService {
      * 
      * @param path The relative path of the file or folder within the Obsidian vault.
      * @param isFolderArg A boolean hint indicating if the path represents a folder.
-     * @param hash (Optional) The content-addressable hash (SHA-256) for binary or offloaded files.
      * @returns The corresponding LoroTreeNode, or undefined if the Loro document is not initialized.
      */
-    public getOrCreateNode(path: string, isFolderArg: boolean, hash?: string): LoroTreeNode | undefined {
+    public getOrCreateNode(path: string, isFolderArg: boolean): LoroTreeNode | undefined {
         if (!this.core.tree) return undefined;
 
         let node = this.index.getNodeByPath(path);
@@ -331,66 +284,21 @@ export class VaultSyncService implements IVaultSyncService {
                 filename: name,
                 type: isFolder ? 'folder' : 'file',
                 peer_id: this.core.doc.peerIdStr,
-                lamport: Date.now(),
-                hash: hash || ''
+                lamport: Date.now()
             });
 
             this.index.updateCache(path, nodeIdStr);
         }
 
-        // Update Hash in Registry if content has changed locally
-        if (hash) {
-            const nodeIdStr = LoroCore.stringifyID(node.id);
-            const metadata = (this.core.vaultRegistry.get(nodeIdStr) as any) || {};
-            if (metadata.hash !== hash) {
-                this.core.vaultRegistry.set(nodeIdStr, {
-                    ...metadata,
-                    hash: hash
-                });
-            }
-        }
 
         // Ensure LoroText container exists for Markdown files
         if (!isFolder && !node.data.get('content')) {
             const isMd = path.toLowerCase().endsWith('.md');
-            if (isMd && !this.settings.enableMdOffloading) {
-                node.data.setContainer('content', new this.LoroTextClass());
-            }
+            // Content is offloaded to NoteBlobService; we don't store it in the tree node data anymore.
         }
         return node;
     }
 
-    /**
-     * Schedules a lazy checkpoint for an offloaded note.
-     * Instead of updating the main Registry on every keystroke, we wait for a 5s pause in typing,
-     * compute the final hash of the child doc, and update the parent Tree node's hash.
-     * 
-     * @param node The parent LoroTreeNode in the global vault tree.
-     * @param noteDoc The child LoroDoc containing the note text.
-     */
-    private scheduleCheckpoint(node: LoroTreeNode, noteDoc: LoroDoc) {
-        const nodeId = node.id.toString();
-        if (this.checkpointTimers.has(nodeId)) clearTimeout(this.checkpointTimers.get(nodeId));
-
-        const timer = setTimeout(async () => {
-            const snapshot = noteDoc.export({ mode: 'snapshot' });
-            const hash = await this.noteBlob.computeHash(snapshot);
-
-            const metadata = (this.core.vaultRegistry.get(nodeId) as any) || {};
-            if (metadata.hash !== hash) {
-                this.core.vaultRegistry.set(nodeId, {
-                    ...metadata,
-                    hash: hash
-                });
-                this.core.doc.commit({ timestamp: Date.now() / 1000 });
-                // Store the binary bytes in IndexedDB CAS
-                await this.noteBlob.storeExternalSnapshot(hash, snapshot);
-            }
-            this.checkpointTimers.delete(nodeId);
-        }, 5000);
-
-        this.checkpointTimers.set(nodeId, timer);
-    }
 
     /**
      * Performs a one-time "Genesis" bootstrap of the entire vault.
@@ -432,19 +340,7 @@ export class VaultSyncService implements IVaultSyncService {
             }
 
             const isFolder = file instanceof TFile ? false : true;
-            let hash = '';
-
-            if (!isFolder && file instanceof TFile) {
-                // Eager Hashing
-                try {
-                    const content = await this.app.vault.readBinary(file);
-                    hash = await this.noteBlob.computeHash(new Uint8Array(content));
-                } catch (e) {
-                    logger.warn(`Failed to hash ${file.path}:`, e);
-                }
-            }
-
-            this.getOrCreateNode(file.path, isFolder, hash);
+            this.getOrCreateNode(file.path, isFolder);
         }
 
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
@@ -513,7 +409,7 @@ export class VaultSyncService implements IVaultSyncService {
                     const data = await this.app.vault.readBinary(file);
                     hash = await this.noteBlob.computeHash(new Uint8Array(data));
                 }
-                this.getOrCreateNode(path, isFolder, hash);
+                this.getOrCreateNode(path, isFolder);
                 continue;
             }
 
@@ -527,37 +423,10 @@ export class VaultSyncService implements IVaultSyncService {
                     continue;
                 }
 
-                const metadata = this.core.vaultRegistry.get(nodeId) as any;
-                const expectedHash = metadata?.hash;
-                const binary = await this.app.vault.readBinary(file);
-                const actualHash = await this.noteBlob.computeHash(new Uint8Array(binary));
-
-                // Conflict Detection
-                if (expectedHash && actualHash !== expectedHash) {
-                    logger.warn(`[VaultSync] Hash mismatch for "${path}". (Registry: ${expectedHash.substring(0, 8)}, Disk: ${actualHash.substring(0, 8)})`);
-
-                    if (path.endsWith('.md')) {
-                        // Markdown Conflict: Perform a local merge into the offloaded Loro doc
-                        logger.info(`[VaultSync] Local edit detected in Notepad for "${path}". Registering new local version vector.`);
-                        const noteDoc = await this.noteBlob.getDoc(nodeId);
-                        const text = noteDoc.getText('text');
-                        const physicalContent = await this.app.vault.read(file);
-
-                        if (text.toString() !== physicalContent) {
-                            text.update(physicalContent);
-                            noteDoc.commit();
-                            // Update registry hash to our new version; Loro will handle the three-way merge
-                            this.core.vaultRegistry.set(nodeId, { ...metadata, hash: actualHash });
-                        }
-                    } else {
-                        // Binary Conflict: Use "Renaming" strategy (Mirroring Dropbox/Conflict files)
-                        const conflictPath = path.replace(/(\.[^.]+)$/, ` (Conflict - Local)$1`);
-                        logger.warn(`[VaultSync] Binary conflict for "${path}". Renaming local to ${conflictPath}`);
-                        await this.app.vault.rename(file, conflictPath);
-                        this.getOrCreateNode(conflictPath, false, actualHash);
-                        // The original file (at its original path) will be re-downloaded by FileTransferService
-                    }
-                }
+                // In the structural-only root, we no longer maintain a registry hash.
+                // The manifest-based handshake will handle divergence detection later.
+                // For now, we just ensure the note is loaded so local metadata can be computed.
+                await this.noteBlob.getDoc(nodeId);
             }
         }
 

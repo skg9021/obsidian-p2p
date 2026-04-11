@@ -566,22 +566,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             await this.plugin.s3Sync.reconfigure();
                         }
                     }
-                }));
+        }));
 
-        // ─── MD Offloading (Hybrid CAS) ───────────────────────────
         containerEl.createEl('h3', { text: 'MD Offloading & Performance' });
-
-        // TODO: Remove this toggle and make MD Offloading the default/mandatory in v2.0
-        new Setting(containerEl)
-            .setName('Enable MD Content Offloading')
-            .setDesc('Store Markdown history in specialized blobs (CAS). Drastically reduces metadata sync size for large vaults.')
-            .addToggle(toggle => toggle
-                .setValue(this.plugin.settings.enableMdOffloading)
-                .onChange(async (value) => {
-                    this.plugin.settings.enableMdOffloading = value;
-                    await this.plugin.saveSettingsDebounced();
-                    new Notice('MD Offloading setting updated. Restart recommended for full effect.');
-                }));
 
         new Setting(containerEl)
             .setName('High Availability (Aggressive Replication)')

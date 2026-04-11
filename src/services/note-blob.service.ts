@@ -1,5 +1,6 @@
 import { App, Events, debounce } from 'obsidian';
-import { LoroDoc } from 'loro-crdt';
+import { LoroDoc, encodeFrontiers } from 'loro-crdt';
+import { NoteLocalMeta } from './storage/blob-storage';
 import { P2PSettings } from '../settings';
 import { logger } from './logger.service';
 import { IBlobStorage } from './storage/blob-storage';
@@ -81,6 +82,15 @@ export class NoteBlobService implements INoteBlobService {
         }
 
         // 4. Subscribe to Updates
+        this.subscribeToDoc(nodeId, doc);
+
+        // 5. Add to RAM Cache
+        this.cache.put(nodeId, doc);
+
+        return doc;
+    }
+
+    private subscribeToDoc(nodeId: string, doc: LoroDoc) {
         doc.subscribeLocalUpdates(update => {
             this.events.trigger('note:local-update', nodeId, update);
             this.scheduleSave(nodeId, doc);
@@ -91,11 +101,6 @@ export class NoteBlobService implements INoteBlobService {
                 this.scheduleSave(nodeId, doc);
             }
         });
-
-        // 5. Add to RAM Cache
-        this.cache.put(nodeId, doc);
-
-        return doc;
     }
 
     private configureDoc(doc: LoroDoc) {
@@ -188,11 +193,108 @@ export class NoteBlobService implements INoteBlobService {
         return doc.version().encode();
     }
 
+    /**
+     * Retrieves the local metadata for a note from IndexedDB.
+     * @param nodeId - The Loro tree node ID string.
+     * @returns The NoteLocalMeta, or undefined if not persisted yet.
+     */
+    public async getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined> {
+        return this.storage.getNoteMeta(nodeId);
+    }
+
+    /**
+     * Builds a compact manifest of all known notes for the handshake protocol.
+     * Returns a Map of nodeId → NoteLocalMeta for all notes in IndexedDB.
+     * This is the payload sent in the `n-manifest` message on peer join.
+     *
+     * @returns A Map of nodeId → NoteLocalMeta.
+     */
+    public async buildManifest(): Promise<Map<string, NoteLocalMeta>> {
+        return this.storage.getAllNoteMeta();
+    }
+
+    /**
+     * Removes local metadata for a deleted note.
+     * Called when a node is deleted from the Loro tree.
+     * @param nodeId - The Loro tree node ID string.
+     */
+    public async deleteNoteMeta(nodeId: string): Promise<void> {
+        await this.storage.deleteNoteMeta(nodeId);
+    }
+
+    /**
+     * Replaces a note's LoroDoc entirely with a canonical snapshot.
+     * Used during "Adopt Frontiers" to converge divergent histories
+     * when the text content is identical.
+     *
+     * This is a destructive operation — the existing doc's history is discarded.
+     * Only call this when you have verified that the content hasn't changed
+     * via the hash guard.
+     *
+     * @param nodeId - The Loro tree node ID string.
+     * @param snapshot - The canonical LoroDoc snapshot bytes.
+     */
+    public async replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void> {
+        // 1. Create fresh doc from snapshot
+        const freshDoc = new LoroDoc();
+        this.configureDoc(freshDoc);
+        freshDoc.import(snapshot);
+        freshDoc.commit();
+
+        // 2. Cleanup old doc if in RAM
+        const oldDoc = this.cache.get(nodeId);
+        if (oldDoc) {
+            oldDoc.detach();
+        }
+
+        // 3. Update RAM Cache
+        this.cache.put(nodeId, freshDoc);
+
+        // 4. Persist the new snapshot and metadata
+        // Note: we flush immediately (force=true) to ensure persistence for the handshake
+        await this.flushSnapshot(nodeId, freshDoc, true);
+        await this.persistNoteMeta(nodeId, freshDoc);
+
+        // 5. Re-subscribe to changes
+        this.subscribeToDoc(nodeId, freshDoc);
+
+        logger.info(`[NoteBlob] Replaced doc for ${nodeId} with canonical snapshot`);
+    }
+
+    /**
+     * Computes and persists the local metadata (hash, frontiers) for a note.
+     * This metadata is stored in IndexedDB only — never in the root LoroDoc.
+     *
+     * @param nodeId - The Loro tree node ID string.
+     * @param doc - The note's LoroDoc instance.
+     */
+    private async persistNoteMeta(nodeId: string, doc: LoroDoc): Promise<void> {
+        try {
+            const content = doc.getText('text').toString();
+            // Hash the text content for semantic equality check
+            const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+            const hash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+            
+            // Encode frontiers for divergence detection
+            const frontiers = encodeFrontiers(doc.frontiers());
+            
+            await this.storage.putNoteMeta(nodeId, {
+                hash,
+                frontiers,
+                lastModified: Date.now()
+            });
+        } catch (err) {
+            logger.error(`[NoteBlob] Failed to persist note meta for ${nodeId}`, err);
+        }
+    }
+
     private scheduleSave(nodeId: string, doc: LoroDoc) {
         let debouncer = this.saveDebouncers.get(nodeId);
         if (!debouncer) {
             debouncer = debounce(async () => {
                 await this.flushSnapshot(nodeId, doc);
+                // Persist local metadata for manifest handshake
+                await this.persistNoteMeta(nodeId, doc);
                 this.saveDebouncers.delete(nodeId);
             }, 2000, true);
             this.saveDebouncers.set(nodeId, debouncer);

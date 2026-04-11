@@ -1,5 +1,5 @@
 import { logger } from '../logger.service';
-import { IBlobStorage } from './blob-storage';
+import { IBlobStorage, NoteLocalMeta } from './blob-storage';
 
 /**
  * Concrete implementation of IBlobStorage using the browser's IndexedDB.
@@ -7,12 +7,13 @@ import { IBlobStorage } from './blob-storage';
 export class IndexedDBBlobStorage implements IBlobStorage {
     private db: IDBDatabase | null = null;
     private initialized = false;
+    private readonly metaStoreName = 'note-meta';
 
     /**
      * Initializes a new instance of the IndexedDBBlobStorage.
      * 
      * @param dbName The name of the IndexedDB database to use.
-     * @param storeName The name of the object store within the database.
+     * @param storeName The name of the object store within the database for snapshots.
      */
     constructor(private dbName: string = 'p2p-note-blobs', private storeName: string = 'snapshots') {}
 
@@ -26,19 +27,27 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         if (this.initialized) return;
         
         return new Promise<void>((resolve, reject) => {
-            const request = indexedDB.open(this.dbName, 1);
+            // Version bumped to 2 to support note-meta store
+            const request = indexedDB.open(this.dbName, 2);
             
             request.onupgradeneeded = (e: any) => {
                 const db = e.target.result;
+                // Store 1: Note snapshots (binary)
                 if (!db.objectStoreNames.contains(this.storeName)) {
                     db.createObjectStore(this.storeName);
+                    logger.info(`[Storage:IDB] Created store: ${this.storeName}`);
+                }
+                // Store 2: Note metadata (hash, frontiers, lastModified)
+                if (!db.objectStoreNames.contains(this.metaStoreName)) {
+                    db.createObjectStore(this.metaStoreName);
+                    logger.info(`[Storage:IDB] Created store: ${this.metaStoreName}`);
                 }
             };
             
             request.onsuccess = (e: any) => {
                 this.db = e.target.result;
                 this.initialized = true;
-                logger.info(`[Storage:IDB] ${this.dbName} initialized`);
+                logger.info(`[Storage:IDB] ${this.dbName} initialized (v2)`);
                 resolve();
             };
             
@@ -121,9 +130,9 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         if (!this.db) return;
         
         return new Promise((resolve, reject) => {
-            const tx = this.db!.transaction(this.storeName, 'readwrite');
-            const store = tx.objectStore(this.storeName);
-            store.clear();
+            const tx = this.db!.transaction([this.storeName, this.metaStoreName], 'readwrite');
+            tx.objectStore(this.storeName).clear();
+            tx.objectStore(this.metaStoreName).clear();
             
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
@@ -142,5 +151,87 @@ export class IndexedDBBlobStorage implements IBlobStorage {
             this.db = null;
             this.initialized = false;
         }
+    }
+
+    // --- Metadata Methods ---
+
+    /**
+     * Retrieves local metadata for a note (hash, frontiers, lastModified).
+     * @param nodeId - The Loro tree node ID string.
+     */
+    async getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined> {
+        if (!this.db) throw new Error('Storage not initialized');
+        
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.metaStoreName, 'readonly');
+            const store = tx.objectStore(this.metaStoreName);
+            const req = store.get(nodeId);
+            
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Stores or updates local metadata for a note.
+     * @param nodeId - The Loro tree node ID string.
+     * @param meta - The metadata to store.
+     */
+    async putNoteMeta(nodeId: string, meta: NoteLocalMeta): Promise<void> {
+        if (!this.db) throw new Error('Storage not initialized');
+        
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.metaStoreName, 'readwrite');
+            const store = tx.objectStore(this.metaStoreName);
+            store.put(meta, nodeId);
+            
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Retrieves all note metadata entries.
+     * Used to build the manifest during peer handshake.
+     * @returns A Map of nodeId → NoteLocalMeta.
+     */
+    async getAllNoteMeta(): Promise<Map<string, NoteLocalMeta>> {
+        if (!this.db) throw new Error('Storage not initialized');
+        
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.metaStoreName, 'readonly');
+            const store = tx.objectStore(this.metaStoreName);
+            const req = store.getAll(); // TODO: cursor for large vaults
+            const keysReq = store.getAllKeys();
+            
+            req.onsuccess = () => {
+                const results = new Map<string, NoteLocalMeta>();
+                const values = req.result;
+                const keys = keysReq.result;
+                for (let i = 0; i < keys.length; i++) {
+                    results.set(keys[i] as string, values[i]);
+                }
+                resolve(results);
+            };
+            req.onerror = (e) => reject(e);
+            keysReq.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Deletes note metadata for a specific node.
+     * @param nodeId - The Loro tree node ID string.
+     */
+    async deleteNoteMeta(nodeId: string): Promise<void> {
+        if (!this.db) throw new Error('Storage not initialized');
+        
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.metaStoreName, 'readwrite');
+            const store = tx.objectStore(this.metaStoreName);
+            store.delete(nodeId);
+            
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
     }
 }

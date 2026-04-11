@@ -38,7 +38,6 @@ export interface ConflictItem {
 
 export interface RegistryMetadata {
     filename: string;
-    hash: string;
     type: 'file' | 'folder';
     peer_id: string;
     lamport: number;
@@ -49,9 +48,14 @@ export interface NoteUpdatePayload {
     update: Uint8Array;
 }
 
-export interface NoteSyncRequestPayload {
+/**
+ * Payload for n-reset message Used to converge frontiers when content
+ * is identical but histories differ.
+ */
+export interface NoteResetPayload {
     nodeId: string;
-    vv: Uint8Array; // Encoded Loro VersionVector
+    resetHash: string;
+    snapshot: number[]; // Array for JSON-safe transport
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

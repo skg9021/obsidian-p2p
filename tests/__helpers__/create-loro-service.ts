@@ -4,7 +4,6 @@ import { ConflictResolver } from '../../src/services/loro/conflict-resolver';
 import { VaultSyncService } from '../../src/services/loro/vault-sync.service';
 import { PresenceService } from '../../src/services/loro/presence.service';
 import { HistoryService } from '../../src/services/loro/history.service';
-import { NoteReconciler } from '../../src/services/loro/note-reconciler.service';
 import { LoroService } from '../../src/services/loro.service';
 import { P2PSettings, DEFAULT_SETTINGS } from '../../src/settings-types';
 
@@ -31,8 +30,6 @@ export async function createTestLoroService(
     const loro = await import('loro-crdt');
     await core.initialize(loro);
 
-    const index = new TreeIndexService(core, settings);
-    const conflict = new ConflictResolver(core, settings);
     const mockNoteBlob = {
         getDoc: jest.fn(),
         getVV: jest.fn().mockResolvedValue(new Uint8Array()),
@@ -45,12 +42,14 @@ export async function createTestLoroService(
         flushAll: jest.fn(),
         destroy: jest.fn(),
     } as any;
-    const noteReconciler = new NoteReconciler(core, index, mockNoteBlob, events);
-    const sync = new VaultSyncService(app, plugin, settings, core, index, conflict, mockNoteBlob, noteReconciler);
+
+    const index = new TreeIndexService(core, settings);
+    const conflict = new ConflictResolver(core, settings, mockNoteBlob);
+    const sync = new VaultSyncService(app, plugin, settings, core, index, conflict, mockNoteBlob);
     const presence = new PresenceService(core);
     const history = new HistoryService(core, presence);
 
-    const service = new LoroService(app, plugin, settings, events, core, index, sync, conflict, presence, history, noteReconciler);
+    const service = new LoroService(app, plugin, settings, events, core, index, sync, conflict, presence, history);
     await service.initializeSubServices(loro);
 
     return { service, core };

@@ -43,7 +43,6 @@ export interface P2PSettings {
     maxSyncFileSize: number; // in MB
 
     // MD Offloading (Snapshot CAS)
-    enableMdOffloading: boolean;
     enableAggressiveReplication: boolean;
     maxLruNoteDocs: number;
 }
@@ -93,7 +92,6 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     maxSyncFileSize: 10,
 
     // MD Offloading
-    enableMdOffloading: true,
     enableAggressiveReplication: false,
     maxLruNoteDocs: 10
 };

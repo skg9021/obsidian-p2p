@@ -82,15 +82,40 @@ export class ProviderManager implements IProviderManager {
             strategy.provider.setNoteSyncCallbacks(
                 (nodeId: string, update: Uint8Array) => {
                     this.events.trigger('note:remote-update', nodeId, update);
-                },
-                (nodeId: string, vv: Uint8Array, peerId: string) => {
-                    this.events.trigger('note:sync-request', nodeId, vv, peerId, strategy.id);
-                },
-                (nodeId: string, delta: Uint8Array) => {
-                    this.events.trigger('note:reconcile-response', nodeId, delta);
                 }
             );
         }
+
+        // Setup manifest callback
+        if (strategy.provider && typeof strategy.provider.setNoteManifestCallback === 'function') {
+            strategy.provider.setNoteManifestCallback(
+                (manifest, peerId) => {
+                    this.events.trigger('note:manifest-received', manifest, peerId, strategy.id);
+                }
+            );
+        }
+
+        // Setup reset callback
+        if (strategy.provider && typeof strategy.provider.setNoteResetCallback === 'function') {
+            strategy.provider.setNoteResetCallback(
+                (nodeId, resetHash, snapshot) => {
+                    this.events.trigger('note:reset-received', nodeId, resetHash, snapshot);
+                }
+            );
+        }
+    }
+
+    /**
+     * Broadcasts the local note manifest to all connected peers.
+     * Called after the root doc handshake completes.
+     * @param manifest - Map of nodeId → { hash, frontiers }.
+     */
+    public broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider?.broadcastNoteManifest) {
+                strategy.provider.broadcastNoteManifest(manifest);
+            }
+        });
     }
 
     getStrategy(id: StrategyId): ConnectionStrategy | undefined {

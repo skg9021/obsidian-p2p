@@ -2,6 +2,7 @@ import { App, TFile, TAbstractFile, Events, Plugin } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
 import { P2PSettings } from '../settings';
+import { NoteLocalMeta } from './storage/blob-storage';
 
 /**
  * SystemState: Defines the discrete phases of the plugin's lifecycle.
@@ -57,6 +58,15 @@ export interface INoteBlobService {
     flushAll(): Promise<void>;
     /** Releases storage resources. */
     destroy(): void;
+
+    /** Retrieves the local metadata for a note from IndexedDB. */
+    getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined>;
+    /** Builds a compact manifest of all known notes for the handshake protocol. */
+    buildManifest(): Promise<Map<string, NoteLocalMeta>>;
+    /** Removes local metadata for a deleted note. */
+    deleteNoteMeta(nodeId: string): Promise<void>;
+    /** Replaces a note's doc entirely with a snapshot (Adopt Frontiers). */
+    replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void>;
 }
 
 export interface IProviderManager {
@@ -71,6 +81,7 @@ export interface IProviderManager {
     connectAll(roomName: string, settings: any): Promise<void>;
     disconnectAll(): void;
     destroy(): void;
+    broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>): void;
 }
 
 export interface ILoroCore {
@@ -96,7 +107,7 @@ export interface IVaultSyncService {
     handleLocalRename(oldPath: string, newPath: string): Promise<any>;
     handleLocalDelete(path: string): Promise<void>;
     handleLocalModify(file: TAbstractFile): Promise<void>;
-    getOrCreateNode(path: string, isFolder: boolean, hash?: string): LoroTreeNode | undefined;
+    getOrCreateNode(path: string, isFolder: boolean): LoroTreeNode | undefined;
     bootstrapGenesisVault(): Promise<void>;
     auditDisk(): Promise<void>;
     isRemoteUpdate: boolean;

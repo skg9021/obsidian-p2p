@@ -302,22 +302,6 @@ export class FileTransferService {
             metadata = this.assetRegistry.get(hash) as AssetRegistryEntry;
         }
 
-        if (this.settings.enableMdOffloading && path.endsWith('.md')) {
-            // Trigger proactive handshake for offloaded note
-            const providers = this.prober.getProviders(hash);
-            if (providers.length > 0) {
-                const conn = this.providerManager.getPeerProvider(providers[0]);
-                if (conn) {
-                    const nodeId = this.loro.getIDByPath(path) || hash;
-                    this.noteBlob.getVV(nodeId).then(vv => {
-                        logger.debug(`[FileSync] Requesting Note Sync for ${path} from ${conn.peer.peerId}`);
-                        conn.provider.requestNoteSync(nodeId, vv, conn.peer.peerId);
-                    });
-                }
-            }
-        }
-
-        // Discovery & Transfer Logic
         const providers = this.prober.getProviders(hash);
         if (providers.length > 0) {
             const conn = this.providerManager.getPeerProvider(providers[0]);
@@ -378,7 +362,7 @@ export class FileTransferService {
             const hash = await this.noteBlob.computeHash(new Uint8Array(data));
 
             // Registry Update
-            const node = this.loro.getOrCreateNode(file.path, false, hash);
+            const node = this.loro.getOrCreateNode(file.path, false);
             if (node) {
                 const nodeIdStr = LoroCore.stringifyID(node.id);
                 this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);

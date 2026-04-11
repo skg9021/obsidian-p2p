@@ -1,6 +1,6 @@
 import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
 import { logger } from '../logger.service';
-import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteSyncRequestPayload } from '../p2p-types';
+import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../p2p-types';
 import { DEV_CONFIG } from '../../dev-config';
 
 /**
@@ -59,10 +59,10 @@ export class LoroProvider {
     private sendProbeRes: any;
     /** Trystero action to send sub-document (note) updates. */
     private sendNoteUpdate: any;
-    /** Trystero action to request sub-document sync. */
-    private sendNoteSyncReq: any;
-    /** Trystero action to respond to sub-document sync requests. */
-    private sendNoteSyncRes: any;
+    /** Trystero action to send note manifest on peer join. */
+    private sendNoteManifest: any;
+    /** Trystero action to send a canonical snapshot reset for frontier convergence. */
+    private sendNoteReset: any;
     /** Trystero action to request a VersionVector-based delta (fallback). */
     private sendVVReq: any;
     /** Trystero action to send a VersionVector-based delta (fallback response). */
@@ -80,8 +80,10 @@ export class LoroProvider {
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
-    private onNoteSyncReqCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
-    private onNoteSyncResCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    /** Callback for when a remote manifest is received. */
+    private onNoteManifestCallback: ((manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
+    /** Callback for when a remote note reset is received. */
+    private onNoteResetCallback: ((nodeId: string, resetHash: string, snapshot: Uint8Array) => void) | null = null;
 
     /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
@@ -128,8 +130,8 @@ export class LoroProvider {
         const [sendProbeRes, getProbeRes] = this.room.makeAction('f-probe-res');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
-        const [sendNoteSyncReq, getNoteSyncReq] = this.room.makeAction('n-sync-req');
-        const [sendNoteSyncRes, getNoteSyncRes] = this.room.makeAction('n-sync-res');
+        const [sendNoteManifest, getNoteManifest] = this.room.makeAction('n-manifest');
+        const [sendNoteReset, getNoteReset] = this.room.makeAction('n-reset');
         const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
         const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
 
@@ -141,8 +143,8 @@ export class LoroProvider {
         this.sendProbeRes = sendProbeRes;
         this.sendPresence = sendPresence;
         this.sendNoteUpdate = sendNoteUpdate;
-        this.sendNoteSyncReq = sendNoteSyncReq;
-        this.sendNoteSyncRes = sendNoteSyncRes;
+        this.sendNoteManifest = sendNoteManifest;
+        this.sendNoteReset = sendNoteReset;
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
 
@@ -312,21 +314,37 @@ export class LoroProvider {
         });
 
         /**
-         * Action listener for sub-document (note) sync requests.
+         * Action listener for note manifest exchange.
+         * Received during peer join handshake. Contains a compact map of
+         * nodeId → { hash, frontiers } for all notes the remote peer knows about.
          */
-        getNoteSyncReq((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteSyncReqCallback) return;
-            this.onNoteSyncReqCallback(payload.nodeId, new Uint8Array(payload.vv), peerId);
+        getNoteManifest((payload: any, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteManifestCallback) return;
+            
+            // Reconstruct Map and Uint8Array from JSON-safe transport format
+            const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
+            for (const entry of payload.entries) {
+                manifest.set(entry.nodeId, {
+                    hash: entry.hash,
+                    frontiers: new Uint8Array(entry.frontiers),
+                });
+            }
+            this.onNoteManifestCallback(manifest, peerId);
         });
 
         /**
-         * Action listener for sub-document (note) sync responses.
-         * Applies the received delta to the specific sub-document.
+         * Action listener for note snapshot reset.
+         * Received when a peer determines content is identical but frontiers differ,
+         * and wants to converge both peers to a single canonical frontier.
+         * The receiving peer must verify the hash guard before applying.
          */
-        getNoteSyncRes((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteSyncResCallback) return;
-            // A sync response is routed to the dedicated reconciliation callback if present
-            this.onNoteSyncResCallback(payload.nodeId, new Uint8Array(payload.update));
+        getNoteReset((payload: any, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteResetCallback) return;
+            this.onNoteResetCallback(
+                payload.nodeId,
+                payload.resetHash,
+                new Uint8Array(payload.snapshot)
+            );
         });
 
         /**
@@ -567,13 +585,29 @@ export class LoroProvider {
      * Note sync is bypassed through the main document for granular control over large vaults.
      */
     public setNoteSyncCallbacks(
-        onUpdate: (nodeId: string, update: Uint8Array) => void,
-        onSyncReq: (nodeId: string, vv: Uint8Array, peerId: string) => void,
-        onSyncRes?: (nodeId: string, update: Uint8Array) => void
+        onUpdate: (nodeId: string, update: Uint8Array) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
-        this.onNoteSyncReqCallback = onSyncReq;
-        this.onNoteSyncResCallback = onSyncRes || onUpdate; // Fallback to onUpdate for backward compatibility
+    }
+
+    /**
+     * Registers a callback for incoming note manifests from remote peers.
+     * @param cb - Callback receiving the parsed manifest and the sender's peerId.
+     */
+    public setNoteManifestCallback(
+        cb: (manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void
+    ) {
+        this.onNoteManifestCallback = cb;
+    }
+
+    /**
+     * Registers a callback for incoming note snapshot resets.
+     * @param cb - Callback receiving the nodeId, resetHash, and snapshot bytes.
+     */
+    public setNoteResetCallback(
+        cb: (nodeId: string, resetHash: string, snapshot: Uint8Array) => void
+    ) {
+        this.onNoteResetCallback = cb;
     }
 
     /**
@@ -586,25 +620,50 @@ export class LoroProvider {
     }
 
     /**
-     * Requests a sync for a specific note, providing the local VersionVector.
-     * @param targetPeerId Optional specific peer to request from.
+     * Broadcasts the local note manifest to a specific peer or all peers.
+     * The manifest contains { nodeId, hash, frontiers } for each note,
+     * enabling the receiver to determine which notes need delta sync.
+     *
+     * @param manifest - Map of nodeId to { hash, frontiers }.
+     * @param targetPeerId - Optional. If provided, sends only to this peer.
      */
-    public requestNoteSync(nodeId: string, vv: Uint8Array, targetPeerId?: string) {
+    public broadcastNoteManifest(
+        manifest: Map<string, { hash: string, frontiers: Uint8Array }>,
+        targetPeerId?: string
+    ) {
         if (this.isDestroyed) return;
-        const payload = { nodeId, vv: Array.from(vv) };
+        // Convert to JSON-safe format (Map and Uint8Array are not JSON-serializable)
+        const entries = Array.from(manifest.entries()).map(([nodeId, meta]) => ({
+            nodeId,
+            hash: meta.hash,
+            frontiers: Array.from(meta.frontiers),
+        }));
+        const payload = { entries };
         if (targetPeerId) {
-            this.sendNoteSyncReq(payload, targetPeerId);
+            this.sendNoteManifest(payload, targetPeerId);
         } else {
-            this.sendNoteSyncReq(payload);
+            this.sendNoteManifest(payload);
         }
     }
 
     /**
-     * Responds to a note sync request with the missing delta.
+     * Sends a canonical snapshot reset for a specific note to a target peer.
+     * Used to converge frontiers when content is identical but histories differ.
+     *
+     * @param nodeId - The Loro tree node ID of the note.
+     * @param resetHash - The content hash at the time the reset was decided.
+     * @param snapshot - The canonical LoroDoc snapshot bytes.
+     * @param targetPeerId - The peer to send the reset to.
      */
-    public sendNoteSyncResponse(nodeId: string, update: Uint8Array, targetPeerId: string) {
+    public sendNoteResetTo(
+        nodeId: string, resetHash: string, snapshot: Uint8Array, targetPeerId: string
+    ) {
         if (this.isDestroyed) return;
-        this.sendNoteSyncRes({ nodeId, update: Array.from(update) }, targetPeerId);
+        this.sendNoteReset({
+            nodeId,
+            resetHash,
+            snapshot: Array.from(snapshot),
+        }, targetPeerId);
     }
 
     /**

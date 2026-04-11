@@ -39,8 +39,7 @@ export class LoroService {
         private sync: VaultSyncService,
         private conflict: ConflictResolver,
         private presence: PresenceService,
-        private history: HistoryService,
-        private noteReconciler: any // NoteReconciler
+        private history: HistoryService
     ) {
         this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
@@ -89,10 +88,6 @@ export class LoroService {
                 this.events.trigger('loro:local-update', this.exportUpdate());
                 this.scheduleRegistrySave();
             } else {
-                // Phase 1: Scan for divergent notes and request deltas.
-                // This is fire-and-forget; applyToDisk will wait for these results via its gate.
-                void this.noteReconciler.scanAndRequestMerges();
-
                 this.sync.applyToDisk();
                 this.scheduleRegistrySave();
             }
@@ -233,8 +228,8 @@ export class LoroService {
     // Disk/Sync
 
     /** Ensures a node exists in the Loro tree for a specific path. Used during local vault audits. */
-    getOrCreateNode(path: string, isFolder: boolean, hash?: string) {
-        return this.sync.getOrCreateNode(path, isFolder, hash);
+    getOrCreateNode(path: string, isFolder: boolean) {
+        return this.sync.getOrCreateNode(path, isFolder);
     }
     /** Updates the Loro Tree and Registry metadata when a file is renamed in Obsidian. */
     async handleLocalRename(oldPath: string, newPath: string) {
@@ -326,7 +321,7 @@ export class LoroService {
     getSyncMetrics(peersCount: number) {
         if (!this.doc || !this.assetRegistry) return null;
 
-        let totalNodes = 0, offloadedNotes = 0, inlineNotes = 0, assets = 0;
+        let totalNodes = 0, notes = 0, assets = 0;
 
         // Optimized Registry Scan
         const entries = this.vaultRegistry.entries();
@@ -336,14 +331,16 @@ export class LoroService {
             if (m.hash) {
                 const isMd = (m.filename || '').endsWith('.md');
                 if (isMd) {
-                    offloadedNotes++;
+                    notes++;
                 } else assets++;
             }
         }
 
         return {
             mainDocSize: this.exportUpdate().byteLength,
-            totalNodes, offloadedNotes, inlineNotes, assets,
+            totalNodes, 
+            notes, 
+            assets,
             peersCount,
             isDetached: this.isDetached
         };
