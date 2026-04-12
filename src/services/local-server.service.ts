@@ -245,7 +245,7 @@ export class LocalServerService {
                                     } catch {}
 
                                     receivers.forEach((receiver: any) => {
-                                        if (receiver.readyState === 1) { // OPEN
+                                        if (receiver.readyState === 1 && receiver !== ws) { // OPEN (Exclude sender)
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });

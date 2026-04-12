@@ -168,8 +168,14 @@ export const joinRoom = strategy({
 
                 if (msg.type === 'publish' && msg.topic) {
                     if (msg.topic === rootTopic || msg.topic === selfTopic) {
-                        // Ignore messages from ourselves (loopback)
+                        // Ignore messages from ourselves (loopback filter)
                         if (msg.sender === selfId) return;
+                        
+                        // Extra guard for announce messages that might contain our own ID in the data payload
+                        if (msg.data && msg.data.peerId === selfId) {
+                            logger.debug('[Trystero Local] Loopback announce detected in data payload, ignoring.');
+                            return;
+                        }
 
                         if (msg.data) {
                             let finalData = msg.data;
