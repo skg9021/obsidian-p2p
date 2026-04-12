@@ -212,6 +212,10 @@ export class LoroProvider {
                 if (deltaBuffer.byteLength > 0) {
                     this.sendUpdate(deltaBuffer, peerId);
                 }
+
+                // Signal that our side of this handshake session is complete.
+                // Triggers the manifest exchange via the SyncOrchestrator.
+                this.notifySyncComplete();
             } catch (e) {
                 logger.warn(`[LoroProvider] Frontiers lookup failed from ${peerId}. Initiating Version Vector fallback negotiation.`);
                 try {
@@ -267,11 +271,13 @@ export class LoroProvider {
                 const loroWasm = await import('loro-crdt') as any;
                 const remoteVV = loroWasm.VersionVector.decode(bytes);
                 
-                // 2. Export delta of what they are missing
-                const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV });
+                const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV as any });
                 if (deltaBuffer.byteLength > 0) {
                     this.sendUpdate(deltaBuffer, peerId);
                 }
+
+                // Signal completion for the fallback path
+                this.notifySyncComplete();
             } catch (e) {
                 logger.error(`[LoroProvider] getVVRes calculation failed for ${peerId}`, e);
             }

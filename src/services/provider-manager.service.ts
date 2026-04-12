@@ -9,6 +9,7 @@ export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
     private doc: LoroDoc | null = null;
     private ephemeral: EphemeralStore | null = null;
+    private syncCompleteRegistered: WeakSet<object> = new WeakSet();
 
     /**
      * Aggregated list of all connected peers from all strategies.
@@ -67,10 +68,16 @@ export class ProviderManager implements IProviderManager {
             if (status === 'connected' && strategy.provider) {
                 this.setupNoteSyncCallbacks(strategy);
                 
-                // Also listen for sync session completions
-                if (typeof strategy.provider.onSyncSessionComplete === 'function') {
+                // Wire the provider's sync-complete signal to the internal event bus.
+                // This triggers SyncOrchestrator to broadcast the note manifest to peers.
+                if (
+                    typeof strategy.provider.onSyncSessionComplete === 'function' && 
+                    !this.syncCompleteRegistered.has(strategy.provider)
+                ) {
+                    this.syncCompleteRegistered.add(strategy.provider);
                     strategy.provider.onSyncSessionComplete(() => {
-                        this.onSyncComplete();
+                        logger.debug('[ProviderManager] Sync session complete. Triggering manifest broadcast.');
+                        this.events.trigger('loro:sync-session-complete');
                     });
                 }
             }
