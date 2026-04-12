@@ -129,6 +129,10 @@ export default class P2PSyncPlugin extends Plugin {
             id: 'p2p-full-reset',
             name: 'P2P: RESET Sync Engine (Master Clean Slate)',
             callback: async () => {
+                if (this.bootstrapper?.getStateTracker().getState() !== SystemState.READY) {
+                    new Notice('P2P engine is still booting...');
+                    return;
+                }
                 const confirmed = await this.confirmReset();
                 if (confirmed) {
                     await this.loroService.fullReset(this.noteBlobService, this.fileTransfer);

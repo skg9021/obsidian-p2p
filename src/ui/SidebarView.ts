@@ -31,16 +31,26 @@ export class P2PSidebarView extends ItemView {
         
         // Show loading state if plugin is not yet fully initialized or if component is loading
         const loadingEl = container.createEl('div', { cls: 'p2p-loading' });
-        loadingEl.createEl('span', { text: 'Connecting & Initializing P2P Sync...' });
+        loadingEl.createEl('span', { text: 'Booting Synchronization Engine...' });
         loadingEl.style.display = 'flex';
         loadingEl.style.flexDirection = 'column';
         loadingEl.style.alignItems = 'center';
         loadingEl.style.justifyContent = 'center';
         loadingEl.style.height = '100%';
         loadingEl.style.color = 'var(--text-muted)';
+
+        // WAIT FOR THE SYSTEM TO HYDRATE AND RECONCILE
+        // If bootstrapper isn't attached yet (very early startup), fallback to waiting if it appears or failing
+        const isReady = this.plugin.bootstrapper ? 
+            await this.plugin.bootstrapper.waitUntilReady() : false;
+
+        if (!isReady) {
+            loadingEl.setText('Failed to initialize P2P Engine. Check logs.');
+            return; 
+        }
         
         try {
-            // Mount Svelte component dynamically
+            // Mount Svelte component dynamically ONLY after storage is online
             const { default: Sidebar } = await import('./Sidebar.svelte');
             
             container.empty();

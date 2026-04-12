@@ -18,8 +18,8 @@ export class NoteBlobService implements INoteBlobService {
     private saveDebouncers: Map<string, any> = new Map();
 
     constructor(
-        private app: App, 
-        private settings: P2PSettings, 
+        private app: App,
+        private settings: P2PSettings,
         private events: Events,
         private storage: IBlobStorage
     ) {
@@ -95,7 +95,7 @@ export class NoteBlobService implements INoteBlobService {
             this.events.trigger('note:local-update', nodeId, update);
             this.scheduleSave(nodeId, doc);
         });
-        
+
         doc.subscribe(event => {
             if (event.by === 'import') {
                 this.scheduleSave(nodeId, doc);
@@ -274,10 +274,10 @@ export class NoteBlobService implements INoteBlobService {
             // Hash the text content for semantic equality check
             const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
             const hash = Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, '0')).join('');
-            
+
             // Encode frontiers for divergence detection
             const frontiers = encodeFrontiers(doc.frontiers());
-            
+
             await this.storage.putNoteMeta(nodeId, {
                 hash,
                 frontiers,
@@ -305,7 +305,7 @@ export class NoteBlobService implements INoteBlobService {
     public async flushAll() {
         logger.info(`[NoteBlob] Flushing all ${this.saveDebouncers.size} pending note snapshots...`);
         const promises: Promise<void>[] = [];
-        
+
         // Use the cache to find all active docs that have pending debouncers
         for (const nodeId of Array.from(this.saveDebouncers.keys())) {
             const doc = this.cache.get(nodeId);
@@ -313,13 +313,13 @@ export class NoteBlobService implements INoteBlobService {
                 promises.push(this.flushSnapshot(nodeId, doc, true));
             }
         }
-        
+
         await Promise.all(promises);
         logger.info('[NoteBlob] Flush all complete');
     }
 
     destroy() {
-        this.flushAll(); 
+        this.flushAll();
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
         this.storage.destroy();

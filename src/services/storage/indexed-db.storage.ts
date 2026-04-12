@@ -15,7 +15,7 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      * @param dbName The name of the IndexedDB database to use.
      * @param storeName The name of the object store within the database for snapshots.
      */
-    constructor(private dbName: string = 'p2p-note-blobs', private storeName: string = 'snapshots') {}
+    constructor(private dbName: string = 'p2p-note-blobs', private storeName: string = 'snapshots') { }
 
     /**
      * Bootstraps the IndexedDB database and ensures the required object stores are created.
@@ -25,11 +25,11 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async initialize(): Promise<void> {
         if (this.initialized) return;
-        
+
         return new Promise<void>((resolve, reject) => {
             // Version bumped to 2 to support note-meta store
             const request = indexedDB.open(this.dbName, 2);
-            
+
             request.onupgradeneeded = (e: any) => {
                 const db = e.target.result;
                 // Store 1: Note snapshots (binary)
@@ -43,14 +43,14 @@ export class IndexedDBBlobStorage implements IBlobStorage {
                     logger.info(`[Storage:IDB] Created store: ${this.metaStoreName}`);
                 }
             };
-            
+
             request.onsuccess = (e: any) => {
                 this.db = e.target.result;
                 this.initialized = true;
                 logger.info(`[Storage:IDB] ${this.dbName} initialized (v2)`);
                 resolve();
             };
-            
+
             request.onerror = (e) => {
                 logger.error('[Storage:IDB] Failed to init IndexedDB', e);
                 reject(e);
@@ -67,12 +67,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async get(id: string): Promise<Uint8Array | undefined> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.storeName, 'readonly');
             const store = tx.objectStore(this.storeName);
             const req = store.get(id);
-            
+
             req.onsuccess = () => resolve(req.result);
             req.onerror = (e) => reject(e);
         });
@@ -89,12 +89,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async put(id: string, data: Uint8Array): Promise<void> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.storeName, 'readwrite');
             const store = tx.objectStore(this.storeName);
             store.put(data, id);
-            
+
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });
@@ -109,12 +109,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async delete(id: string): Promise<void> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.storeName, 'readwrite');
             const store = tx.objectStore(this.storeName);
             store.delete(id);
-            
+
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });
@@ -128,12 +128,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async clear(): Promise<void> {
         if (!this.db) return;
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction([this.storeName, this.metaStoreName], 'readwrite');
             tx.objectStore(this.storeName).clear();
             tx.objectStore(this.metaStoreName).clear();
-            
+
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });
@@ -161,12 +161,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.metaStoreName, 'readonly');
             const store = tx.objectStore(this.metaStoreName);
             const req = store.get(nodeId);
-            
+
             req.onsuccess = () => resolve(req.result);
             req.onerror = (e) => reject(e);
         });
@@ -179,12 +179,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async putNoteMeta(nodeId: string, meta: NoteLocalMeta): Promise<void> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.metaStoreName, 'readwrite');
             const store = tx.objectStore(this.metaStoreName);
             store.put(meta, nodeId);
-            
+
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });
@@ -197,13 +197,13 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async getAllNoteMeta(): Promise<Map<string, NoteLocalMeta>> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.metaStoreName, 'readonly');
             const store = tx.objectStore(this.metaStoreName);
             const req = store.getAll(); // TODO: cursor for large vaults
             const keysReq = store.getAllKeys();
-            
+
             req.onsuccess = () => {
                 const results = new Map<string, NoteLocalMeta>();
                 const values = req.result;
@@ -224,12 +224,12 @@ export class IndexedDBBlobStorage implements IBlobStorage {
      */
     async deleteNoteMeta(nodeId: string): Promise<void> {
         if (!this.db) throw new Error('Storage not initialized');
-        
+
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.metaStoreName, 'readwrite');
             const store = tx.objectStore(this.metaStoreName);
             store.delete(nodeId);
-            
+
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });

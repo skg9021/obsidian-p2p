@@ -31,6 +31,8 @@ export interface ISystemStateTracker {
     setState(state: SystemState): void;
     /** Registers a callback for state transitions. */
     onStateChange(cb: (state: SystemState) => void): void;
+    /** Returns a promise that resolves when the system reaches SystemState.READY. */
+    waitUntilReady(): Promise<boolean>;
 }
 
 /**

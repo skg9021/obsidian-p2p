@@ -6,7 +6,7 @@ import { ConflictResolver } from './conflict-resolver';
 import { NoteBlobService } from '../note-blob.service';
 import { P2PSettings } from '../../settings';
 import { logger } from '../logger.service';
-import { IVaultSyncService } from '../interfaces';
+import { IVaultSyncService, SystemState } from '../interfaces';
 
 /**
  * VaultSyncService: The authoritative bridge between the local Obsidian Vault (physical files) 
@@ -63,6 +63,14 @@ export class VaultSyncService implements IVaultSyncService {
      * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
     public applyToDisk = debounce(async () => {
+        // [GATEKEEPER] Do not allow CRDT -> Disk reconciliation until the system 
+        // has fully hydrated IndexedDB and passed Phase 3.
+        const bootstrapper = (this.plugin as any).bootstrapper;
+        if (bootstrapper?.getStateTracker().getState() < SystemState.READY) {
+            logger.warn('[VaultSync] Deferred applyToDisk(): Engine is still booting.');
+            return;
+        }
+
         this.isRemoteUpdate = true;
 
         // 1. Deterministically resolve collisions in Loro (e.g. two peers creating same filename)

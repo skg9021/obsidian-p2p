@@ -197,6 +197,14 @@ export class P2PBootstrapper {
     }
 
     /**
+     * Proxies the SystemStateTracker's ready promise.
+     * External UI or eager components should `await` this before fetching data.
+     */
+    public waitUntilReady(): Promise<boolean> {
+        return this.stateTracker.waitUntilReady();
+    }
+
+    /**
      * Performs a clean shutdown of all core services.
      * Disconnects network providers and releases Loro resources.
      */
