@@ -185,6 +185,34 @@ export class ProviderManager implements IProviderManager {
         return this.aggregatedPeers;
     }
 
+    /**
+     * Returns a list of active WebRTC connections across all strategies.
+     * Each entry contains peer metadata and the strategy ID.
+     */
+    public getActiveWebRTCConnections() {
+        const connections: { peer: PeerInfo, strategyId: StrategyId, sourceType: string, trysteroId: string }[] = [];
+        
+        this.strategies.forEach((strategy, id) => {
+            const provider = strategy.provider;
+            if (strategy.isConnected() && provider && (provider as any).room) {
+                const trysteroPeers: string[] = (provider as any).room.getPeers() || [];
+                trysteroPeers.forEach(tId => {
+                    const peer = (provider as any).getPeers().find((p: any) => p.peerId === tId);
+                    if (peer) {
+                        connections.push({
+                            peer,
+                            strategyId: id,
+                            sourceType: (provider as any).getSourceType ? (provider as any).getSourceType() : id,
+                            trysteroId: tId
+                        });
+                    }
+                });
+            }
+        });
+        
+        return connections;
+    }
+
     public getPeerProvider(loroId: string): { provider: any, strategyId: StrategyId, peer: PeerInfo } | null {
         // Return the provider and strategy associated with the peer if available
         for (const strategy of this.strategies.values()) {

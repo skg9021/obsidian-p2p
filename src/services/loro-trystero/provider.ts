@@ -401,6 +401,21 @@ export class LoroProvider {
             }
         });
 
+        /**
+         * Peer Leave Listener.
+         * Cleans up the peer list when a WebRTC connection is lost.
+         */
+        this.room.onPeerLeave((peerId: string) => {
+            if (this.isDestroyed) return;
+            if (this.peers.has(peerId)) {
+                const peer = this.peers.get(peerId);
+                this.log(`Peer Leave: ${peer?.name || peerId} (Trystero ID: ${peerId})`);
+                this.peers.delete(peerId);
+                this.peerFrontiers.delete(peerId);
+                this.onPeerUpdateCallbacks.forEach(cb => cb());
+            }
+        });
+
         // Capture the initial VV checkpoint before any local updates are tracked
         this.lastFlushedVV = this.doc.frontiersToVV(this.doc.frontiers());
 
@@ -576,6 +591,13 @@ export class LoroProvider {
             if (peer.id === loroId) return peer;
         }
         return undefined;
+    }
+
+    /**
+     * Returns the human-readable source/strategy type (e.g., "Local", "MQTT").
+     */
+    public getSourceType(): string {
+        return this.options.source.charAt(0).toUpperCase() + this.options.source.slice(1);
     }
 
     // --- Note Sync Multiplexing ---

@@ -90,6 +90,42 @@ export default class P2PSyncPlugin extends Plugin {
         });
 
         this.addCommand({
+            id: 'p2p-print-peers',
+            name: 'P2P: Print all discovery peers (Console)',
+            callback: () => {
+                if (this.providerManager) {
+                    const peers = this.providerManager.getPeers();
+                    console.log('--- P2P Discovery Peers ---');
+                    if (peers.length === 0) console.log('No peers discovered.');
+                    peers.forEach(p => {
+                        const sourceStr = p.source.toUpperCase();
+                        console.log(`[${sourceStr}] ${p.name} @ ${p.id}`);
+                    });
+                    new Notice(`Printed ${peers.length} peers to console (Ctrl+Shift+I)`);
+                }
+            }
+        });
+
+        this.addCommand({
+            id: 'p2p-print-connections',
+            name: 'P2P: Print active WebRTC connections (Console)',
+            callback: () => {
+                if (this.providerManager && this.loroService) {
+                    const connections = this.providerManager.getActiveWebRTCConnections();
+                    const selfName = this.settings.deviceName || 'Self';
+                    const selfId = this.loroService.doc.peerIdStr;
+
+                    console.log('--- Active WebRTC Connections ---');
+                    if (connections.length === 0) console.log('No active WebRTC connections.');
+                    connections.forEach(c => {
+                        console.log(`[${c.sourceType}] ${selfName} @ ${selfId} --> ${c.peer.name} @ ${c.peer.id}`);
+                    });
+                    new Notice(`Printed ${connections.length} active connections to console`);
+                }
+            }
+        });
+
+        this.addCommand({
             id: 'p2p-full-reset',
             name: 'P2P: RESET Sync Engine (Master Clean Slate)',
             callback: async () => {
