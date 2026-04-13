@@ -59,6 +59,10 @@ export class LoroProvider {
     private sendProbeRes: any;
     /** Trystero action to send sub-document (note) updates. */
     private sendNoteUpdate: any;
+    /** Trystero action to request a full note snapshot when missing. */
+    public sendNoteRequest: any;
+    /** Trystero action to send a full note snapshot in response to a request. */
+    public sendNoteSnapshot: any;
     /** Trystero action to send note manifest on peer join. */
     private sendNoteManifest: any;
     /** Trystero action to send a canonical snapshot reset for frontier convergence. */
@@ -82,6 +86,8 @@ export class LoroProvider {
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    /** Callback for when a remote peer requests a missing note snapshot. */
+    private onNoteRequestCallback: ((nodeId: string, peerId: string) => void) | null = null;
     /** Callback for when a remote manifest is received. */
     private onNoteManifestCallback: ((manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
     /** Callback for when a remote note reset is received. */
@@ -132,6 +138,8 @@ export class LoroProvider {
         const [sendProbeRes, getProbeRes] = this.room.makeAction('f-probe-res');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
+        const [sendNoteRequest, getNoteRequest] = this.room.makeAction('n-req');
+        const [sendNoteSnapshot, getNoteSnapshot] = this.room.makeAction('n-snap');
         const [sendNoteManifest, getNoteManifest] = this.room.makeAction('n-manifest');
         const [sendNoteReset, getNoteReset] = this.room.makeAction('n-reset');
         const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
@@ -145,6 +153,8 @@ export class LoroProvider {
         this.sendProbeRes = sendProbeRes;
         this.sendPresence = sendPresence;
         this.sendNoteUpdate = sendNoteUpdate;
+        this.sendNoteRequest = sendNoteRequest;
+        this.sendNoteSnapshot = sendNoteSnapshot;
         this.sendNoteManifest = sendNoteManifest;
         this.sendNoteReset = sendNoteReset;
         this.sendVVReq = sendVVReq;
@@ -322,6 +332,22 @@ export class LoroProvider {
         getNoteUpdate((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
             this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
+        });
+
+        /**
+         * Action listener for note missing requests.
+         */
+        getNoteRequest((nodeId: any, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteRequestCallback) return;
+            this.onNoteRequestCallback(nodeId, peerId);
+        });
+
+        /**
+         * Action listener for note full snapshots (responses).
+         */
+        getNoteSnapshot((payload: any, peerId: string) => {
+            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.snapshot));
         });
 
         /**
@@ -639,6 +665,10 @@ export class LoroProvider {
         onUpdate: (nodeId: string, update: Uint8Array) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
+    }
+
+    public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
+        this.onNoteRequestCallback = cb;
     }
 
     /**

@@ -208,10 +208,11 @@ export class P2PBootstrapper {
      * Performs a clean shutdown of all core services.
      * Disconnects network providers and releases Loro resources.
      */
-    public destroy() {
-        this.providerManager?.disconnectAll();
+    public async destroy() {
+        this.providerManager?.destroy();
+        this.syncOrchestrator?.destroy();
         this.loroCore?.destroy();
-        this.noteBlob?.destroy();
+        if (this.noteBlob) await this.noteBlob.destroy();
         this.loroService?.destroy();
     }
 }

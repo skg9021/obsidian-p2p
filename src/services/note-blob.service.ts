@@ -87,6 +87,12 @@ export class NoteBlobService implements INoteBlobService {
         // 5. Add to RAM Cache
         this.cache.put(nodeId, doc);
 
+        // 6. Ensure metadata is initialized (fixes boot flaws)
+        const hasMeta = await this.storage.getNoteMeta(nodeId);
+        if (!hasMeta) {
+            await this.persistNoteMeta(nodeId, doc);
+        }
+
         return doc;
     }
 
@@ -318,10 +324,10 @@ export class NoteBlobService implements INoteBlobService {
         logger.info('[NoteBlob] Flush all complete');
     }
 
-    destroy() {
-        this.flushAll();
+    async destroy() {
+        await this.flushAll();
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
-        this.storage.destroy();
+        await this.storage.destroy();
     }
 }
