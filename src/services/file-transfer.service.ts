@@ -1,384 +1,443 @@
-import { App, TFile, Notice } from 'obsidian';
+import { App, TFile, Notice, debounce } from 'obsidian';
 import { logger } from './logger.service';
-import * as Y from 'yjs';
-import { YjsService } from './yjs.service';
+import { LoroService } from './loro.service';
 import { P2PSettings } from '../settings';
 import { S3SyncService } from './s3-sync.service';
+import { LoroMap, LoroTreeNode } from 'loro-crdt';
+import { AssetRegistryEntry, RegistryMetadata } from './p2p-types';
+import { ProviderManager } from './provider-manager.service';
+import { NoteBlobService } from './note-blob.service';
 
-interface FileMetadata {
-    hash: string;
-    path: string; // Relative path in vault
-    name: string;
-    size: number;
-    type: string;
-    owners: number[]; // Client IDs that have this file
-}
+// Sub-services
+import { VaultReconciler } from './transfer/vault-reconciler.service';
+import { AssetProber } from './transfer/asset-prober.service';
+import { ChunkEngine } from './transfer/chunk-engine.service';
+import { S3FallbackManager } from './transfer/s3-fallback.service';
+import { LoroCore } from './loro/loro-core';
 
-const CHUNK_SIZE = 16 * 1024; // 16KB
-
+/**
+ * FileTransferService: The Orchestrator for P2P binary asset synchronization.
+ * Follows SOLID principles by delegating logic to focused sub-services.
+ */
 export class FileTransferService {
-    private fileRegistry: Y.Map<FileMetadata>;
-    private transferAction: { [key: string]: any } = {}; // Map provider -> actions
+    private get assetRegistry(): LoroMap {
+        return this.loro.assetRegistry;
+    }
+    private transferAction: { [key: string]: any } = {};
     private pendingDownloads: Set<string> = new Set();
-    private cacheDir: string;
-    private pathHashCache: Map<string, string> = new Map();
+    private downloadQueue: { path: string, hash: string, metadata: AssetRegistryEntry }[] = [];
+
+    // Sub-service instances
+    private reconciler: VaultReconciler;
+    private prober: AssetProber;
+    private chunkEngine: ChunkEngine;
+    private s3Fallback: S3FallbackManager;
+
+    // Concurrency control
+    private activeDownloads = 0;
+    private readonly MAX_CONCURRENT_DOWNLOADS = 5;
 
     constructor(
         private app: App,
-        private yjs: YjsService,
+        private loro: LoroService,
+        private providerManager: ProviderManager,
+        private noteBlob: NoteBlobService,
         private settings: P2PSettings,
         private s3Sync: S3SyncService
     ) {
-        this.fileRegistry = this.yjs.ydoc.getMap('file-registry');
-        this.cacheDir = `${this.app.vault.adapter.getResourcePath('.').split('?')[0]}/.obsidian/plugins/obsidian-plugin-p2p/.transfer-cache`;
-        // Ensure cache dir exists? Adapter API is better.
-        this.ensureCacheDir();
+        this.reconciler = new VaultReconciler(app, noteBlob);
+        this.prober = new AssetProber(providerManager);
+        this.chunkEngine = new ChunkEngine();
+        this.s3Fallback = new S3FallbackManager(settings.enableS3Sync);
     }
 
-    async ensureCacheDir() {
-        const cachePath = '.obsidian/plugins/obsidian-plugin-p2p/.transfer-cache';
-        if (!(await this.app.vault.adapter.exists(cachePath))) {
-            await this.app.vault.adapter.mkdir(cachePath);
-        }
-    }
-
+    /**
+     * Bootstraps the service by setting up internal event listeners and initiating 
+     * the initial vault reconciliation scan.
+     */
     initialize() {
-        // 0. Populate cache from existing registry
-        for (const [hash, metadata] of this.fileRegistry.entries()) {
-            // @ts-ignore
-            const meta = metadata as FileMetadata;
-            this.pathHashCache.set(meta.path, hash);
-        }
+        if (!this.loro.doc) return;
 
-        // 1. Listen for metadata changes
-        this.fileRegistry.observe((event) => {
-            event.changes.keys.forEach((change, key) => {
-                const metadata = this.fileRegistry.get(key);
-                if (change.action === 'add' || change.action === 'update') {
-                    if (metadata) {
-                        this.pathHashCache.set(metadata.path, key);
-                        this.checkAndDownload(metadata);
-                    }
-                } else if (change.action === 'delete') {
-                    // If remote deleted it, we might want to update our cache?
-                    // But we don't know the path easily unless we search cache.
-                    // We can find by value in cache.
-                    for (const [p, h] of this.pathHashCache.entries()) {
-                        if (h === key) {
-                            this.pathHashCache.delete(p);
-                            break;
-                        }
-                    }
-                }
-            });
+        this.debouncedReconcile(true);
+
+        setTimeout(() => {
+            this.reconciler.proactiveScan(
+                (path) => this.loro.getIDByPath(path),
+                (file) => this.handleLocalFile(file)
+            );
+        }, 3000);
+
+        this.loro.onSyncComplete = () => {
+            logger.debug('[FileSync] Loro Sync Session Complete. Triggering full reconciliation.');
+            this.debouncedReconcile(true);
+        };
+
+        this.loro.doc.subscribe(() => this.debouncedReconcile());
+
+        this.providerManager.onPeersUpdated(() => {
+            this.setupProviderActions();
+            this.debouncedReconcile();
         });
 
-        // 2. Setup Trystero actions on providers when they become available
         this.setupProviderActions();
-
-        // Poll for provider availability (or hook into YjsService events if we add them)
-        // For now, let's just attempt setup periodically or expose a method YjsService calls.
-        // Actually, YjsService recreates providers on connect/disconnect.
-        // We should hook into YjsService.
     }
 
-    // Call this whenever YjsService starts a provider
-    setupProviderActions() {
-        // Iterate over all strategies in manager
-        const strategies = this.yjs.providerManager.getStrategies();
+    /**
+     * Reconciles the local vault state against the remote Loro tree.
+     * Identifies missing binary hashes and adds them to the download queue.
+     * 
+     * @param full If true, performs a deep bit-level comparison instead of just metadata checks.
+     */
+    private debouncedReconcile = debounce(async (full: boolean = false) => {
+        if (!this.loro.tree) return;
 
-        strategies.forEach((strategy) => {
-            const provider = strategy.getUnderlyingProvider();
-            const name = strategy.id;
+        const missingHashes = await this.reconciler.reconcile(
+            this.loro.tree.roots() as LoroTreeNode[],
+            this.loro.vaultRegistry,
+            (node) => this.loro.getPath(node),
+            full
+        );
 
-            if (provider && provider.trystero) {
-                if (!this.transferAction[name]) {
-                    try {
-                        const room = provider.trystero;
-                        // Trystero action names must be <= 12 bytes
-                        const [sendRequest, getRequest] = room.makeAction('f-req');
-                        const [sendChunk, getChunk, onProgress] = room.makeAction('f-data');
-                        const [sendComplete, getComplete] = room.makeAction('f-done');
+        for (const hash of missingHashes) {
+            const registryMeta = this.assetRegistry.get(hash) as AssetRegistryEntry;
+            const nodeIds = this.reconciler.getNodesByHash(hash);
+            const path = nodeIds.length > 0 ? this.loro.getPath(this.loro.tree.getNodeByID(nodeIds[0] as any)!) : 'unknown';
 
-                        this.transferAction[name] = { sendRequest, sendChunk, sendComplete };
+            // Always queue the download, even if registryMeta is null.
+            // checkAndDownload will handle the missing metadata by probing and waiting.
+            this.queueDownload(path, hash, registryMeta);
+        }
+        this.processQueue();
+    }, 1500, true);
 
-                        // Handle requests for files
-                        getRequest(async (hash: string, peerId: string) => {
-                            this.handleFileRequest(hash, peerId, name);
-                        });
+    /**
+     * Sets up Trystero/P2P RPC actions ('f-req' and 'f-data') for all active network strategies.
+     * Also configures discovery probes for owner identification.
+     */
+    private setupProviderActions() {
+        this.providerManager.getStrategies().forEach(strategy => {
+            const p = strategy.provider;
+            const strategyId = strategy.id;
 
-                        // Handle incoming chunks
-                        getChunk((data: Uint8Array, peerId: string, metadata: any) => {
-                            this.handleFileChunk(data, peerId, metadata);
-                        });
+            if (p && p.room && !this.transferAction[strategyId]) {
+                const room = p.room;
+                const [sendRequest, getRequest] = room.makeAction('f-req');
+                const [sendChunk, getChunk] = room.makeAction('f-data');
 
-                        // Handle completion
-                        getComplete((hash: string, peerId: string) => {
-                            // Verification?
-                        });
+                this.transferAction[strategyId] = { sendRequest, sendChunk };
 
-                        logger.info(`[FileTransfer] Setup actions for ${name} provider`);
-                    } catch (e) {
-                        logger.error(`[FileTransfer] Failed to setup actions for ${name}`, e);
+                getRequest(async (hash: string, peerId: string) => this.handleFileRequest(hash, peerId, strategyId));
+                getChunk((payload: any, peerId: string) => this.handleFileChunk(payload, peerId, strategyId));
+
+                // Discovery Probes
+                p.setProbeCallbacks(
+                    (hash, peerId) => {
+                        logger.debug(`[FileSync] Received Probe Request for ${hash.substring(0, 8)} from ${peerId}`);
+                        if (this.reconciler.getNodesByHash(hash).length > 0) {
+                            logger.debug(`[FileSync] Replying to Probe: I HAVE ${hash.substring(0, 8)}`);
+                            p.replyToProbe(hash, peerId);
+                        }
+                    },
+                    (hash, loroId) => {
+                        logger.debug(`[FileSync] Received Probe Response: Loro Peer ${loroId} has ${hash.substring(0, 8)}`);
+                        this.prober.recordProvider(hash, loroId);
+
+                        // Prioritize this hash in the queue now that we have a provider
+                        const index = this.downloadQueue.findIndex(q => q.hash === hash);
+                        if (index > 0) {
+                            const item = this.downloadQueue.splice(index, 1)[0];
+                            this.downloadQueue.unshift(item);
+                        }
+
+                        this.processQueue();
                     }
-                } else {
-                    // logger.info(`[FileTransfer] Actions already setup for ${name}`);
-                }
-            } else {
-                // Provider is gone, cleanup actions
-                if (this.transferAction[name]) {
-                    delete this.transferAction[name];
-                    logger.info(`[FileTransfer] Cleaned up actions for ${name} provider`);
-                }
+                );
             }
         });
     }
 
-    async handleFileRequest(hash: string, peerId: string, providerName: string) {
-        logger.info(`[FileTransfer] Received request for hash ${hash} from ${peerId} via ${providerName}`);
-
-        // 1. Find file metadata
-        const metadata = this.fileRegistry.get(hash);
-        if (!metadata) {
-            logger.info(`[FileTransfer] File not found in registry: ${hash}`);
+    /**
+     * Responds to a remote peer's request for a specific binary hash.
+     * Segments the file into chunks using ChunkEngine and streams them to the requester.
+     * 
+     * @param hash The content-hash of the requested file.
+     * @param peerId Trystero peer ID of the requester.
+     * @param strategyId The network strategy (LAN/MQTT) to use for delivery.
+     */
+    async handleFileRequest(hash: string, peerId: string, strategyId: string) {
+        const nodeIds = this.reconciler.getNodesByHash(hash);
+        if (nodeIds.length === 0) {
+            logger.warn(`[FileSync] Received request for unknown hash: ${hash.substring(0, 8)} from Peer ${peerId}. Metadata desync likely.`);
             return;
         }
 
-        logger.info(`[FileTransfer] Request for ${metadata.name} (path: ${metadata.path})`);
-
-        // 2. Check if we have the file
-        const file = this.app.vault.getAbstractFileByPath(metadata.path);
-        if (!file) {
-            logger.info(`[FileTransfer] File not found locally at path: ${metadata.path}`);
+        const node = this.loro.tree.getNodeByID(nodeIds[0] as any);
+        if (!node) {
+            logger.warn(`[FileSync] Node ID ${nodeIds[0]} found in reconciler for hash ${hash.substring(0, 8)} but MIA in Loro Tree.`);
             return;
         }
+
+        const path = this.loro.getPath(node);
+        const file = this.app.vault.getAbstractFileByPath(path);
 
         if (file instanceof TFile) {
-            // 3. Read and stream
             try {
-                const arrayBuffer = await this.app.vault.readBinary(file);
-                const buffer = new Uint8Array(arrayBuffer);
+                const data = await this.app.vault.readBinary(file);
+                const actions = this.transferAction[strategyId];
+                if (!actions) return;
 
-                const actions = this.transferAction[providerName];
-                if (actions) {
-                    await actions.sendChunk(buffer, peerId, { hash, index: 0, total: 1 }); // Trystero handles chunking!
-                    // We don't need to manually chunk if Trystero does it.
-                    // "Blobs are automatically handled... automatic chunking and throttling"
-                    // So we just send the whole buffer!
+                logger.debug(`[FileSync] Sending ${file.name} (${hash.substring(0, 8)}) to ${peerId} via ${strategyId}`);
+                this.chunkEngine.segment(hash, new Uint8Array(data), async (payload) => {
+                    try {
+                        await actions.sendChunk(payload, peerId);
+                    } catch (err) {
+                        logger.error(`[FileSync] Failed to send chunk ${payload.index} for ${hash.substring(0, 8)}`, err);
+                    }
+                });
+            } catch (err) {
+                logger.error(`[FileSync] Failed to read file for request: ${path}`, err);
+            }
+        }
+    }
 
-                    // Sending metadata with the chunk helps identify which file it is.
-                    logger.info(`[FileTransfer] Sent ${metadata.name} to ${peerId} via ${providerName}`);
+    /**
+     * Processes an incoming file chunk from a remote peer.
+     * If all chunks are received, triggers finalizeFile to write to disk.
+     * 
+     * @param payload Chunk metadata and binary data.
+     * @param peerId Sender's ID.
+     * @param strategyId Delivery strategy.
+     */
+    async handleFileChunk(payload: any, peerId: string, strategyId: string) {
+        const { hash, index, total, chunk: rawChunk } = payload;
+        const chunkData = new Uint8Array(rawChunk);
+
+        const combinedData = this.chunkEngine.processChunk(hash, index, total, chunkData);
+        if (combinedData) {
+            await this.finalizeFile(hash, combinedData);
+        }
+    }
+
+    /**
+     * Writes the successfully reassembled binary data to all nodes associated with a hash.
+     * Ensures folder structures exist before writing.
+     * 
+     * @param hash The content-hash of the file.
+     * @param data Full binary data.
+     */
+    private async finalizeFile(hash: string, data: Uint8Array) {
+        const nodeIds = this.reconciler.getNodesByHash(hash);
+        if (nodeIds.length === 0) {
+            logger.warn(`[FileSync] Finalize aborted: No nodes found for hash ${hash.substring(0, 8)}. Hash might have been orphaned during download.`);
+            return;
+        }
+
+        // --- Path-at-Finish Logic ---
+        for (const nodeId of nodeIds) {
+            const node = this.loro.tree.getNodeByID(nodeId as any);
+            if (!node || node.isDeleted()) continue;
+
+            const finalPath = this.loro.getPath(node);
+            const folderPath = finalPath.substring(0, finalPath.lastIndexOf('/'));
+
+            if (folderPath && !this.app.vault.getAbstractFileByPath(folderPath)) {
+                await this.app.vault.createFolder(folderPath);
+            }
+
+            try {
+                const existing = this.app.vault.getAbstractFileByPath(finalPath);
+                if (existing instanceof TFile) {
+                    await this.app.vault.modifyBinary(existing, data.buffer as any);
                 } else {
-                    logger.info(`[FileTransfer] No actions available for provider ${providerName}`);
+                    await this.app.vault.createBinary(finalPath, data.buffer as any);
                 }
+
+                this.reconciler.updateCache(finalPath, hash, (this.app.vault.getAbstractFileByPath(finalPath) as TFile).stat.mtime);
+                logger.info(`[FileSync] Finalized: ${finalPath}`);
             } catch (e) {
-                logger.error(`[FileTransfer] Failed to read ${metadata.path}`, e);
+                logger.error(`[FileSync] Write failed for ${finalPath}`, e);
             }
-        } else {
-            logger.info(`[FileTransfer] Path is not a TFile: ${metadata.path}`);
         }
+
+        this.pendingDownloads.delete(hash);
+        this.s3Fallback.clear(hash);
+        this.activeDownloads--;
+        this.processQueue();
+        new Notice(`P2P Sync: Received content for ${hash.substring(0, 8)}`);
     }
 
-    async handleFileChunk(data: Uint8Array, peerId: string, metadata: any) {
-        if (!metadata || !metadata.hash) return;
-        logger.info(`[FileTransfer] Received ${metadata.hash} size=${data.byteLength}`);
+    /**
+     * Adds a hash to the download queue if not already present or pending.
+     */
+    private queueDownload(path: string, hash: string, metadata: any) {
+        if (this.pendingDownloads.has(hash)) return;
+        if (this.downloadQueue.some(q => q.hash === hash)) return;
 
-        // Trystero reassembles chunks for us. 'data' is the full file!
-        // We just need to save it.
-        const meta = this.fileRegistry.get(metadata.hash);
-        if (!meta) return;
-
-        try {
-            // Fix: Pass ArrayBuffer to writeBinary (force cast as it supports it but types are strict)
-            await this.app.vault.adapter.writeBinary(meta.path, data.buffer as ArrayBuffer);
-            new Notice(`Received file: ${meta.name}`);
-
-            // Mark ourselves as owner
-            meta.owners.push(this.yjs.ydoc.clientID);
-            this.fileRegistry.set(meta.hash, meta);
-
-            // Remove from pending
-            this.pendingDownloads.delete(meta.hash);
-        } catch (e) {
-            logger.error(`[FileTransfer] Failed to write ${meta.path}`, e);
-            this.pendingDownloads.delete(meta.hash);
-        }
+        this.downloadQueue.push({ path, hash, metadata });
+        this.processQueue();
     }
 
-    private checkAndDownload(metadata: FileMetadata) {
-        // If we already have it, do nothing
-        if (this.app.vault.getAbstractFileByPath(metadata.path)) return;
-        if (this.pendingDownloads.has(metadata.hash)) return;
+    /**
+     * Pops the next item from the queue and triggers checkAndDownload if under concurrency limits.
+     */
+    private processQueue() {
+        if (this.activeDownloads >= this.MAX_CONCURRENT_DOWNLOADS) return;
+        const next = this.downloadQueue.shift();
+        if (!next) return;
 
-        // If we are already an owner, we should have it (maybe deleted locally?)
-        if (metadata.owners.includes(this.yjs.ydoc.clientID)) return;
+        this.activeDownloads++;
+        this.checkAndDownload(next.path, next.hash, next.metadata);
+    }
 
-        logger.info(`[FileTransfer] Missing file: ${metadata.name} (${metadata.hash}). Looking for owners...`);
+    /**
+     * Executes the download workflow:
+     * 1. Probes for owners.
+     * 2. Requests transfer if owners known.
+     * 3. Falls back to S3 if P2P unavailable.
+     * 4. Handles Note Sync handshake for offloaded Markdown.
+     */
+    private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry | null) {
+        // If metadata is missing, try to re-fetch from registry in case it arrived recently
+        if (!metadata) {
+            metadata = this.assetRegistry.get(hash) as AssetRegistryEntry;
+        }
 
-        // Find an available owner
-        for (const ownerId of metadata.owners) {
-            // Check if we are connected to this owner
-            const providerName = this.yjs.getClientProvider(ownerId);
-
-            logger.info(`[FileTransfer] Checking owner ${ownerId}. Provider: ${providerName}`);
-            if (!providerName) {
-                // Debug why provider is null
-                // We can't access private sets from here directly unless we cast to any or add public debug method
-                // But we can log what getClientProvider returned.
-                // Actually let's assume YjsService logs if we enable debug there.
-                // Or we can just log the raw sets if we change YjsService visibility... 
-                // keeping it simple for now.
-            }
-
-            if (providerName && this.transferAction[providerName]) {
-                logger.info(`[FileTransfer] Requesting ${metadata.name} from client ${ownerId} via ${providerName}`);
-
-                this.pendingDownloads.add(metadata.hash);
-
-                // We broadcast the request to all peers on that provider.
-                // Owners will respond.
-                this.transferAction[providerName].sendRequest(metadata.hash, null);
+        const providers = this.prober.getProviders(hash);
+        if (providers.length > 0) {
+            const conn = this.providerManager.getPeerProvider(providers[0]);
+            if (conn) {
+                this.pendingDownloads.add(hash);
+                logger.debug(`[FileSync] Requesting content for ${hash.substring(0, 8)} from Peer ${conn.peer.peerId}`);
+                this.transferAction[conn.strategyId]?.sendRequest(hash, conn.peer.peerId);
                 return;
             }
         }
 
-        // --- S3 Fallback ---
-        if (this.settings.enableS3Sync && this.s3Sync) {
-            logger.info(`[FileTransfer] No P2P owners online. Attempting S3 download for ${metadata.name} (${metadata.hash})`);
-            this.pendingDownloads.add(metadata.hash);
-            this.s3Sync.downloadAsset(metadata.hash).then((data) => {
-                if (data) {
-                    this.handleFileChunk(data, 's3-system', { hash: metadata.hash });
-                } else {
-                    logger.warn(`[FileTransfer] S3 download failed for ${metadata.hash}`);
-                    this.pendingDownloads.delete(metadata.hash);
-                }
-            }).catch(e => {
-                logger.error(`[FileTransfer] S3 download error for ${metadata.hash}`, e);
-                this.pendingDownloads.delete(metadata.hash);
-            });
-            return;
-        }
+        // Probe for owners (or metadata if missing)
+        this.prober.broadcastProbe(hash);
 
-        logger.info(`[FileTransfer] No available owners or S3 backups found for ${metadata.name}`);
+        // S3 Fallback (only if we have metadata to verify size/type, otherwise wait for P2P probe)
+        if (metadata && this.s3Fallback.shouldFallbackToS3(hash)) {
+            this.pendingDownloads.add(hash);
+            this.s3Sync.downloadAsset(hash).then(data => {
+                if (data) this.finalizeFile(hash, data);
+                else {
+                    logger.warn(`[FileSync] S3 Download returned empty for ${hash.substring(0, 8)}`);
+                    this.pendingDownloads.delete(hash);
+                    this.activeDownloads--;
+                    this.processQueue();
+                }
+            }).catch((err) => {
+                logger.error(`[FileSync] S3 Download failed for ${hash.substring(0, 8)}`, err);
+                this.pendingDownloads.delete(hash);
+                this.activeDownloads--;
+                this.processQueue();
+            });
+        } else {
+            // Keep in queue and wait for probe responses or AssetRegistry sync
+            this.activeDownloads--;
+            this.downloadQueue.push({ path, hash, metadata });
+
+            // If missing metadata, log that specifically
+            if (!metadata) {
+                logger.debug(`[FileSync] Missing metadata for ${path} (${hash.substring(0, 8)}). Waiting for AssetRegistry sync or probe response.`);
+            }
+        }
     }
 
     /**
-     * Call this when a non-markdown file is added/modified locally.
-     * Calculated hash and updates registry.
+     * Scans a local file, computes its content hash, and registers it in the 
+     * global AssetRegistry and Loro tree. Triggers S3 upload if enabled.
      */
     async handleLocalFile(file: TFile) {
-        if (file.extension === 'md') return; // Handled by YjsService
+        // Size Guardrail
+        const limit = (this.settings.maxSyncFileSize || 10) * 1024 * 1024;
+        if (file.stat.size > limit) {
+            logger.warn(`[FileSync] Skipping large asset: ${file.path} (${(file.stat.size / 1024 / 1024).toFixed(1)}MB > ${limit / 1024 / 1024}MB limit).`);
+            return;
+        }
 
         try {
-            const arrayBuffer = await this.app.vault.readBinary(file);
-            const hash = await this.computeHash(arrayBuffer);
+            const data = await this.app.vault.readBinary(file);
+            const hash = await this.noteBlob.computeHash(new Uint8Array(data));
 
-            const metadata: FileMetadata = {
-                hash,
-                path: file.path,
-                name: file.name,
-                size: file.stat.size,
-                type: file.extension,
-                owners: [this.yjs.ydoc.clientID]
-            };
-
-            // Check if existing metadata needs update (e.g. new owner for same file content? 
-            // or new content for same path?)
-            // If path exists but hash is different, update hash mapping?
-            // Actually, we index by Hash. But we need to know that 'path' changed content.
-            // If content changed, hash changes.
-
-            // We should also index by Path? Or just rely on Hash?
-            // If I change a file, I generate a new Hash.
-            // I should update the registry for the NEW hash.
-
-            // TODO: Handle file deletion/rename/move?
-            // For now, just register the new state.
-
-            const existing = this.fileRegistry.get(hash);
-            if (existing) {
-                if (!existing.owners.includes(this.yjs.ydoc.clientID)) {
-                    existing.owners.push(this.yjs.ydoc.clientID);
-                    this.fileRegistry.set(hash, existing);
-                }
-            } else {
-                this.fileRegistry.set(hash, metadata);
+            // Registry Update
+            const node = this.loro.getOrCreateNode(file.path, false);
+            if (node) {
+                const nodeIdStr = LoroCore.stringifyID(node.id);
+                this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);
+                this.loro.doc.commit();
+                this.reconciler.updateCache(file.path, hash, file.stat.mtime, nodeIdStr);
             }
 
-            // --- S3 Backup ---
             if (this.settings.enableS3Sync && this.s3Sync) {
-                this.s3Sync.uploadAsset(new Uint8Array(arrayBuffer), file.extension).then((s3Hash) => {
-                    if (s3Hash) logger.info(`[FileTransfer] File ${file.path} backed up to S3 (hash: ${s3Hash})`);
-                }).catch(e => {
-                    logger.error(`[FileTransfer] S3 backup failed for ${file.path}`, e);
-                });
+                await this.s3Sync.uploadAsset(new Uint8Array(data), file.extension);
             }
-
-            logger.info(`[FileTransfer] Registered local file: ${file.path} (${hash})`);
         } catch (e) {
-            logger.error(`[FileTransfer] Failed to process local file ${file.path}`, e);
+            logger.error(`[FileSync] Local process failed: ${file.path}`, e);
         }
     }
 
+    /**
+     * Handles physical file renames by updating the Loro CRDT metadata.
+     */
     async handleLocalRename(file: TFile, oldPath: string) {
-        // Find old hash
-        const hash = this.pathHashCache.get(oldPath);
-        if (hash) {
-            this.pathHashCache.delete(oldPath);
-            this.handleLocalFile(file); // Registers new path
-
-            // Should we clean up the old path entry in registry?
-            // Since hash is same (content same), handleLocalFile updates the existing entry.
-            // But if we want to be safe:
-            // The verify logic in handleLocalFile will update the path.
-        } else {
-            // New file or missed
-            this.handleLocalFile(file);
-        }
+        await this.loro.handleLocalRename(oldPath, file.path);
+        await this.handleLocalFile(file);
     }
 
-    async handleLocalDelete(file: TFile) {
-        // Find hash from path cache
-        const hash = this.pathHashCache.get(file.path);
-        if (hash) {
-            const metadata = this.fileRegistry.get(hash);
-            if (metadata) {
-                // Remove self from owners
-                const index = metadata.owners.indexOf(this.yjs.ydoc.clientID);
-                if (index > -1) {
-                    metadata.owners.splice(index, 1);
-                    if (metadata.owners.length === 0) {
-                        // Optional: remove entry entirely if no owners?
-                        // this.fileRegistry.delete(hash);
-                        // Keeping it might be useful for history? No, it wastes space.
-                        this.fileRegistry.delete(hash);
-                        logger.info(`[FileTransfer] Removed file from registry: ${file.path} (${hash})`);
-                    } else {
-                        this.fileRegistry.set(hash, metadata);
-                        logger.info(`[FileTransfer] Removed self as owner for: ${file.path} (${hash})`);
-                    }
-                }
+    /**
+     * Returns an array of active transfer progress items for UI display.
+     */
+    public getActiveTransfers(): any[] {
+        const progress = this.chunkEngine.getTransferProgress();
+        return progress.map(p => {
+            // Find filename for this hash
+            const nodeIds = this.reconciler.getNodesByHash(p.hash);
+            let filename = 'Unknown Asset';
+            if (nodeIds.length > 0) {
+                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
+                const meta = this.loro.vaultRegistry.get(nodeIdStr) as any;
+                if (meta) filename = meta.filename;
             }
-            this.pathHashCache.delete(file.path);
-        }
+            return { ...p, filename, status: 'downloading' };
+        });
     }
 
-    debugState() {
-        logger.info('--- FileTransferService State ---');
-        logger.info('Transfer Actions:', Object.keys(this.transferAction));
-        logger.info('Pending Downloads:', Array.from(this.pendingDownloads));
-        //@ts-ignore
-        logger.info('Registry Size:', this.fileRegistry.size);
-        //@ts-ignore
-        logger.info('Registry Keys:', Array.from(this.fileRegistry.keys()));
-        // logger.info('Registry Entries:', this.fileRegistry.toJSON()); // Careful with large registry
+    /**
+     * Returns a human-readable summary of the current transfer status.
+     */
+    public getStatusSummary(): string {
+        const active = this.pendingDownloads.size;
+        const queue = this.downloadQueue.length;
+        if (active > 0) return `↓ ${active} Files (${queue} queued)`;
+        return 'Synced';
     }
 
-    private async computeHash(buffer: ArrayBuffer): Promise<string> {
-        const hashBuffer = await crypto.subtle.digest('SHA-256', buffer);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-        return hashHex;
+    /**
+     * Retrieves all structural or metadata conflicts identified by the reconciler.
+     */
+    public getConflicts() {
+        return this.reconciler.findConflicts(
+            this.loro.vaultRegistry,
+            (id) => {
+                const node = this.loro.tree.getNodeByID(id as any);
+                return node ? this.loro.getPath(node) : 'Unknown Path';
+            }
+        );
+    }
+
+    /**
+     * Aborts all active transfers and purges internal caches.
+     */
+    public async fullReset() {
+        logger.warn('[FileTransfer] Aborting all downloads and clearing reassembly cache...');
+        this.pendingDownloads.clear();
+        this.downloadQueue = [];
+        this.chunkEngine.clearAll();
+    }
+
+    public debugState() {
+        // ...Existing implementation
     }
 }

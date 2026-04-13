@@ -2,28 +2,30 @@ import { Notice } from 'obsidian';
 import { P2PSettings } from '../settings';
 import { SecurityService } from '../security';
 import { logger } from './logger.service';
-import { YjsService } from './yjs.service';
+import { LoroService } from './loro.service';
+import { ProviderManager } from './provider-manager.service';
 
 export class ConfigSharingService {
     private actions: { [key: string]: any } = {};
 
     constructor(
-        private yjs: YjsService,
+        private loro: LoroService,
+        private providerManager: ProviderManager,
         private security: SecurityService,
         private settings: P2PSettings,
         private saveSettings: (settings: Partial<P2PSettings>) => Promise<void>
     ) { }
 
     setupProviderActions() {
-        const strategies = this.yjs.providerManager.getStrategies();
+        const strategies = this.providerManager.getStrategies();
 
-        strategies.forEach((strategy) => {
-            const provider = strategy.getUnderlyingProvider();
+        strategies.forEach((strategy: any) => {
+            const provider = strategy.getUnderlyingProvider() as any;
             const name = strategy.id;
 
-            if (provider && provider.trystero) {
+            if (provider && provider.room) {
                 if (!this.actions[name]) {
-                    const room = provider.trystero;
+                    const room = provider.room;
                     const [sendReq, getReq] = room.makeAction('req-cfg');
                     const [sendShare, getShare] = room.makeAction('share-cfg');
 
@@ -58,30 +60,32 @@ export class ConfigSharingService {
         });
     }
 
-    async requestConfig(peerClientId: number) {
-        const providerName = this.yjs.getClientProvider(peerClientId);
-        const peerId = this.yjs.getClientIdPeerId(peerClientId);
-        logger.debug(`[ConfigSharing] requestConfig for client ${peerClientId}, resolved provider: ${providerName}, peerId: ${peerId}. Available actions: ${Object.keys(this.actions).join(', ')}`);
-
-        if (providerName && this.actions[providerName]) {
-            new Notice(`Requesting configuration from peer...`);
-            this.actions[providerName].sendReq(true, peerId); // Send to specific peer if found
-        } else {
-            new Notice(`Peer not reachable for config sharing.`);
+    async requestConfig(peerId: string) {
+        // Find which provider has this peer
+        const provider = this.providerManager.getPeerProvider(peerId) as any;
+        
+        if (provider) {
+            const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';
+            if (this.actions[strategyId]) {
+                new Notice(`Requesting configuration from peer...`);
+                this.actions[strategyId].sendReq(true, peerId);
+                return;
+            }
         }
+        new Notice(`Peer not reachable for config sharing.`);
     }
 
-    async shareConfig(peerClientId: number) {
-        const providerName = this.yjs.getClientProvider(peerClientId);
-        logger.debug(`[ConfigSharing] shareConfig for client ${peerClientId}, resolved provider: ${providerName}. Available actions: ${Object.keys(this.actions).join(', ')}`);
+    async shareConfig(peerId: string) {
+        const provider = this.providerManager.getPeerProvider(peerId) as any;
 
-        if (providerName && this.actions[providerName]) {
-            // Find the remote peer ID from clientID
-            const peerId = this.yjs.getClientIdPeerId(peerClientId);
-            await this.sendConfig(peerId, providerName);
-        } else {
-            new Notice(`Peer not reachable for config sharing.`);
+        if (provider) {
+            const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';
+            if (this.actions[strategyId]) {
+                await this.sendConfig(peerId, strategyId);
+                return;
+            }
         }
+        new Notice(`Peer not reachable for config sharing.`);
     }
 
     private async sendConfig(peerId: string | null, providerName: string) {

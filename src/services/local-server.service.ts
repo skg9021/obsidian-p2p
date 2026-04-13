@@ -25,16 +25,38 @@ export class LocalServerService {
 
     private onClientsUpdated: (clients: string[]) => void = () => { };
 
+    /**
+     * Initializes a new instance of the LocalServerService.
+     * 
+     * @param settings Plugin settings for port configuration and debug toggle.
+     */
     constructor(private settings: P2PSettings) { }
 
+    /**
+     * Internal logging helper that respects the plugin's debug settings.
+     * 
+     * @param msg The log message.
+     * @param args Additional metadata for the log.
+     */
     private log(msg: string, ...args: any[]) {
-        if (this.settings.enableDebugLogs) logger.info(`[P2P SignalingServer] ${msg}`, ...args);
+        if (this.settings.enableDebugLogs) logger.debug(`[P2P SignalingServer] ${msg}`, ...args);
     }
 
+    /**
+     * Registers a callback to be invoked when the list of connected signaling clients changes.
+     * 
+     * @param onClientsUpdated Callback function receiving the list of client IP addresses.
+     */
     setCallbacks(onClientsUpdated: (clients: string[]) => void) {
         this.onClientsUpdated = onClientsUpdated;
     }
 
+    /**
+     * Detects available IPv4 addresses on the local machine.
+     * Used to inform the user where peers can connect.
+     * 
+     * @returns Array of local non-internal IPv4 addresses.
+     */
     async getLocalIPs(): Promise<string[]> {
         if (Platform.isMobile) return [];
         try {
@@ -43,6 +65,7 @@ export class LocalServerService {
             const results: string[] = [];
             for (const name of Object.keys(nets)) {
                 for (const net of nets[name] || []) {
+                    // Filter for IPv4 and skip internal/loopback interfaces
                     if ((net.family === 'IPv4' || net.family === 4) && !net.internal) {
                         results.push(net.address);
                     }
@@ -56,11 +79,18 @@ export class LocalServerService {
         }
     }
 
+    /**
+     * Starts the WebSocket signaling server on the configured port.
+     * Only supported on Desktop platforms (not Mobile).
+     * 
+     * @throws Error if the 'ws' module cannot be loaded or port is in use.
+     */
     async startServer() {
         if (Platform.isMobile) return;
 
         let WebSocketServer: any;
         try {
+            // Dynmically require 'ws' as it's a Node-only dependency
             const wsModule = require('ws');
             WebSocketServer = wsModule.WebSocketServer;
         } catch (e) {
@@ -100,6 +130,7 @@ export class LocalServerService {
                 return;
             }
 
+            // Client connection lifecycle
             this.localWss.on('connection', (ws: any, req: any) => {
                 const remoteAddr = req?.socket?.remoteAddress || 'unknown';
                 this.log(`Peer connected from ${remoteAddr}`);
@@ -108,7 +139,7 @@ export class LocalServerService {
 
                 const subscribedTopics = new Set<string>();
 
-                // Keepalive ping
+                // Keepalive heartbeat logic
                 let pongReceived = true;
                 const pingInterval = setInterval(() => {
                     if (!pongReceived) {
@@ -126,7 +157,7 @@ export class LocalServerService {
                     clearInterval(pingInterval);
                     this.log(`Peer disconnected: ${remoteAddr}`);
 
-                    // Remove from all subscribed topics
+                    // Clean up topic subscriptions for the disconnected peer
                     subscribedTopics.forEach(topicName => {
                         const subs = this.topics.get(topicName);
                         if (subs) {
@@ -140,6 +171,7 @@ export class LocalServerService {
                     this.notifyClientsUpdated();
                 });
 
+                // Primary message relay loop
                 ws.on('message', (rawMessage: any) => {
                     let message: any;
                     try {
@@ -153,6 +185,7 @@ export class LocalServerService {
 
                     switch (message.type) {
                         case 'subscribe':
+                            // Client wants to join specific rooms (topics)
                             (message.topics || []).forEach((topicName: string) => {
                                 if (typeof topicName !== 'string') return;
                                 if (!this.topics.has(topicName)) {
@@ -176,17 +209,52 @@ export class LocalServerService {
                             break;
 
                         case 'publish':
+                            // The core relay logic: broadcast message to everyone else in the topic
                             if (message.topic) {
                                 const receivers = this.topics.get(message.topic);
                                 if (receivers) {
                                     message.clients = receivers.size;
                                     const data = JSON.stringify(message);
+
+                                    // Peeking at Trystero payload if possible for better debugging logs
+                                    let actionDesc = 'message';
+                                    let payloadType = 'unknown';
+                                    let payloadSummary: any = null;
+                                    try {
+                                        const payload = message.data;
+                                        if (Array.isArray(payload) && payload.length >= 2) {
+                                            const actionName = payload[1];
+                                            const content = payload[2];
+                                            payloadType = typeof content;
+                                            
+                                            let context = '';
+                                            if (payloadType === 'string') {
+                                                context = `: ${content.substring(0, 8)}`;
+                                                payloadSummary = content;
+                                            } else if (content && payloadType === 'object') {
+                                                const id = content.hash || content.nodeId || content.id;
+                                                payloadSummary = id !== undefined ? String(id).substring(0, 8) : '[Object]';
+                                                context = `: ${payloadSummary}`;
+                                            }
+                                            actionDesc = `${actionName}${context}`;
+                                        } else if (payload && typeof payload === 'object') {
+                                            payloadType = 'object';
+                                            actionDesc = payload.type || 'data';
+                                            payloadSummary = payload.peerId || payload.id || null;
+                                        }
+                                    } catch {}
+
                                     receivers.forEach((receiver: any) => {
-                                        if (receiver.readyState === 1) { // OPEN
+                                        if (receiver.readyState === 1 && receiver !== ws) { // OPEN (Exclude sender)
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });
-                                    this.log(`Relayed message to ${receivers.size} peer(s) on topic: ${message.topic}`);
+                                    this.log(`Relayed [${actionDesc}] to ${receivers.size} peer(s) on topic: ${message.topic}`, { 
+                                        sender: message.sender || 'unknown',
+                                        totalSize: data.length,
+                                        payloadType,
+                                        payload: payloadSummary
+                                    });
                                 }
                             }
                             break;
@@ -216,12 +284,21 @@ export class LocalServerService {
         }
     }
 
+    /**
+     * Sends a JSON message to a specific WebSocket client.
+     * 
+     * @param ws WebSocket connection.
+     * @param message JSON object to send.
+     */
     private send(ws: any, message: any) {
         if (ws.readyState === 1) { // OPEN
             try { ws.send(JSON.stringify(message)); } catch { /* ignore */ }
         }
     }
 
+    /**
+     * Shuts down the signaling server and closes all active peer connections.
+     */
     stopServer() {
         if (this.localWss) {
             this.log('Stopping signaling server');
@@ -234,6 +311,9 @@ export class LocalServerService {
         }
     }
 
+    /**
+     * Internal helper to notify registered observers about client list updates.
+     */
     private notifyClientsUpdated() {
         const clients = Array.from(this.connectedClients.values());
         this.log(`Peers Signalled and connected on signalling socket: ${clients.length} [${clients.join(', ')}]`);

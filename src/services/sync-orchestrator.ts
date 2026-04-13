@@ -1,0 +1,175 @@
+import { App, Events } from 'obsidian';
+import { decodeFrontiers, LoroDoc } from 'loro-crdt';
+import { LoroService } from './loro.service';
+import { logger } from './logger.service';
+import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState } from './interfaces';
+
+/**
+ * The 'Glue' class that orchestrates synchronization events between
+ * decoupled services (NoteBlob, ProviderManager, and LoroService).
+ */
+export class SyncOrchestrator {
+    constructor(
+        private app: App,
+        private events: Events,
+        private loro: LoroService,
+        private noteBlob: INoteBlobService,
+        private providerManager: IProviderManager,
+        private stateTracker: ISystemStateTracker
+    ) {
+        // Lightweight constructor
+    }
+
+    public initialize() {
+        this.setupEventListeners();
+    }
+
+    private setupEventListeners() {
+        // 1. Local Note Update -> Broadcast to Network
+        this.events.on('note:local-update', (nodeId: string, update: Uint8Array) => {
+            if (this.loro.isRemoteUpdate || this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
+            this.providerManager.broadcastNoteUpdate(nodeId, update);
+        });
+        
+        // --- Note Manifest Handshake ---
+
+        /**
+         * Handles a remote peer's note manifest.
+         * For each note in the manifest:
+         *   - If frontiers match → skip (already in sync).
+         *   - If hash matches but frontiers differ → skip merge (identical content, different history).
+         *   - If hash differs and frontiers differ → export missing delta and send via n-upd.
+         */
+        this.events.on('note:manifest-received', async (
+            manifest: Map<string, { hash: string, frontiers: Uint8Array }>,
+            peerId: string,
+            strategyId: string
+        ) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+
+            logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${manifest.size} entries)`);
+
+            for (const [nodeId, remoteMeta] of manifest) {
+                try {
+                    const localMeta = await this.noteBlob.getNoteMeta(nodeId);
+
+                    // Case 1: We don't have this note at all → request full state
+                    if (!localMeta) {
+                        const localDoc = await this.noteBlob.getDoc(nodeId);
+                        const strategy = this.providerManager.getStrategy(strategyId as any);
+                        if (strategy?.provider) {
+                            // Send our (empty) state so remote can export everything
+                            strategy.provider.broadcastNoteUpdate(nodeId, localDoc.export({ mode: 'update' }));
+                        }
+                        continue;
+                    }
+
+                    // Case 2: Frontiers match → fully in sync, skip
+                    if (this.frontiersEqual(localMeta.frontiers, remoteMeta.frontiers)) {
+                        continue;
+                    }
+
+                    // Case 3: Hash matches but frontiers differ → Adopt Frontiers (Snapshot Reset)
+                    if (localMeta.hash === remoteMeta.hash) {
+                        // Deterministic leader: lower peer_id sends the reset
+                        const localPeerId = this.loro.peerIdStr;
+                        if (localPeerId < peerId) {
+                            logger.info(`[SyncOrchestrator] Note ${nodeId}: hash match, sending canonical reset to ${peerId}`);
+                            const freshDoc = new LoroDoc();
+                            freshDoc.getText('text').update(
+                                (await this.noteBlob.getDoc(nodeId)).getText('text').toString()
+                            );
+                            freshDoc.commit();
+                            const snapshot = freshDoc.export({ mode: 'snapshot' });
+                            
+                            const strategy = this.providerManager.getStrategy(strategyId as any);
+                            if (strategy?.provider && typeof (strategy.provider as any).sendNoteResetTo === 'function') {
+                                (strategy.provider as any).sendNoteResetTo(nodeId, localMeta.hash, snapshot, peerId);
+                            }
+                        } else {
+                            logger.debug(`[SyncOrchestrator] Note ${nodeId}: hash match, waiting for reset from ${peerId}`);
+                        }
+                        continue;
+                    }
+
+                    // Case 4: Both differ → export delta and send
+                    logger.debug(`[SyncOrchestrator] Note ${nodeId}: diverged. Exporting delta for ${peerId}`);
+                    const localDoc = await this.noteBlob.getDoc(nodeId);
+                    const remoteFrontiers = decodeFrontiers(remoteMeta.frontiers);
+                    const remoteVV = localDoc.frontiersToVV(remoteFrontiers);
+                    const delta = localDoc.export({ mode: 'update', from: remoteVV });
+
+                    if (delta.byteLength > 0) {
+                        const strategy = this.providerManager.getStrategy(strategyId as any);
+                        if (strategy?.provider) {
+                            strategy.provider.broadcastNoteUpdate(nodeId, delta);
+                        }
+                    }
+                } catch (e) {
+                    logger.error(`[SyncOrchestrator] Manifest diff failed for note ${nodeId}`, e);
+                }
+            }
+        });
+
+        // 4. Loro CRDT Update -> Broadcast to Network
+        this.events.on('loro:local-update', (update: Uint8Array) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            
+            this.providerManager.broadcast(update);
+        });
+
+        // After a root doc sync completes, broadcast our note manifest
+        this.events.on('loro:sync-session-complete', async () => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+            const manifest = await this.noteBlob.buildManifest();
+            
+            // Map the storage meta to the broadcast wire format
+            const wireManifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
+            for (const [nodeId, meta] of manifest) {
+                wireManifest.set(nodeId, { hash: meta.hash, frontiers: meta.frontiers });
+            }
+            this.providerManager.broadcastNoteManifest(wireManifest);
+        });
+
+        /**
+         * Action listener for note snapshot reset.
+         * Received when a peer determines content is identical but frontiers differ.
+         * The receiver only applies the reset if their local hash still matches
+         * the resetHash, ensuring no local edits are lost.
+         */
+        this.events.on('note:reset-received', async (
+            nodeId: string, resetHash: string, snapshot: Uint8Array
+        ) => {
+            if (this.stateTracker.getState() < SystemState.READY) return;
+
+            try {
+                const currentMeta = await this.noteBlob.getNoteMeta(nodeId);
+
+                // Hash guard: reject if doc changed since the manifest that triggered this reset
+                if (!currentMeta || currentMeta.hash !== resetHash) {
+                    logger.debug(`[SyncOrchestrator] Rejecting reset for ${nodeId}: local content changed since manifest`);
+                    return;
+                }
+
+                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId}`);
+                await this.noteBlob.replaceDoc(nodeId, snapshot);
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to apply reset for note ${nodeId}`, e);
+            }
+        });
+    }
+
+    /**
+     * Compares two encoded frontier byte arrays for equality.
+     * @returns true if the frontiers represent the same CRDT state.
+     */
+    private frontiersEqual(a: Uint8Array, b: Uint8Array): boolean {
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if (a[i] !== b[i]) return false;
+        }
+        return true;
+    }
+}

@@ -112,28 +112,35 @@ export const joinRoom = strategy({
                     });
 
                     internalWs.addEventListener('close', () => {
-                        if (manualClose) return;
+                        if (manualClose) {
+                            logger.info('[Trystero Local] WebSocket closed (manual). Stopping reconnect loop.');
+                            return;
+                        }
                         socketProxy.readyState = 3; // CLOSED
-                        logger.info('[Trystero Local] WebSocket closed. Reconnecting...');
+                        logger.info(`[Trystero Local] WebSocket closed for ${url}. Reconnecting...`);
                         scheduleReconnect();
                     });
 
                     internalWs.addEventListener('error', (e) => {
-                        logger.error('[Trystero Local] WebSocket error', e);
-                        // Error usually leads to close
+                        if (!manualClose) {
+                            logger.error(`[Trystero Local] WebSocket error for ${url}`, e);
+                        }
                     });
 
                 } catch (e) {
-                    logger.error('[Trystero Local] Connection failed', e);
-                    scheduleReconnect();
+                    if (!manualClose) {
+                        logger.error(`[Trystero Local] Connection failed for ${url}`, e);
+                        scheduleReconnect();
+                    }
                 }
             };
 
             const scheduleReconnect = () => {
                 if (manualClose) return;
                 const timeout = Math.min(reconnectParams.delay * Math.pow(1.5, reconnectParams.attempts), reconnectParams.maxDelay);
-                logger.info(`[Trystero Local] Reconnecting in ${timeout}ms...`);
+                logger.debug(`[Trystero Local] Reconnecting to ${url} in ${timeout}ms...`);
                 setTimeout(() => {
+                    if (manualClose) return;
                     reconnectParams.attempts++;
                     connect();
                 }, timeout);
@@ -142,21 +149,14 @@ export const joinRoom = strategy({
             // Initial connect
             connect();
 
-            // Resolve immediately with our proxy? 
-            // Trystero waits for resolution before using the socket.
-            // We should ideally wait for the first 'open' but to support transparent auto-reconnect,
-            // we return the proxy. Trystero attaches listeners to it.
-            // When real socket opens, we trigger 'open'.
-
-            // Wait, does Trystero wait for 'open' event? 
-            // Looking at source: `socket.addEventListener('open', ...)`
-            // So yes, returning proxy immediately is fine.
             resolve(socketProxy);
         });
     },
 
     // 2. Subscribe to topics (root room topic and our own topic)
-    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, peerId: string | ((t: string, d: any) => void)) => void) => {
+    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, signalPeer: (targetTopic: string, signalData: any) => void) => void) => {
+
+        logger.debug(`[Trystero Local] Subscribing to topics: ${rootTopic}, ${selfTopic}`);
         // Send subscribe message
         const send = (msg: SignalMessage) => ws.send(JSON.stringify(msg));
 
@@ -167,29 +167,37 @@ export const joinRoom = strategy({
                 const msg = JSON.parse(event.data);
 
                 if (msg.type === 'publish' && msg.topic) {
-                    // Check if this message is relevant to our subscribed topics
                     if (msg.topic === rootTopic || msg.topic === selfTopic) {
-                        // Trystero expects onMessage(topic, data, sender)
-                        // where 'data' is the application payload (wrapped in msg.data)
-                        // and 'sender' is a function to reply to the sender (or the senderId in some contexts, but mostly reply func)
-                        // We use the 'data' property to avoid collision with our 'type'='publish'.
+                        // Ignore messages from ourselves (loopback filter)
+                        if (msg.sender === selfId) return;
+                        
+                        // Extra guard for announce messages that might contain our own ID in the data payload
+                        if (msg.data && msg.data.peerId === selfId) {
+                            logger.debug('[Trystero Local] Loopback announce detected in data payload, ignoring.');
+                            return;
+                        }
 
                         if (msg.data) {
-                            // Trystero expects onMessage(topic, data, signalPeer)
-                            // signalPeer is a function (topic, data) => void used to reply/signal back
+                            let finalData = msg.data;
+                            if (msg.data && typeof msg.data === 'object' && msg.data.__bin) {
+                                finalData = new Uint8Array(msg.data.data);
+                            }
 
-                            const signalPeer = (targetTopic: string, payload: any) => {
+                            // Trystero expects signalPeer to be a FUNCTION: (targetTopic, data) => void
+                            // It calls signalPeer(topic, data) to send WebRTC offer/answer back
+                            // to a specific peer's topic via the signaling server.
+                            const signalPeer = (targetTopic: string, signalData: any) => {
                                 if (ws.readyState === 1) {
                                     ws.send(JSON.stringify({
                                         type: 'publish',
                                         topic: targetTopic,
                                         sender: selfId,
-                                        data: payload
+                                        data: signalData
                                     }));
                                 }
                             };
 
-                            onMessage(msg.topic, msg.data, signalPeer);
+                            onMessage(msg.topic, finalData, signalPeer);
                         }
                     }
                 }
@@ -202,31 +210,29 @@ export const joinRoom = strategy({
 
         // Return unsubscribe function
         return () => {
-            logger.info(`[Trystero Local] Unsubscribing from topics: ${rootTopic}, ${selfTopic}`);
-            send({ type: 'unsubscribe', topics: [rootTopic, selfTopic] });
-            ws.removeEventListener('message', handler);
-            if (typeof ws.close === 'function') {
-                logger.info(`[Trystero Local] Forcing WebSocket close on unsubscribe.`);
-                ws.close();
+            logger.debug(`[Trystero Local] Unsubscribing from topics: ${rootTopic}, ${selfTopic}`);
+            if (ws.readyState === 1) {
+                try {
+                    send({ type: 'unsubscribe', topics: [rootTopic, selfTopic] });
+                } catch { }
             }
+            ws.removeEventListener('message', handler);
+            // DESIGN DECISION: We DO NOT close the socket here. 
+            // Trystero calls this when cleaning up topics, but the socket might be shared or needed for reconnection logic.
+            // The socket is only closed via socketProxy.close() or leave().
         };
     },
 
     // 3. Announce presence
-    announce: (ws: WebSocket, rootTopic: string) => {
-        // Trystero sends its own announce packet, usually? 
-        // No, 'announce' is called by Trystero to say "I am here".
-        // We should just broadcast a presence message?
-        // Actually, Trystero usually handles the payload logic if we just provide the channel.
-        // But here 'announce' is part of the strategy interface. 
-        // The default strategy sends a 'multicast' packet?
-        // Let's just do a simple publish to rootTopic.
-
+    // Trystero calls: announce(relay, rootTopic, selfTopic)
+    // The data must be a JSON string matching {peerId, offer?, answer?} shape,
+    // because strategy.js parses it via fromJson(msg) on line 119-120.
+    announce: (ws: WebSocket, rootTopic: string, selfTopic: string) => {
         ws.send(JSON.stringify({
             type: 'publish',
             topic: rootTopic,
             sender: selfId,
-            data: { type: 'announce', peerId: selfId }
+            data: { peerId: selfId }
         }));
     },
 
@@ -234,19 +240,23 @@ export const joinRoom = strategy({
     // 4. Publish message (Signaling)
     publish: (ws: WebSocket, topic: string, data: any) => {
         if (ws.readyState === 1) { // 1=OPEN
+            // Handle binary data for JSON relay
+            let finalData = data;
+            if (data instanceof Uint8Array) {
+                finalData = { __bin: true, data: Array.from(data) };
+            }
+
             ws.send(JSON.stringify({
                 type: 'publish',
                 topic: topic,
                 sender: selfId, // Include our selfId so receiver knows who sent it
-                data: data
+                data: finalData
             }));
         }
     },
 
     // 5. Leave room
     leave: (ws: WebSocket) => {
-        if (ws.readyState === WebSocket.OPEN) {
-            ws.close();
-        }
+        ws.close();
     }
 });

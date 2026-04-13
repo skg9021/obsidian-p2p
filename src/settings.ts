@@ -1,93 +1,9 @@
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
-import P2PSyncPlugin from './main';
+import type P2PSyncPlugin from './main';
 import { logger } from './services/logger.service';
-import { QRCodeModal, QRScannerModal, ManualConnectModal } from './ui/qr-modals';
+import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
 
-export interface P2PSettings {
-    deviceName: string;
-    secretKey: string;
-    discoveryServer: string;
-    mqttUsername: string;
-    mqttPassword: string;
-    iceServersJSON: string;
-    enableLocalSync: boolean;
-    localSyncPort: number;
-    discoveredLocalAddress: string | null;
-    isPrimaryHost: boolean;
-    enableQRCodeSetup: boolean;
-    enableDebugLogs: boolean;
-    debugLevel: 'info' | 'debug' | 'trace';
-    enableMqttDiscovery: boolean;
-    userColor: string;
-
-    // Mailbox Backend (mutually exclusive: only one active at a time)
-    mailboxBackend: 'none' | 'firebase' | 'redis';
-
-    // Firebase credentials (used when mailboxBackend === 'firebase')
-    firebaseApiKey: string;
-    firebaseProjectId: string;
-    firebaseAppId: string;
-    firebaseAuthDomain: string;
-
-    // Redis credentials (used when mailboxBackend === 'redis')
-    redisUrl: string;
-    redisToken: string;
-
-    // S3 Settings
-    enableS3Sync: boolean;
-    enableHumanReadableSnapshots: boolean;
-    s3Endpoint: string;
-    s3Region: string;
-    s3AccessKeyId: string;
-    s3SecretAccessKey: string;
-    s3BucketName: string;
-
-    trashRetentionDays: number;
-    snapshotIntervalMinutes: number;
-}
-
-export const DEFAULT_SETTINGS: P2PSettings = {
-    deviceName: 'Obsidian-Device-' + Math.floor(Math.random() * 1000),
-    secretKey: 'my-secret-key',
-    discoveryServer: 'wss://test.mosquitto.org:8081/mqtt',
-    mqttUsername: '',
-    mqttPassword: '',
-    iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
-    enableLocalSync: false,
-    localSyncPort: 8080,
-    discoveredLocalAddress: null,
-    isPrimaryHost: false,
-    enableQRCodeSetup: false,
-    enableDebugLogs: false,
-    debugLevel: 'info',
-    enableMqttDiscovery: false,
-    userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
-
-    // Mailbox Backend
-    mailboxBackend: 'none',
-
-    // Firebase credentials
-    firebaseApiKey: '',
-    firebaseProjectId: '',
-    firebaseAppId: '',
-    firebaseAuthDomain: '',
-
-    // Redis credentials
-    redisUrl: '',
-    redisToken: '',
-
-    // S3 Settings
-    enableS3Sync: false,
-    enableHumanReadableSnapshots: false,
-    s3Endpoint: 'https://s3.us-west-004.backblazeb2.com',
-    s3Region: 'us-west-004',
-    s3AccessKeyId: '',
-    s3SecretAccessKey: '',
-    s3BucketName: '',
-
-    trashRetentionDays: 30,
-    snapshotIntervalMinutes: 30
-}
+export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
 
 export class P2PSyncSettingTab extends PluginSettingTab {
     plugin: P2PSyncPlugin;
@@ -141,7 +57,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         selfHeader.createEl('span', { text: 'You (This Device)', cls: 'self-peer-title' })
             .style.fontWeight = 'bold';
 
-        const myAwareness = this.plugin.yjsService.awareness.getLocalState();
+        const myAwareness = (this.plugin.loroService && this.plugin.loroService.doc) ? (this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any) : {};
         if (myAwareness?.isHost) {
             this.renderBadge(selfHeader, '👑 Server', true);
         }
@@ -158,7 +74,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
 
         // --- Render Other Peers ---
-        const peers = this.plugin.connectedClients;
+        const peers = (this.plugin.providerManager) ? this.plugin.providerManager.getPeers() : [];
         logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
             container.createEl('p', { text: 'No peers connected.' });
@@ -199,14 +115,14 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     reqBtn.style.padding = '2px 8px';
                     reqBtn.style.fontSize = '0.8em';
                     reqBtn.onclick = () => {
-                        this.plugin.requestConfigFromPeer(p.clientId);
+                        this.plugin.requestConfigFromPeer(p.id);
                     };
 
                     const shareBtn = actions.createEl('button', { text: '📤 Share Config' });
                     shareBtn.style.padding = '2px 8px';
                     shareBtn.style.fontSize = '0.8em';
                     shareBtn.onclick = () => {
-                        this.plugin.shareConfigWithPeer(p.clientId);
+                        this.plugin.shareConfigWithPeer(p.id);
                     };
                 });
             };
@@ -233,8 +149,11 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.deviceName = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.yjsService) {
-                        this.plugin.yjsService.awareness.setLocalStateField('name', value);
+                    if (this.plugin.loroService && this.plugin.loroService.doc) {
+                        try {
+                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
+                            this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, name: value });
+                        } catch (e) { }
                     }
                 }));
 
@@ -250,6 +169,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 }));
 
         new Setting(containerEl)
+            .setName('Max Sync File Size (MB)')
+            .setDesc('Files larger than this limit will not be indexed or synced. Prevents main-thread lag with large media.')
+            .addText(text => text
+                .setPlaceholder('10')
+                .setValue(String(this.plugin.settings.maxSyncFileSize))
+                .onChange(async (value) => {
+                    this.plugin.settings.maxSyncFileSize = Number(value) || 10;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(containerEl)
             .setName('User Color')
             .setDesc('Color used for your live cursor')
             .addColorPicker(color => color
@@ -257,10 +187,25 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.userColor = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.yjsService) {
-                        this.plugin.yjsService.awareness.setLocalStateField('color', value);
+                    if (this.plugin.loroService && this.plugin.loroService.doc) {
+                        try {
+                            const current = this.plugin.loroService.ephemeral.get(this.plugin.loroService.doc.peerIdStr) as any;
+                            this.plugin.loroService.ephemeral.set(this.plugin.loroService.doc.peerIdStr, { ...current, color: value });
+                        } catch (e) { }
                     }
                 }));
+
+        new Setting(containerEl)
+            .setName('Sync Delta Frequency (ms)')
+            .setDesc('How often to broadcast changes to peers. Lower is faster but more network intensive. Default: 1000ms.')
+            .addSlider(slider => slider
+                .setLimits(500, 5000, 100)
+                .setValue(this.plugin.settings.syncDeltaFrequency)
+                .onChange(async (value) => {
+                    this.plugin.settings.syncDeltaFrequency = value;
+                    await this.plugin.saveSettings();
+                })
+            );
 
         // ─── Local Network ───────────────────────────────────────
         containerEl.createEl('h3', { text: 'Local Network' });
@@ -296,13 +241,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .setName('Host IP Address')
                         .setDesc('Loading your local IP address...');
 
-                    this.plugin.localServerService.getLocalIPs().then(ips => {
-                        if (ips.length > 0) {
-                            ipSetting.setDesc(`${ips.join(', ')}`);
-                        } else {
-                            ipSetting.setDesc('Could not detect local IP.');
-                        }
-                    });
+                    if (this.plugin.localServer) {
+                        this.plugin.localServer.getLocalIPs().then(ips => {
+                            if (ips.length > 0) {
+                                ipSetting.setDesc(`${ips.join(', ')}`);
+                            } else {
+                                ipSetting.setDesc('Could not detect local IP.');
+                            }
+                        });
+                    } else {
+                        ipSetting.setDesc('Local Server not initialized.');
+                    }
 
                     new Setting(containerEl)
                         .setName('Sync Port')
@@ -325,34 +274,39 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 noteEl.innerHTML = '<strong>Note:</strong> Automatic LAN Discovery is not supported on mobile. Please use <strong>Connect Manually</strong> or <strong>Scan QR</strong> to join a Desktop Host.';
             }
 
-            new Setting(containerEl)
-                .setName('Connect Manually')
-                .setDesc('Manually connect to a host using an IP and Port')
-                .addButton(button => button
-                    .setButtonText('Enter IP')
-                    .onClick(() => {
-                        new ManualConnectModal(this.app, this.plugin).open();
-                    }));
+            if (ENABLE_QR_FUNCTIONALITY) {
+                new Setting(containerEl)
+                    .setName('Connect Manually')
+                    .setDesc('Manually connect to a host using an IP and Port')
+                    .addButton(button => button
+                        .setButtonText('Enter IP')
+                        .onClick(async () => {
+                            const { ManualConnectModal } = await import('./ui/qr-modals');
+                            new ManualConnectModal(this.app, this.plugin).open();
+                        }));
 
-            if (!Platform.isMobile) {
-                new Setting(containerEl)
-                    .setName('Show Connection QR Code')
-                    .setDesc('Display a QR code for mobile devices to quickly connect to this desktop')
-                    .addButton(button => button
-                        .setButtonText('Show QR')
-                        .onClick(() => {
-                            new QRCodeModal(this.app, this.plugin).open();
-                        }));
-            } else {
-                new Setting(containerEl)
-                    .setName('Scan Connection QR Code')
-                    .setDesc('Scan a desktop QR code to instantly connect')
-                    .addButton(button => button
-                        .setButtonText('Scan QR')
-                        .setCta()
-                        .onClick(() => {
-                            new QRScannerModal(this.app, this.plugin).open();
-                        }));
+                if (!Platform.isMobile) {
+                    new Setting(containerEl)
+                        .setName('Show Connection QR Code')
+                        .setDesc('Display a QR code for mobile devices to quickly connect to this desktop')
+                        .addButton(button => button
+                            .setButtonText('Show QR')
+                            .onClick(async () => {
+                                const { QRCodeModal } = await import('./ui/qr-modals');
+                                new QRCodeModal(this.app, this.plugin).open();
+                            }));
+                } else {
+                    new Setting(containerEl)
+                        .setName('Scan Connection QR Code')
+                        .setDesc('Scan a desktop QR code to instantly connect')
+                        .addButton(button => button
+                            .setButtonText('Scan QR')
+                            .setCta()
+                            .onClick(async () => {
+                                const { QRScannerModal } = await import('./ui/qr-modals');
+                                new QRScannerModal(this.app, this.plugin).open();
+                            }));
+                }
             }
         }
 
@@ -371,7 +325,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (value) {
                         await this.plugin.reloadMqttStrategy();
                     } else {
-                        this.plugin.yjsService.providerManager.disconnectStrategy('mqtt');
+                        await this.plugin.providerManager.disconnectStrategy('mqtt');
                     }
                     this.display();
                 }));
@@ -608,10 +562,34 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (!isNaN(parsed)) {
                         this.plugin.settings.snapshotIntervalMinutes = parsed;
                         await this.plugin.saveSettingsDebounced();
-                        if (this.plugin.s3SyncService) {
-                            await this.plugin.s3SyncService.reconfigure();
+                        if (this.plugin.s3Sync) {
+                            await this.plugin.s3Sync.reconfigure();
                         }
                     }
+        }));
+
+        containerEl.createEl('h3', { text: 'MD Offloading & Performance' });
+
+        new Setting(containerEl)
+            .setName('High Availability (Aggressive Replication)')
+            .setDesc('Background-download all note blobs even if not opened. Ensures durability if S3 is not used.')
+            .addToggle(toggle => toggle
+                .setValue(this.plugin.settings.enableAggressiveReplication)
+                .onChange(async (value) => {
+                    this.plugin.settings.enableAggressiveReplication = value;
+                    await this.plugin.saveSettingsDebounced();
+                }));
+
+        new Setting(containerEl)
+            .setName('Max Note Docs in RAM')
+            .setDesc('Limits how many active Loro history objects are kept in memory (LRU). Prevents RAM bloat.')
+            .addSlider(slider => slider
+                .setLimits(1, 50, 1)
+                .setValue(this.plugin.settings.maxLruNoteDocs)
+                .setDynamicTooltip()
+                .onChange(async (value) => {
+                    this.plugin.settings.maxLruNoteDocs = value;
+                    await this.plugin.saveSettingsDebounced();
                 }));
 
         // ─── S3/B2 Warm Layer Settings ───────────────────────────
@@ -625,8 +603,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onChange(async (value) => {
                     this.plugin.settings.enableS3Sync = value;
                     await this.plugin.saveSettingsDebounced();
-                    if (this.plugin.s3SyncService) {
-                        await this.plugin.s3SyncService.reconfigure();
+                    if (this.plugin.s3Sync) {
+                        await this.plugin.s3Sync.reconfigure();
                     }
                     this.display();
                 }));
@@ -791,10 +769,10 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .onClick(async () => {
                     button.setButtonText('Pushing...').setDisabled(true);
                     try {
-                        if (!this.plugin.s3SyncService) {
+                        if (!this.plugin.s3Sync) {
                             throw new Error('S3 Sync Service is not initialized. Enable S3 Sync and reload.');
                         }
-                        await this.plugin.s3SyncService.performPeriodicSnapshot(true);
+                        await this.plugin.s3Sync.performPeriodicSnapshot(true);
                         new Notice('S3 snapshot pushed successfully! ✅');
                     } catch (e: any) {
                         new Notice(`S3 Push Error: ${e.message}`);
@@ -811,11 +789,11 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         // ─── Debug & Advanced ────────────────────────────────────
         containerEl.createEl('h3', { text: 'Debug & Advanced' });
 
-        // Client ID (Yjs awareness ID) — read-only
-        const clientId = this.plugin.yjsService?.ydoc?.clientID;
+        // Client ID (Loro Peer ID) — read-only
+        const clientId = this.plugin.loroService?.doc?.peerIdStr;
         new Setting(containerEl)
             .setName('Client ID')
-            .setDesc('Yjs awareness client ID (unique per session)')
+            .setDesc('Loro CRDT peer ID (unique per session)')
             .addText(text => {
                 text.setValue(clientId != null ? String(clientId) : 'N/A')
                     .setDisabled(true);
@@ -870,7 +848,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             .addButton(button => button
                 .setButtonText('Reconnect')
                 .onClick(() => {
-                    this.plugin.connect();
+                    this.plugin.initializeP2P();
                     new Notice('Reconnecting...');
                 }));
     }

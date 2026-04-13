@@ -1,0 +1,50 @@
+name: CI Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Compute Loro WASM hash
+        id: loro-wasm
+        run: |
+          WASM_HASH=$(sha256sum node_modules/loro-crdt/bundler/loro_wasm_bg.wasm | cut -d' ' -f1)
+          echo "hash=$WASM_HASH" >> $GITHUB_OUTPUT
+          echo "Loro WASM hash: $WASM_HASH"
+
+      - name: Cache Loro WASM
+        uses: actions/cache@v4
+        with:
+          path: .cache/loro-wasm
+          key: ${{ runner.os }}-loro-wasm-${{ steps.loro-wasm.outputs.hash }}
+
+      - name: Build and Test
+        run: |
+          npm run build
+          npm run test
+
+      - name: Verify Cache Contents
+        run: |
+          echo "Checking .cache/loro-wasm..."
+          if [ -d ".cache/loro-wasm" ]; then
+            ls -lh .cache/loro-wasm
+          else
+            echo "Directory .cache/loro-wasm DOES NOT EXIST"
+          fi
+          echo "Lockfile hash: ${{ hashFiles('package-lock.json') }}"

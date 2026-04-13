@@ -1,7 +1,9 @@
-import { Platform } from 'obsidian';
+import { App, Platform } from 'obsidian';
 import { LANDiscoveryService, DiscoveryPeerInfo } from './lan-discovery.service';
 import { logger } from './logger.service';
 import P2PSyncPlugin from '../main';
+import { LoroService } from './loro.service';
+import { ProviderManager } from './provider-manager.service';
 
 /**
  * Handles the leader election for the local network strategy to determine
@@ -11,8 +13,17 @@ export class LocalNetworkHostElectionService {
     public lanDiscoveryService: LANDiscoveryService;
     public isLocalHost: boolean = false;
     private leaderElectionTimeout: number | null = null;
+    private app: App;
+    private settings: any;
+    private initialized = false;
 
-    constructor(private plugin: P2PSyncPlugin) {
+    constructor(
+        private plugin: P2PSyncPlugin, 
+        private loro: LoroService,
+        private providerManager: ProviderManager
+    ) {
+        this.app = plugin.app;
+        this.settings = plugin.settings;
         this.lanDiscoveryService = new LANDiscoveryService();
         this.lanDiscoveryService.on('discover', (peerInfo: DiscoveryPeerInfo) => {
             this.handleDiscoveredHost(peerInfo);
@@ -22,15 +33,23 @@ export class LocalNetworkHostElectionService {
         });
     }
 
+    public async initialize() {
+        if (this.initialized) return;
+        this.initialized = true;
+        await this.startElection();
+    }
+
     public stop() {
         this.cancelLeaderElection();
         this.lanDiscoveryService.stop();
         this.isLocalHost = false;
+        this.settings.discoveredLocalAddress = null;
 
-        // Update awareness
-        this.plugin.localServerService.getLocalIPs().then(ips => {
-            this.plugin.yjsService.setLocalNetworkMetadata(ips, false);
-        });
+        this.loro.setLocalNetworkMetadata([], false);
+    }
+
+    public destroy() {
+        this.stop();
     }
 
     private cancelLeaderElection() {
@@ -41,42 +60,37 @@ export class LocalNetworkHostElectionService {
     }
 
     public async startElection() {
-        const roomName = await this.plugin.getRoomName();
+        const roomName = this.settings.secretKey || 'default-room';
         this.cancelLeaderElection();
         this.isLocalHost = false;
 
-        // Stop current discovery
         this.lanDiscoveryService.stop();
 
         if (Platform.isMobile) {
             logger.info('Mobile device: Establishing connection as Local Client...');
-
-            // Connect to fallback if available (e.g. static IP or last known)
-            if (this.plugin.settings.discoveredLocalAddress) {
-                this.connectLocalClient(this.plugin.settings.discoveredLocalAddress, roomName);
+            if (this.settings.discoveredLocalAddress) {
+                this.connectLocalClient(this.settings.discoveredLocalAddress, roomName);
             }
         } else {
-            // Desktop: Check if we are forced to be the Host
-            if (this.plugin.settings.isPrimaryHost) {
+            // Desktop: Clear stale discovery address to prevent premature connections
+            this.settings.discoveredLocalAddress = null;
+            
+            if (this.settings.isPrimaryHost) {
                 logger.info('Desktop device: Forcing promotion to Host due to manual override...');
                 this.promoteToHost(roomName);
             } else {
-                // Smart Auto-Host (Leader Election)
                 logger.info('Desktop device: Initiating LAN Discovery Leader Election...');
                 this.lanDiscoveryService.startListening();
 
-                // Wait 3 seconds to see if a host already exists
                 this.leaderElectionTimeout = window.setTimeout(() => {
                     this.leaderElectionTimeout = null;
                     const peers = this.lanDiscoveryService.getDiscoveredPeers();
 
                     if (peers.length > 0) {
-                        // Host found, behave as Client
-                        const host = peers[0]; // Take the first one for simplicity, or we could pick lowest deviceId
+                        const host = peers[0];
                         logger.info(`Found existing host ${host.name} (${host.deviceId}). Acting as Client.`);
                         this.connectToDiscoveredHost(host, roomName);
                     } else {
-                        // No host found, promote to Host
                         this.promoteToHost(roomName);
                     }
                 }, 3000);
@@ -89,29 +103,28 @@ export class LocalNetworkHostElectionService {
         this.isLocalHost = true;
 
         try {
-            this.plugin.settings.localSyncPort = this.plugin.settings.localSyncPort || 8080;
-            const targetPort = this.plugin.settings.localSyncPort;
-
-            const ips = await this.plugin.localServerService.getLocalIPs();
+            // Ensure no stale local connections before promoting
+            this.providerManager.disconnectStrategy('local');
+            
+            const targetPort = this.settings.localSyncPort || 3030;
+            const ips = await this.plugin.localServer.getLocalIPs();
             const ipDisplay = ips.length > 0 ? ips[0] : 'localhost';
-            this.plugin.settings.discoveredLocalAddress = `ws://${ipDisplay}:${targetPort}`;
+            
+            // Loopback is more reliable for connecting to our OWN server
+            this.settings.discoveredLocalAddress = `ws://localhost:${targetPort}`;
 
-            await this.plugin.localServerService.startServer();
+            await this.plugin.localServer.startServer();
             logger.info(`Local signaling server started on port ${targetPort}`);
 
-            // Start broadcasting our presence
             this.lanDiscoveryService.startBroadcasting({
-                deviceId: this.plugin.yjsService.ydoc.clientID.toString(), // or an actual UUID if maintained
-                name: this.plugin.settings.deviceName,
-                ip: null, // Let the service fill this or receiver determine it
+                deviceId: this.loro.peerId,
+                name: this.settings.deviceName,
+                ip: null,
                 port: targetPort
             });
 
-            // Update awareness to mark us as host
-            this.plugin.yjsService.setLocalNetworkMetadata(ips, true, targetPort);
-
-            // Connect our own strategy to the local server
-            await this.plugin.yjsService.providerManager.connectStrategy('local', roomName, this.plugin.settings);
+            this.loro.setLocalNetworkMetadata(ips, true, targetPort);
+            await this.providerManager.connectStrategy('local', roomName, this.settings);
 
         } catch (e) {
             logger.error('Failed to promote to Host', e);
@@ -124,81 +137,58 @@ export class LocalNetworkHostElectionService {
 
         const url = `ws://${host.ip}:${host.port}`;
         logger.info(`Connecting to discovered host at ${url}`);
-        this.plugin.settings.discoveredLocalAddress = url;
+        this.settings.discoveredLocalAddress = url;
         this.connectLocalClient(url, roomName);
     }
 
-    private async checkConnection(url: string): Promise<boolean> {
-        return new Promise((resolve) => {
-            try {
-                const socket = new WebSocket(url);
-                socket.onopen = () => { socket.close(); resolve(true); };
-                socket.onerror = () => { resolve(false); };
-            } catch (e) {
-                resolve(false);
-            }
-        });
-    }
-
     public async connectLocalClient(url: string, roomName: string) {
-        this.checkConnection(url).then(async (canConnect: boolean) => {
-            if (!canConnect) {
-                logger.info(`Connection check to ${url} failed. Scheduling reconnect...`);
-                this.plugin.scheduleReconnect(roomName);
-            } else {
-                this.plugin.clientReconnectAttempts = 0;
-                await this.plugin.yjsService.providerManager.connectStrategy('local', roomName, this.plugin.settings);
-            }
-        });
+        // Simple manual connect via ProviderManager
+        await this.providerManager.connectStrategy('local', roomName, this.settings);
     }
 
     private async handleDiscoveredHost(host: DiscoveryPeerInfo) {
-        if (!this.plugin.settings.enableLocalSync) return;
+        if (!this.settings.enableLocalSync) return;
+
+        // Don't flip-flop if we are already connected to this EXACT host
+        if (!this.isLocalHost && this.settings.discoveredLocalAddress === `ws://${host.ip}:${host.port}`) {
+            return;
+        }
 
         if (this.isLocalHost) {
-            // Split-brain detection
-            const myId = this.plugin.yjsService.ydoc.clientID.toString();
-            // Tie breaker: If we are forced as primary, never step down.
-            if (this.plugin.settings.isPrimaryHost) {
+            const myId = this.loro.peerId;
+            if (this.settings.isPrimaryHost) {
                 logger.info(`[Split-Brain] Another host detected, but we are manually forced as Host. Remaining Host.`);
             } else if (host.deviceId < myId) {
-                logger.info(`[Split-Brain] Another host with lower deviceID (${host.deviceId} < ${myId}) detected. Stepping down.`);
-                this.plugin.localServerService.stopServer();
+                logger.info(`[Split-Brain] Another host with lower deviceID detected. Stepping down.`);
+                this.plugin.localServer.stopServer();
                 this.lanDiscoveryService.stopBroadcasting();
                 this.lanDiscoveryService.startListening();
                 this.isLocalHost = false;
 
-                // Update awareness
-                const ips = await this.plugin.localServerService.getLocalIPs();
-                this.plugin.yjsService.setLocalNetworkMetadata(ips, false);
+                this.loro.setLocalNetworkMetadata([], false);
 
-                const roomName = await this.plugin.getRoomName();
-                this.plugin.yjsService.providerManager.disconnectStrategy('local');
+                const roomName = this.settings.secretKey || 'default-room';
+                this.providerManager.disconnectStrategy('local');
                 this.connectToDiscoveredHost(host, roomName);
-            } else {
-                logger.info(`[Split-Brain] Another host with higher deviceID detected. Remaining Host.`);
             }
         } else if (!this.leaderElectionTimeout) {
-            // We are a client and discovered a host. Connect to it (if not already connected to it).
             const url = `ws://${host.ip}:${host.port}`;
-            if (this.plugin.settings.discoveredLocalAddress !== url) {
-                const roomName = await this.plugin.getRoomName();
-                this.plugin.yjsService.providerManager.disconnectStrategy('local');
+            if (this.settings.discoveredLocalAddress !== url) {
+                logger.info(`[LeaderElection] New Host discovered via UDP: ${url}. Switching...`);
+                const roomName = this.settings.secretKey || 'default-room';
+                this.providerManager.disconnectStrategy('local');
                 this.connectToDiscoveredHost(host, roomName);
             }
         }
     }
 
     private async handleLostHost(host: DiscoveryPeerInfo) {
-        if (!this.plugin.settings.enableLocalSync) return;
+        if (!this.settings.enableLocalSync) return;
 
         const hostUrl = `ws://${host.ip}:${host.port}`;
-        // If we were connected to this host as a client, see if we need to take over
-        if (!this.isLocalHost && this.plugin.settings.discoveredLocalAddress === hostUrl) {
-            logger.info(`Host ${host.name} (${hostUrl}) lost UDP heartbeat.`);
-            this.plugin.yjsService.providerManager.disconnectStrategy('local');
-
-            // Re-evaluate our role based on Primary Host flag, instead of blindly triggering a timeout election
+        if (!this.isLocalHost && this.settings.discoveredLocalAddress === hostUrl) {
+            logger.info(`Host ${host.name} lost UDP heartbeat.`);
+            this.providerManager.disconnectStrategy('local');
             this.startElection();
         }
     }

@@ -5,6 +5,9 @@ import process from "process";
 import builtins from "builtin-modules";
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
+import esbuildSvelte from "esbuild-svelte";
+import { sveltePreprocess } from "svelte-preprocess";
 
 const banner =
     `/*
@@ -15,17 +18,120 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = (process.argv[2] === "production");
 
-// Plugin to copy styles.css from src to root
+// Plugin to copy styles.css from src to root and concatenate with Svelte output
 const copyStylesPlugin = {
     name: 'copy-styles',
     setup(build) {
         build.onEnd(() => {
             try {
-                fs.copyFileSync('src/styles.css', 'styles.css');
-                console.log('Copied src/styles.css to styles.css');
+                let combinedCss = '';
+                // 1. Add our theme variables and typography
+                if (fs.existsSync('src/styles.css')) {
+                    combinedCss += fs.readFileSync('src/styles.css', 'utf8');
+                }
+                // 2. Add Svelte extracted component styles
+                if (fs.existsSync('main.css')) {
+                    combinedCss += '\n\n/* Svelte Component Styles */\n' + fs.readFileSync('main.css', 'utf8');
+                    // We can delete the intermediate main.css to keep root clean
+                    fs.unlinkSync('main.css');
+                }
+                
+                fs.writeFileSync('styles.css', combinedCss);
+                console.log('Merged styles to styles.css');
             } catch (e) {
-                console.error('Failed to copy styles.css:', e);
+                console.error('Failed to copy/merge styles.css:', e);
             }
+        });
+    },
+};
+
+// Plugin to optimize Loro WASM and inline as base64
+const loroOptimizedBase64Plugin = {
+    name: 'loro-optimized-base64',
+    setup(build) {
+        build.onResolve({ filter: /^loro-crdt$/ }, (args) => {
+            return { path: path.resolve('node_modules/loro-crdt/base64/index.js'), namespace: 'loro-optimized' };
+        });
+
+        build.onLoad({ filter: /.*/, namespace: 'loro-optimized' }, async (args) => {
+            const wasmSourcePath = path.resolve('node_modules/loro-crdt/bundler/loro_wasm_bg.wasm');
+            const cacheDir = path.resolve('.cache/loro-wasm');
+            
+            if (!fs.existsSync(cacheDir)) {
+                fs.mkdirSync(cacheDir, { recursive: true });
+            }
+
+            const wasmSourceBuffer = fs.readFileSync(wasmSourcePath);
+            const hash = crypto.createHash('sha256').update(wasmSourceBuffer).digest('hex');
+            const cachedWasmPath = path.join(cacheDir, `optimized-${hash}.wasm`);
+
+            let wasmBase64;
+            
+            if (prod) {
+                if (fs.existsSync(cachedWasmPath)) {
+                    console.log(`--- Using cached Loro WASM (${hash.slice(0, 8)}) ---`);
+                    wasmBase64 = fs.readFileSync(cachedWasmPath).toString('base64');
+                } else {
+                    console.log('--- Optimizing Loro WASM with wasm-opt -Oz ---');
+                    const { execSync } = require('child_process');
+                    const tempOptimizedPath = path.resolve('temp_loro_optimized.wasm');
+                    try {
+                        execSync(`npx wasm-opt -Oz "${wasmSourcePath}" -o "${tempOptimizedPath}"`);
+                        const wasmBuffer = fs.readFileSync(tempOptimizedPath);
+                        fs.writeFileSync(cachedWasmPath, wasmBuffer);
+                        wasmBase64 = wasmBuffer.toString('base64');
+                        try { fs.unlinkSync(tempOptimizedPath); } catch (e) {}
+                    } catch (e) {
+                        console.error('wasm-opt failed, falling back to original WASM:', e);
+                        wasmBase64 = wasmSourceBuffer.toString('base64');
+                    }
+                }
+            } else {
+                // In dev, use original for speed
+                wasmBase64 = wasmSourceBuffer.toString('base64');
+            }
+
+            let contents = fs.readFileSync(args.path, 'utf8');
+            
+            // 1. Replace the optimized WASM base64 string
+            const startMarker = "'AGFzbV";
+            const startIndex = contents.indexOf(startMarker);
+            if (startIndex !== -1) {
+                const endIndex = contents.indexOf("'", startIndex + 1);
+                if (endIndex !== -1) {
+                    contents = contents.slice(0, startIndex + 1) + wasmBase64 + contents.slice(endIndex);
+                }
+            }
+
+            // 2. Wrap top-level await block into an exported async function
+            // The block starts around 'if (wasmModuleOrExports && wasmModuleOrExports.__wbindgen_start) {'
+            // and ends before the first JSDoc comment '/**'
+            const awaitBlockStart = 'if (wasmModuleOrExports && wasmModuleOrExports.__wbindgen_start) {';
+            const awaitBlockEndMarker = '/**';
+            
+            const awaitStartIndex = contents.indexOf(awaitBlockStart);
+            const awaitEndIndex = contents.indexOf(awaitBlockEndMarker, awaitStartIndex);
+            
+            if (awaitStartIndex !== -1 && awaitEndIndex !== -1) {
+                const blockContent = contents.slice(awaitStartIndex, awaitEndIndex).trim();
+                const wrappedBlock = `async function __initializeLoroWasm() {\n  ${blockContent}\n}\nmodule.exports.initLoro = __initializeLoroWasm;`;
+                contents = contents.slice(0, awaitStartIndex) + wrappedBlock + '\n\n' + contents.slice(awaitEndIndex);
+            }
+
+            // 3. Transform ESM exports to CommonJS
+            // The file ends with 'export { ... };'
+            const exportMatch = contents.match(/export\s+\{([^}]+)\};/);
+            if (exportMatch) {
+                const exports = exportMatch[1].trim();
+                const cjsExports = `module.exports = { ...module.exports, ${exports} };`;
+                contents = contents.replace(exportMatch[0], cjsExports);
+            }
+            
+            return {
+                contents,
+                loader: 'js',
+                resolveDir: path.dirname(args.path)
+            };
         });
     },
 };
@@ -62,19 +168,26 @@ const context = await esbuild.context({
         "@codemirror/view",
         ...builtins],
     format: "cjs",
-    target: "es2020",
+    target: "es2022",
     logLevel: "info",
-    sourcemap: prod ? false : "inline",
+    sourcemap: "inline",
     treeShaking: true,
+    minify: false,
     outfile: "main.js",
     plugins: [
+        esbuildSvelte({
+            compilerOptions: { css: "external" },
+            preprocess: sveltePreprocess(),
+            onwarn: (warning, handler) => {
+                if (warning.code.includes('a11y')) return;
+                handler(warning);
+            }
+        }),
         copyStylesPlugin,
+        loroOptimizedBase64Plugin,
         {
             name: 'ws-node-resolution',
             setup(build) {
-                // Force 'ws' to resolve to index.js instead of browser.js
-                // We mark it as NOT external so it gets bundled, but we must use the correct file.
-                // Since this runs in node environment for build, we can use require.resolve
                 const wsPath = require('path').resolve('node_modules/ws/index.js');
                 build.onResolve({ filter: /^ws$/ }, (args) => {
                     return { path: wsPath };
@@ -82,48 +195,18 @@ const context = await esbuild.context({
             },
         },
         {
-            name: 'y-webrtc-trystero-resolution',
-            setup(build) {
-                // The git install of @winstonfassett/y-webrtc-trystero has no dist/ dir,
-                // so resolve to the source file directly
-                const srcPath = require('path').resolve('node_modules/@winstonfassett/y-webrtc-trystero/src/y-webrtc-trystero.js');
-                build.onResolve({ filter: /^@winstonfassett\/y-webrtc-trystero$/ }, () => {
-                    return { path: srcPath };
-                });
-            },
-        },
-        {
             name: 'trystero-mqtt-patch',
             setup(build) {
-                // Use patched mqtt.js that passes credentials directly to mqtt.connect()
-                // instead of relying on URL credential parsing
                 const patchedPath = require('path').resolve('src/mqtt-patched.ts');
                 build.onResolve({ filter: /^trystero\/mqtt$/ }, () => {
                     return { path: patchedPath };
                 });
-                // Resolve trystero internal modules needed by our patched mqtt.js
                 build.onResolve({ filter: /^trystero\/src\/strategy\.js$/ }, () => {
                     return { path: require('path').resolve('node_modules/trystero/src/strategy.js') };
                 });
                 build.onResolve({ filter: /^trystero\/src\/utils\.js$/ }, () => {
                     return { path: require('path').resolve('node_modules/trystero/src/utils.js') };
                 });
-            },
-        },
-        {
-            name: 'deduplicate-yjs',
-            setup(build) {
-                // Force all imports of yjs, y-protocols, and lib0 to resolve to
-                // the same copy, preventing "Yjs was already imported" warnings
-                const yjsPath = require.resolve('yjs');
-                const yProtocolsSyncPath = require.resolve('y-protocols/sync');
-                const yProtocolsAwarenessPath = require.resolve('y-protocols/awareness');
-                const yProtocolsAuthPath = require.resolve('y-protocols/auth');
-
-                build.onResolve({ filter: /^yjs$/ }, () => ({ path: yjsPath }));
-                build.onResolve({ filter: /^y-protocols\/sync$/ }, () => ({ path: yProtocolsSyncPath }));
-                build.onResolve({ filter: /^y-protocols\/awareness$/ }, () => ({ path: yProtocolsAwarenessPath }));
-                build.onResolve({ filter: /^y-protocols\/auth$/ }, () => ({ path: yProtocolsAuthPath }));
             },
         }
     ],

@@ -1,0 +1,169 @@
+import { LoroDoc, LoroTree, EphemeralStore, LoroMap } from 'loro-crdt';
+import { logger } from '../logger.service';
+import { ILoroCore } from '../interfaces';
+
+/**
+ * LoroCore: Manages the lifecycle of the primary Loro document and its
+ * internal root containers (Tree, Map, Ephemeral).
+ */
+export class LoroCore implements ILoroCore {
+    public doc!: LoroDoc;
+    public tree!: LoroTree;
+    public vaultRegistry!: LoroMap;
+    public assetRegistry!: LoroMap;
+    public presenceMap!: LoroMap;
+    public ephemeral!: EphemeralStore;
+
+    private LoroDocClass: any;
+    private EphemeralStoreClass: any;
+
+    /**
+     * Bootstraps the Loro CRDT document and its root containers.
+     * Expects the global loro-crdt module for access to LoroDoc and EphemeralStore classes.
+     * 
+     * @param loro The loaded loro-crdt library.
+     */
+    async initialize(loro: any) {
+        this.LoroDocClass = loro.LoroDoc;
+        this.EphemeralStoreClass = loro.EphemeralStore;
+
+        this.doc = new this.LoroDocClass();
+        this.tree = this.doc.getTree('vault_structure');
+        this.vaultRegistry = this.doc.getMap('vault_registry');
+        this.assetRegistry = this.doc.getMap('asset-registry');
+        this.presenceMap = this.doc.getMap('peer-metadata');
+        this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
+        
+        logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
+    }
+
+    /**
+     * Exports the current document state as a binary delta update.
+     * Useful for real-time broadcasting of local changes to peers.
+     * 
+     * @returns Binary encoded update data.
+     */
+    exportUpdate(): Uint8Array {
+        return this.doc.export({ mode: 'update' });
+    }
+
+    /**
+     * Imports a delta update from a remote peer into the local document.
+     * This is the primary entry point for real-time synchronization.
+     * 
+     * @param update Binary encoded update data.
+     */
+    async importUpdate(update: Uint8Array) {
+        this.doc.import(update);
+    }
+
+    /**
+     * Exports the entire document state as a compact snapshot.
+     * Optimized for persistence to disk or initial full state transfers.
+     * 
+     * @returns Binary encoded snapshot data.
+     */
+    exportSnapshot(): Uint8Array {
+        return this.doc.export({ mode: 'snapshot' });
+    }
+
+    /**
+     * Imports a full document snapshot, replacing or merging with current state.
+     * Automatically re-binds container handles (Tree, Map) to ensure they reference the new state.
+     * 
+     * @param data Binary encoded snapshot data.
+     * @throws Error if the snapshot is corrupted or invalid.
+     */
+    importSnapshot(data: Uint8Array) {
+        try {
+            this.doc.import(data);
+            // Re-bind container handles after import as they may have been replaced
+            this.tree = this.doc.getTree('vault_structure');
+            this.vaultRegistry = this.doc.getMap('vault_registry');
+            this.assetRegistry = this.doc.getMap('asset-registry');
+            this.presenceMap = this.doc.getMap('peer-metadata');
+            logger.info(`[LoroCore] Imported snapshot (${data.byteLength} bytes)`);
+        } catch (err) {
+            logger.error('[LoroCore] Failed to import snapshot', err);
+            throw err;
+        }
+    }
+
+    /**
+     * Returns the globally unique Peer ID string for this instance.
+     */
+    get peerIdStr(): string {
+        return this.doc?.peerIdStr || '';
+    }
+
+    /**
+     * Deterministically stringify a Loro ID to prevent peer-OS serialization mismatches.
+     * Format: 'peerID:counter'
+     */
+    public static stringifyID(id: any): string {
+        if (!id) return '';
+        if (typeof id === 'string') return id;
+        const peer = id.peer ? id.peer.toString() : '0';
+        const counter = id.counter !== undefined ? id.counter : 0;
+        return `${peer}:${counter}`;
+    }
+
+    /**
+     * Performs a clean shutdown of the ephemeral store and releases Loro resources.
+     */
+    destroy() {
+        if (this.ephemeral) this.ephemeral.destroy();
+    }
+
+    /**
+     * Factory Reset: Destroys the current Loro document and initializes a fresh one.
+     * Used during "Wipe Sync State" operations.
+     */
+    reset() {
+        this.doc = new this.LoroDocClass();
+        this.tree = this.doc.getTree('vault_structure');
+        this.vaultRegistry = this.doc.getMap('vault_registry');
+        this.assetRegistry = this.doc.getMap('asset-registry');
+        this.presenceMap = this.doc.getMap('peer-metadata');
+        this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
+        logger.warn('[LoroCore] Factory Reset - CRDT document replaced');
+    }
+
+    /**
+     * Generates a hierarchical debug string representing the current Loro Tree.
+     * Useful for troubleshooting metadata desyncs.
+     */
+    dumpTree(): string {
+        if (!this.tree) return 'Tree not initialized';
+        
+        const lines: string[] = ['--- Loro Tree Structure ---'];
+        const processNode = (node: any, depth: number) => {
+            const nodeId = LoroCore.stringifyID(node.id);
+            const meta = this.vaultRegistry.get(nodeId) as any;
+
+            const name = meta?.filename || 'unnamed';
+            const type = meta?.type || 'unknown';
+            const hash = meta?.hash || '';
+            const indent = '  '.repeat(depth);
+
+            let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}`;
+            if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
+            line += ` (id: ${nodeId})`;
+            if (node.isDeleted()) line += ' [DELETED]';
+
+            lines.push(line);
+
+            // Recurse into children
+            const children = (node as any).children ? ((node as any).children() || []) : [];
+            for (const child of children) {
+                processNode(child, depth + 1);
+            }
+        };
+
+        const roots = (this.tree as any).roots() || [];
+        for (const root of roots) {
+            processNode(root, 0);
+        }
+        return lines.join('\n');
+    }
+}

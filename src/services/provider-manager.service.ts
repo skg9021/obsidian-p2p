@@ -1,20 +1,25 @@
-
 import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy.interface';
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
+import type { LoroDoc, EphemeralStore } from 'loro-crdt';
+import { debounce, Events } from 'obsidian';
+import { IProviderManager } from './interfaces';
 
-export class ProviderManager {
+export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
+    private doc: LoroDoc | null = null;
+    private ephemeral: EphemeralStore | null = null;
+    private syncCompleteRegistered: WeakSet<object> = new WeakSet();
 
     /**
      * Aggregated list of all connected peers from all strategies.
      */
     private aggregatedPeers: PeerInfo[] = [];
 
-    /**
-     * Callback for when the aggregated peer list changes.
-     */
-    public onPeersUpdated: (peers: PeerInfo[]) => void = () => { };
+    private onPeersUpdatedCallbacks: Set<(peers: PeerInfo[]) => void> = new Set();
+    public onPeersUpdated(cb: (peers: PeerInfo[]) => void) {
+        this.onPeersUpdatedCallbacks.add(cb);
+    }
 
     /**
      * Map of strategy statuses.
@@ -25,9 +30,21 @@ export class ProviderManager {
      * Callback for when the aggregated connection status changes.
      */
     public onAggregatedStatusChanged: (status: ConnectionStatus) => void = () => { };
+    public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
-    constructor() { }
+    constructor(private events: Events) { }
+
+    /**
+     * Initialize strategies with the Loro document.
+     */
+    public setupLoro(doc: LoroDoc, ephemeral: EphemeralStore) {
+        this.doc = doc;
+        this.ephemeral = ephemeral;
+        this.strategies.forEach(strategy => {
+            strategy.initialize(doc, ephemeral);
+        });
+    }
 
     registerStrategy(strategy: ConnectionStrategy) {
         if (this.strategies.has(strategy.id)) {
@@ -46,6 +63,65 @@ export class ProviderManager {
         strategy.onStatusChanged((status) => {
             this.strategyStatuses.set(strategy.id, status);
             this.recalculateAggregatedStatus();
+            
+            // If connected, sync the note-sync callbacks
+            if (status === 'connected' && strategy.provider) {
+                this.setupNoteSyncCallbacks(strategy);
+                
+                // Wire the provider's sync-complete signal to the internal event bus.
+                // This triggers SyncOrchestrator to broadcast the note manifest to peers.
+                if (
+                    typeof strategy.provider.onSyncSessionComplete === 'function' && 
+                    !this.syncCompleteRegistered.has(strategy.provider)
+                ) {
+                    this.syncCompleteRegistered.add(strategy.provider);
+                    strategy.provider.onSyncSessionComplete(() => {
+                        logger.debug('[ProviderManager] Sync session complete. Triggering manifest broadcast.');
+                        this.events.trigger('loro:sync-session-complete');
+                    });
+                }
+            }
+        });
+    }
+
+    private setupNoteSyncCallbacks(strategy: ConnectionStrategy) {
+        if (strategy.provider && typeof strategy.provider.setNoteSyncCallbacks === 'function') {
+            strategy.provider.setNoteSyncCallbacks(
+                (nodeId: string, update: Uint8Array) => {
+                    this.events.trigger('note:remote-update', nodeId, update);
+                }
+            );
+        }
+
+        // Setup manifest callback
+        if (strategy.provider && typeof strategy.provider.setNoteManifestCallback === 'function') {
+            strategy.provider.setNoteManifestCallback(
+                (manifest, peerId) => {
+                    this.events.trigger('note:manifest-received', manifest, peerId, strategy.id);
+                }
+            );
+        }
+
+        // Setup reset callback
+        if (strategy.provider && typeof strategy.provider.setNoteResetCallback === 'function') {
+            strategy.provider.setNoteResetCallback(
+                (nodeId, resetHash, snapshot) => {
+                    this.events.trigger('note:reset-received', nodeId, resetHash, snapshot);
+                }
+            );
+        }
+    }
+
+    /**
+     * Broadcasts the local note manifest to all connected peers.
+     * Called after the root doc handshake completes.
+     * @param manifest - Map of nodeId → { hash, frontiers }.
+     */
+    public broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider?.broadcastNoteManifest) {
+                strategy.provider.broadcastNoteManifest(manifest);
+            }
         });
     }
 
@@ -88,6 +164,22 @@ export class ProviderManager {
         this.strategies.forEach(strategy => strategy.disconnect());
     }
 
+    public broadcast(data: Uint8Array) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider) {
+                strategy.provider.broadcast(data);
+            }
+        });
+    }
+
+    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNoteUpdate === 'function') {
+                strategy.provider.broadcastNoteUpdate(nodeId, update);
+            }
+        });
+    }
+
     destroy() {
         this.strategies.forEach(strategy => strategy.destroy());
         this.strategies.clear();
@@ -101,45 +193,85 @@ export class ProviderManager {
     }
 
     /**
+     * Returns a list of active WebRTC connections across all strategies.
+     * Each entry contains peer metadata and the strategy ID.
+     */
+    public getActiveWebRTCConnections() {
+        const connections: { peer: PeerInfo, strategyId: StrategyId, sourceType: string, trysteroId: string }[] = [];
+        
+        this.strategies.forEach((strategy, id) => {
+            const provider = strategy.provider;
+            if (strategy.isConnected() && provider && (provider as any).room) {
+                const trysteroPeers: string[] = (provider as any).room.getPeers() || [];
+                trysteroPeers.forEach(tId => {
+                    const peer = (provider as any).getPeers().find((p: any) => p.peerId === tId);
+                    if (peer) {
+                        connections.push({
+                            peer,
+                            strategyId: id,
+                            sourceType: (provider as any).getSourceType ? (provider as any).getSourceType() : id,
+                            trysteroId: tId
+                        });
+                    }
+                });
+            }
+        });
+        
+        return connections;
+    }
+
+    public getPeerProvider(loroId: string): { provider: any, strategyId: StrategyId, peer: PeerInfo } | null {
+        // Return the provider and strategy associated with the peer if available
+        for (const strategy of this.strategies.values()) {
+            const provider = strategy.provider;
+            if (provider && (provider as any).getPeerByLoroId) {
+                const peer = (provider as any).getPeerByLoroId(loroId);
+                if (peer) {
+                    return { provider, strategyId: strategy.id, peer };
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
      * Aggregates peers from all strategies and merges duplicate clients.
      * Determines 'source' (local, internet, both) based on which strategies see the client.
      */
-    private recalculateAggregatedPeers() {
-        // Map of ClientID -> Set of StrategyIds that see this client
-        const clientNoticedBy = new Map<number, Set<StrategyId>>();
-        // Map of ClientID -> Basic Peer Info (name, ip, isHost) - keep latest
-        const clientData = new Map<number, Omit<PeerInfo, 'source'>>();
+    public recalculateAggregatedPeers = debounce(() => {
+        // Map of PeerId -> Set of StrategyIds that see this client
+        const peerNoticedBy = new Map<string, Set<StrategyId>>();
+        // Map of PeerId -> Basic Peer Info (name, ip, isHost) - keep latest
+        const peerData = new Map<string, Omit<PeerInfo, 'source'>>();
 
         this.strategies.forEach((strategy, strategyId) => {
             const strategyPeers = strategy.getPeers();
             strategyPeers.forEach(peer => {
-                if (!clientNoticedBy.has(peer.clientId)) {
-                    clientNoticedBy.set(peer.clientId, new Set());
+                if (!peerNoticedBy.has(peer.id)) {
+                    peerNoticedBy.set(peer.id, new Set());
                 }
-                clientNoticedBy.get(peer.clientId)?.add(strategyId);
+                peerNoticedBy.get(peer.id)?.add(strategyId);
 
-                // Update basic data (might overwrite, which is usually fine for same client)
-                clientData.set(peer.clientId, {
-                    clientId: peer.clientId,
+                // Update basic data
+                peerData.set(peer.id, {
+                    id: peer.id,
                     name: peer.name,
                     ip: peer.ip,
                     port: peer.port,
-                    isHost: peer.isHost || clientData.get(peer.clientId)?.isHost
+                    isHost: peer.isHost || peerData.get(peer.id)?.isHost
                 });
             });
         });
 
         const newAggregatedList: PeerInfo[] = [];
 
-        clientData.forEach((info, clientId) => {
-            const seenBy = clientNoticedBy.get(clientId);
+        peerData.forEach((info, peerId) => {
+            const seenBy = peerNoticedBy.get(peerId);
             if (!seenBy) return;
 
             let source: PeerInfo['source'] = 'unknown';
             const seenByLocal = seenBy.has('local');
             const seenByMqtt = seenBy.has('mqtt');
-            // Check for standard strategy IDs or generic ones
-            // Assuming 'local' and 'mqtt' are the standard IDs used.
 
             if (seenByLocal && seenByMqtt) {
                 source = 'both';
@@ -148,10 +280,6 @@ export class ProviderManager {
             } else if (seenByMqtt) {
                 source = 'internet';
             } else {
-                // If it's some other strategy (e.g. nostr), we might need a generic fallback
-                // or just default to 'internet' if not explicitly local?
-                // For now, let's just say 'internet' if it's not local, or keep 'unknown'
-                // But the UI expects specific strings.
                 source = 'internet';
             }
 
@@ -161,13 +289,32 @@ export class ProviderManager {
             });
         });
 
+        // Equality check: only emit if the list has actually changed
+        if (this.isPeerListEqual(this.aggregatedPeers, newAggregatedList)) {
+            return;
+        }
+
         this.aggregatedPeers = newAggregatedList;
-        this.onPeersUpdated(this.aggregatedPeers);
+        this.onPeersUpdatedCallbacks.forEach(cb => cb(this.aggregatedPeers));
+    }, 500, true);
+
+    private isPeerListEqual(listA: PeerInfo[], listB: PeerInfo[]): boolean {
+        if (listA.length !== listB.length) return false;
+        
+        // Sort both by ID to compare
+        const sortedA = [...listA].sort((a,b) => a.id.localeCompare(b.id));
+        const sortedB = [...listB].sort((a,b) => a.id.localeCompare(b.id));
+
+        for (let i = 0; i < sortedA.length; i++) {
+            const a = sortedA[i];
+            const b = sortedB[i];
+            if (a.id !== b.id || a.source !== b.source || a.name !== b.name || a.isHost !== b.isHost || a.ip !== b.ip) {
+                return false;
+            }
+        }
+        return true;
     }
 
-    /**
-     * Recalculates the overall connection status across all strategies.
-     */
     private recalculateAggregatedStatus() {
         let hasConnected = false;
         let hasConnecting = false;

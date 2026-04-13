@@ -1,11 +1,11 @@
 export interface PeerInfo {
+    id: string; // Loro PeerIdStr
     name: string;
     ip?: string;
     port?: number;
-    clientId: number;
-    peerId?: string; // Trystero/Signaling ID
     source: 'local' | 'internet' | 'both' | 'unknown';
     isHost?: boolean;
+    peerId?: string; // Trystero/Signaling ID (often same as Loro PeerId if we set it)
 }
 
 export interface PeerState {
@@ -14,6 +14,48 @@ export interface PeerState {
     port?: number;
     isHost?: boolean;
     [key: string]: any;
+}
+
+export interface AssetRegistryEntry {
+    hash: string;
+    size: number;
+    type: string;
+}
+
+export interface TransferProgress {
+    hash: string;
+    filename: string;
+    progress: number; // 0.0 - 100.0
+    status: 'downloading' | 'uploading' | 'completed';
+    peerId?: string;
+}
+
+export interface ConflictItem {
+    nodeId: string;
+    path: string;
+    filename: string;
+}
+
+export interface RegistryMetadata {
+    filename: string;
+    type: 'file' | 'folder';
+    peer_id: string;
+    lamport: number;
+}
+
+export interface NoteUpdatePayload {
+    nodeId: string;
+    update: Uint8Array;
+}
+
+/**
+ * Payload for n-reset message Used to converge frontiers when content
+ * is identical but histories differ.
+ */
+export interface NoteResetPayload {
+    nodeId: string;
+    resetHash: string;
+    snapshot: number[]; // Array for JSON-safe transport
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
