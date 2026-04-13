@@ -201,20 +201,23 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         return new Promise((resolve, reject) => {
             const tx = this.db!.transaction(this.metaStoreName, 'readonly');
             const store = tx.objectStore(this.metaStoreName);
-            const req = store.getAll(); // TODO: cursor for large vaults
-            const keysReq = store.getAllKeys();
+            const req = store.openCursor();
+            
+            const results = new Map<string, NoteLocalMeta>();
 
-            req.onsuccess = () => {
-                const results = new Map<string, NoteLocalMeta>();
-                const values = req.result;
-                const keys = keysReq.result;
-                for (let i = 0; i < keys.length; i++) {
-                    results.set(keys[i] as string, values[i]);
+            req.onsuccess = (e: any) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    // cursor.key is the nodeId, cursor.value is the NoteLocalMeta
+                    results.set(cursor.key as string, cursor.value);
+                    cursor.continue(); // Move to the next record
+                } else {
+                    // Cursor is null when all records have been iterated
+                    resolve(results);
                 }
-                resolve(results);
             };
+
             req.onerror = (e) => reject(e);
-            keysReq.onerror = (e) => reject(e);
         });
     }
 
