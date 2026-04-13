@@ -153,7 +153,10 @@ export class LoroProvider {
         this.sendProbeRes = sendProbeRes;
         this.sendPresence = sendPresence;
         this.sendNoteUpdate = sendNoteUpdate;
-        this.sendNoteRequest = sendNoteRequest;
+        this.sendNoteRequest = (nodeId: string, peerId: string) => {
+            this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
+            sendNoteRequest(nodeId, peerId);
+        };
         this.sendNoteSnapshot = sendNoteSnapshot;
         this.sendNoteManifest = sendNoteManifest;
         this.sendNoteReset = sendNoteReset;

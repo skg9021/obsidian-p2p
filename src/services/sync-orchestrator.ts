@@ -48,6 +48,7 @@ export class SyncOrchestrator {
             logger.debug(`[SyncOrchestrator] Note Remote Update received for: ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
             try {
                 await this.noteBlob.importRemoteUpdate(nodeId, update);
+                this.loro.applyToDisk();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to import remote update for ${nodeId}`, e);
             }
@@ -82,6 +83,7 @@ export class SyncOrchestrator {
                         logger.debug(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot.`);
                         const strategy = this.providerManager.getStrategy(strategyId as any);
                         if (strategy?.provider && typeof strategy.provider.sendNoteRequest === 'function') {
+                            logger.info(`[SyncOrchestrator] Sending note:snapshot-request for ${nodeId.substring(0, 8)} -> ${peerId}`);
                             strategy.provider.sendNoteRequest(nodeId, peerId);
                         }
                         continue;
@@ -202,8 +204,9 @@ export class SyncOrchestrator {
                     return;
                 }
 
-                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId}`);
+                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId.substring(0, 8)}`);
                 await this.noteBlob.replaceDoc(nodeId, snapshot);
+                this.loro.applyToDisk();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to apply reset for note ${nodeId}`, e);
             }

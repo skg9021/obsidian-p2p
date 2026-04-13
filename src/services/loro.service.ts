@@ -83,6 +83,7 @@ export class LoroService {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
                 this.events.trigger('loro:local-update', this.exportUpdate());
+                this.sync.applyToDisk();
                 this.scheduleRegistrySave();
             } else {
                 this.sync.applyToDisk();
