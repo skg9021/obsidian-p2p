@@ -10,7 +10,6 @@ export class LoroCore implements ILoroCore {
     public doc!: LoroDoc;
     public tree!: LoroTree;
     public vaultRegistry!: LoroMap;
-    public assetRegistry!: LoroMap;
     public presenceMap!: LoroMap;
     public ephemeral!: EphemeralStore;
 
@@ -30,7 +29,6 @@ export class LoroCore implements ILoroCore {
         this.doc = new this.LoroDocClass();
         this.tree = this.doc.getTree('vault_structure');
         this.vaultRegistry = this.doc.getMap('vault_registry');
-        this.assetRegistry = this.doc.getMap('asset-registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
         
@@ -80,7 +78,6 @@ export class LoroCore implements ILoroCore {
             // Re-bind container handles after import as they may have been replaced
             this.tree = this.doc.getTree('vault_structure');
             this.vaultRegistry = this.doc.getMap('vault_registry');
-            this.assetRegistry = this.doc.getMap('asset-registry');
             this.presenceMap = this.doc.getMap('peer-metadata');
             logger.info(`[LoroCore] Imported snapshot (${data.byteLength} bytes)`);
         } catch (err) {
@@ -123,7 +120,6 @@ export class LoroCore implements ILoroCore {
         this.doc = new this.LoroDocClass();
         this.tree = this.doc.getTree('vault_structure');
         this.vaultRegistry = this.doc.getMap('vault_registry');
-        this.assetRegistry = this.doc.getMap('asset-registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
         logger.warn('[LoroCore] Factory Reset - CRDT document replaced');

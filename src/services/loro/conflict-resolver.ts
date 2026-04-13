@@ -96,12 +96,26 @@ export class ConflictResolver {
                         continue;
                     }
 
-                    // --- PASS 2: FILE DEDUPLICATION (HASH) ---
+                    // --- PASS 2: FILE DEDUPLICATION (HASH-BASED) ---
                     if (!isFolder && loserMeta.type === 'file') {
-                        const winLocalMeta = await this.noteBlob.getNoteMeta(winnerId);
-                        const losLocalMeta = await this.noteBlob.getNoteMeta(loserId);
+                        let hashesMatch = false;
+                        const isMarkdown = (originalName || '').toLowerCase().endsWith('.md');
 
-                        if (winLocalMeta && losLocalMeta && winLocalMeta.hash === losLocalMeta.hash) {
+                        if (isMarkdown) {
+                            // Markdown notes carry hash in IndexedDB (NoteBlobService)
+                            const winLocalMeta = await this.noteBlob.getNoteMeta(winnerId);
+                            const losLocalMeta = await this.noteBlob.getNoteMeta(loserId);
+                            if (winLocalMeta?.hash && losLocalMeta?.hash && winLocalMeta.hash === losLocalMeta.hash) {
+                                hashesMatch = true;
+                            }
+                        } else {
+                            // Binary files carry hash in the Root LoroDoc (VaultRegistry)
+                            if (winnerMeta.hash && loserMeta.hash && winnerMeta.hash === loserMeta.hash) {
+                                hashesMatch = true;
+                            }
+                        }
+
+                        if (hashesMatch) {
                             logger.info(`[ConflictResolver] Silent Merge: "${originalName}" (Identical Hashes)`);
                             if (!loser.isDeleted()) {
                                 try {

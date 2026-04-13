@@ -2,7 +2,6 @@ import { App, TFile, TAbstractFile, debounce, Notice, Plugin } from 'obsidian';
 import { LoroTreeNode, LoroText, LoroDoc } from 'loro-crdt';
 import { LoroCore } from './loro-core';
 import { TreeIndexService } from './tree-index.service';
-import { ConflictResolver } from './conflict-resolver';
 import { NoteBlobService } from '../note-blob.service';
 import { P2PSettings } from '../../settings';
 import { logger } from '../logger.service';
@@ -35,7 +34,6 @@ export class VaultSyncService implements IVaultSyncService {
         private settings: P2PSettings,
         private core: LoroCore,
         private index: TreeIndexService,
-        private conflict: ConflictResolver,
         private noteBlob: NoteBlobService
     ) {
         // Lightweight constructor
@@ -72,9 +70,6 @@ export class VaultSyncService implements IVaultSyncService {
         }
 
         this.isRemoteUpdate = true;
-
-        // 1. Deterministically resolve collisions in Loro (e.g. two peers creating same filename)
-        await this.conflict.resolveSemanticConflicts();
 
         const seenPaths = new Set<string>();
         const newNodePathCache = new Map<string, string>();

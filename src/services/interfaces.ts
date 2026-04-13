@@ -91,7 +91,6 @@ export interface ILoroCore {
     doc: LoroDoc;
     tree: LoroTree;
     vaultRegistry: LoroMap;
-    assetRegistry: LoroMap;
     presenceMap: LoroMap;
     ephemeral: EphemeralStore;
     peerIdStr: string;

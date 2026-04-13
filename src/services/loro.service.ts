@@ -9,7 +9,6 @@ import { debounce } from 'obsidian';
 import { LoroCore } from './loro/loro-core';
 import { TreeIndexService } from './loro/tree-index.service';
 import { VaultSyncService } from './loro/vault-sync.service';
-import { ConflictResolver } from './loro/conflict-resolver';
 import { PresenceService } from './loro/presence.service';
 import { HistoryService } from './loro/history.service';
 import { DEV_CONFIG } from '../dev-config';
@@ -20,7 +19,6 @@ export class LoroService {
     public get tree(): LoroTree { return this.core?.tree; }
     public get presenceMap(): LoroMap { return this.core?.presenceMap; }
     public get vaultRegistry(): LoroMap { return this.core?.vaultRegistry; }
-    public get assetRegistry(): LoroMap { return this.core?.assetRegistry; }
     public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
 
     // Sub-service instances are now injected
@@ -37,7 +35,6 @@ export class LoroService {
         private core: LoroCore,
         private index: TreeIndexService,
         private sync: VaultSyncService,
-        private conflict: ConflictResolver,
         private presence: PresenceService,
         private history: HistoryService
     ) {
@@ -319,7 +316,7 @@ export class LoroService {
      * @param peersCount Number of connected peers for display.
      */
     getSyncMetrics(peersCount: number) {
-        if (!this.doc || !this.assetRegistry) return null;
+        if (!this.doc || !this.vaultRegistry) return null;
 
         let totalNodes = 0, notes = 0, assets = 0;
 

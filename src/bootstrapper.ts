@@ -93,13 +93,13 @@ export class P2PBootstrapper {
             this.loroCore = new LoroCore();
             const index = new TreeIndexService(this.loroCore, settings);
             const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob);
-            const sync = new VaultSyncService(app, plugin, settings, this.loroCore, index, conflict, this.noteBlob);
+            const sync = new VaultSyncService(app, plugin, settings, this.loroCore, index, this.noteBlob);
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
             
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, conflict);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);

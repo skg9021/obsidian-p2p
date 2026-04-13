@@ -20,9 +20,6 @@ import { LoroCore } from './loro/loro-core';
  * Follows SOLID principles by delegating logic to focused sub-services.
  */
 export class FileTransferService {
-    private get assetRegistry(): LoroMap {
-        return this.loro.assetRegistry;
-    }
     private transferAction: { [key: string]: any } = {};
     private pendingDownloads: Set<string> = new Set();
     private downloadQueue: { path: string, hash: string, metadata: AssetRegistryEntry }[] = [];
@@ -99,12 +96,17 @@ export class FileTransferService {
         );
 
         for (const hash of missingHashes) {
-            const registryMeta = this.assetRegistry.get(hash) as AssetRegistryEntry;
             const nodeIds = this.reconciler.getNodesByHash(hash);
+            // Get registry metadata from one of the nodes associated with this hash
+            let registryMeta = null;
+            if (nodeIds.length > 0) {
+                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
+                registryMeta = this.loro.vaultRegistry.get(nodeIdStr) as any;
+            }
+            
             const path = nodeIds.length > 0 ? this.loro.getPath(this.loro.tree.getNodeByID(nodeIds[0] as any)!) : 'unknown';
 
-            // Always queue the download, even if registryMeta is null.
-            // checkAndDownload will handle the missing metadata by probing and waiting.
+            // Always queue the download, even if registryMeta is null (prober will handle it)
             this.queueDownload(path, hash, registryMeta);
         }
         this.processQueue();
@@ -297,9 +299,13 @@ export class FileTransferService {
      * 4. Handles Note Sync handshake for offloaded Markdown.
      */
     private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry | null) {
-        // If metadata is missing, try to re-fetch from registry in case it arrived recently
+        // If metadata is missing, try to re-fetch from vault registry in case it arrived recently
         if (!metadata) {
-            metadata = this.assetRegistry.get(hash) as AssetRegistryEntry;
+            const nodeIds = this.reconciler.getNodesByHash(hash);
+            if (nodeIds.length > 0) {
+                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
+                metadata = this.loro.vaultRegistry.get(nodeIdStr) as any;
+            }
         }
 
         const providers = this.prober.getProviders(hash);
@@ -361,11 +367,18 @@ export class FileTransferService {
             const data = await this.app.vault.readBinary(file);
             const hash = await this.noteBlob.computeHash(new Uint8Array(data));
 
-            // Registry Update
+            // Registry Update (Metadata is now consolidated in vaultRegistry)
             const node = this.loro.getOrCreateNode(file.path, false);
             if (node) {
                 const nodeIdStr = LoroCore.stringifyID(node.id);
-                this.assetRegistry.set(hash, { hash, size: file.stat.size, type: file.extension } as AssetRegistryEntry);
+                const currentMeta = this.loro.vaultRegistry.get(nodeIdStr) as any || {};
+                
+                this.loro.vaultRegistry.set(nodeIdStr, {
+                    ...currentMeta,
+                    hash,
+                    size: file.stat.size
+                });
+
                 this.loro.doc.commit();
                 this.reconciler.updateCache(file.path, hash, file.stat.mtime, nodeIdStr);
             }

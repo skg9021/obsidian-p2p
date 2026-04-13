@@ -41,6 +41,8 @@ export interface RegistryMetadata {
     type: 'file' | 'folder';
     peer_id: string;
     lamport: number;
+    hash?: string; // Content hash (MD5 for notes, SHA-256 for binaries)
+    size?: number; // File size in bytes
 }
 
 export interface NoteUpdatePayload {

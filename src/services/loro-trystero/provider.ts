@@ -77,6 +77,8 @@ export class LoroProvider {
     private pendingBytes: number = 0;
     /** Timer handle for the throttled update flush. */
     private throttleTimer: any = null;
+    /** Debounce timer for triggering sync-complete after a burst of inbound root-doc updates. */
+    private updateSyncTimer: any = null;
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
@@ -158,6 +160,9 @@ export class LoroProvider {
                 const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
                 this.doc.import(bytes);
                 this.throttledLog(bytes.byteLength);
+                // Debounced: fires once after a burst of inbound updates settles.
+                // Ensures note manifest exchange is triggered even without a handshake.
+                this.debouncedNotifySyncComplete();
             } catch (err) {
                 logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
                 this.sendPanic({}, peerId);
@@ -569,6 +574,24 @@ export class LoroProvider {
     }
 
     /**
+     * Debounced wrapper around notifySyncComplete for use in the getUpdate path.
+     *
+     * Purpose: When a burst of root-doc deltas is received (e.g. initial catch-up),
+     * this fires notifySyncComplete ONCE after the burst settles, ensuring the note
+     * manifest exchange is triggered even when no explicit handshake message was received.
+     *
+     * Debounce window: 3s — long enough to cover typical burst sync, short enough
+     * to not delay manifest exchange perceptibly on slow connections.
+     */
+    private debouncedNotifySyncComplete(): void {
+        if (this.updateSyncTimer) clearTimeout(this.updateSyncTimer);
+        this.updateSyncTimer = setTimeout(() => {
+            this.updateSyncTimer = null;
+            this.notifySyncComplete();
+        }, 3000);
+    }
+
+    /**
      * Broadcasts a discovery probe for a specific content hash.
      */
     public broadcastProbe(hash: string) {
@@ -708,6 +731,8 @@ export class LoroProvider {
      */
     public destroy() {
         this.isDestroyed = true;
+        if (this.throttleTimer) clearTimeout(this.throttleTimer);
+        if (this.updateSyncTimer) clearTimeout(this.updateSyncTimer);
         this.unsubs.forEach(unsub => {
             try { unsub(); } catch (e) {}
         });

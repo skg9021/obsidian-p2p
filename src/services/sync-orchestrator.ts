@@ -15,7 +15,8 @@ export class SyncOrchestrator {
         private loro: LoroService,
         private noteBlob: INoteBlobService,
         private providerManager: IProviderManager,
-        private stateTracker: ISystemStateTracker
+        private stateTracker: ISystemStateTracker,
+        private conflictResolver: any // Will be ConflictResolver
     ) {
         // Lightweight constructor
     }
@@ -120,17 +121,22 @@ export class SyncOrchestrator {
             this.providerManager.broadcast(update);
         });
 
-        // After a root doc sync completes, broadcast our note manifest
+        // After a root doc sync completes:
+        // 1. Broadcast our note manifest to peers.
+        // 2. Schedule a high-fidelity conflict resolution pass (deferred 5s).
         this.events.on('loro:sync-session-complete', async () => {
             if (this.stateTracker.getState() < SystemState.READY) return;
-            const manifest = await this.noteBlob.buildManifest();
             
-            // Map the storage meta to the broadcast wire format
+            // Step 1: Manifest Exchange
+            const manifest = await this.noteBlob.buildManifest();
             const wireManifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
             for (const [nodeId, meta] of manifest) {
                 wireManifest.set(nodeId, { hash: meta.hash, frontiers: meta.frontiers });
             }
             this.providerManager.broadcastNoteManifest(wireManifest);
+
+            // Step 2: Post-Sync Reconciliation (GIVES TIME FOR HASHES TO ARRIVE)
+            this.scheduleConflictResolution();
         });
 
         /**
@@ -171,5 +177,24 @@ export class SyncOrchestrator {
             if (a[i] !== b[i]) return false;
         }
         return true;
+    }
+
+    private conflictTimer: any = null;
+    /**
+     * Schedules a semantic conflict resolution pass.
+     * Use a trailing debounce/timer to wait for all note-sync deltas and binary discovery
+     * to settle, ensuring the resolver has access to all hashes for accurate deduplication.
+     */
+    private scheduleConflictResolution() {
+        if (this.conflictTimer) clearTimeout(this.conflictTimer);
+        this.conflictTimer = setTimeout(async () => {
+            this.conflictTimer = null;
+            try {
+                logger.info('[SyncOrchestrator] Triggering deferred conflict resolution pass...');
+                await this.conflictResolver.resolveSemanticConflicts();
+            } catch (e) {
+                logger.error('[SyncOrchestrator] Conflict resolution failed', e);
+            }
+        }, 5000); // 5s window for hashes to materialize in IndexedDB
     }
 }
