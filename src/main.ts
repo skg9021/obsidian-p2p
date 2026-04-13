@@ -146,9 +146,10 @@ export default class P2PSyncPlugin extends Plugin {
         // 3. Defer Heavy Initialization via Bootstrapper
         const internalEvents = new Events(); // Use an internal events bus for core services
         this.bootstrapper = new P2PBootstrapper(internalEvents);
+        this.bindPersistentEvents();
         this.app.workspace.onLayoutReady(async () => {
              await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
-             this.setupPluginEvents();
+             this.bindEphemeralEvents();
         });
 
         performance.mark('p2p-onload-end');
@@ -175,7 +176,7 @@ export default class P2PSyncPlugin extends Plugin {
         } catch (e) {}
     }
 
-    private setupPluginEvents() {
+    private bindEphemeralEvents() {
         if (!this.bootstrapper) return;
 
         // Link statuses to UI
@@ -215,7 +216,9 @@ export default class P2PSyncPlugin extends Plugin {
                 currentFrontiers: frontiers
             });
         });
+    }
 
+    private bindPersistentEvents() {
         this.registerEvent(this.app.workspace.on('file-open', () => {
             this.refreshHistory();
         }));
@@ -257,7 +260,7 @@ export default class P2PSyncPlugin extends Plugin {
         // 3. Editor Extensions
         this.registerEditorExtension(buildCursorExtension(this));
 
-        logger.info('[Main] Plugin events wired.');
+        logger.info('[Main] Persistent plugin events wired.');
     }
 
     async activateView() {
@@ -284,12 +287,12 @@ export default class P2PSyncPlugin extends Plugin {
 
     async initializeP2P() {
         if (this.bootstrapper) {
-            this.bootstrapper.destroy();
+            await this.bootstrapper.destroy();
         }
         const internalEvents = new Events();
         this.bootstrapper = new P2PBootstrapper(internalEvents);
         await this.bootstrapper.boot(this, this.app, this.settings, internalEvents);
-        this.setupPluginEvents();
+        this.bindEphemeralEvents();
     }
 
     async refreshHistory() {
@@ -371,7 +374,7 @@ export default class P2PSyncPlugin extends Plugin {
 
     async onunload() {
         if (this.bootstrapper) {
-            this.bootstrapper.destroy();
+            await this.bootstrapper.destroy();
         }
         logger.info('P2P Sync Plugin unloaded');
     }

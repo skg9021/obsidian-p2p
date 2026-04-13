@@ -318,10 +318,10 @@ export class NoteBlobService implements INoteBlobService {
         logger.info('[NoteBlob] Flush all complete');
     }
 
-    destroy() {
-        this.flushAll();
+    async destroy() {
+        await this.flushAll();
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
-        this.storage.destroy();
+        await this.storage.destroy();
     }
 }
