@@ -102,6 +102,15 @@ export class ProviderManager implements IProviderManager {
             );
         }
 
+        // Setup request callback
+        if (strategy.provider && typeof strategy.provider.setNoteRequestCallback === 'function') {
+            strategy.provider.setNoteRequestCallback(
+                (nodeId: string, peerId: string) => {
+                    this.events.trigger('note:snapshot-requested', nodeId, peerId, strategy.id);
+                }
+            );
+        }
+
         // Setup reset callback
         if (strategy.provider && typeof strategy.provider.setNoteResetCallback === 'function') {
             strategy.provider.setNoteResetCallback(

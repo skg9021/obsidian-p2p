@@ -49,6 +49,13 @@ export class VaultReconciler {
             }
             
             if (metadata && metadata.hash) {
+                // Ignore Markdown Notes (handled by CRDT Manifest Handshake)
+                if (path.endsWith('.md')) {
+                    const children = (node as any).children ? ((node as any).children() || []) : [];
+                    for (const child of children) await processNode(child);
+                    return;
+                }
+
                 const hash = metadata.hash;
                 // Update O(1) lookup cache
                 let nodes = this.hashToNodeId.get(hash);

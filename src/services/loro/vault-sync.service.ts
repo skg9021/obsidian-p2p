@@ -412,7 +412,12 @@ export class VaultSyncService implements IVaultSyncService {
                     const data = await this.app.vault.readBinary(file);
                     hash = await this.noteBlob.computeHash(new Uint8Array(data));
                 }
-                this.getOrCreateNode(path, isFolder);
+                const newNode = this.getOrCreateNode(path, isFolder);
+                
+                // IMPORTANT: Populate NoteBlob text content for dynamically discovered offline notes
+                if (!isFolder && newNode && file instanceof TFile && file.extension === 'md') {
+                    await this.handleLocalModify(file);
+                }
                 continue;
             }
 

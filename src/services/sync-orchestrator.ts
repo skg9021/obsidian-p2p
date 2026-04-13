@@ -65,13 +65,12 @@ export class SyncOrchestrator {
                     const localMeta = await this.noteBlob.getNoteMeta(nodeId);
                     if (this.isDestroyed) return;
 
-                    // Case 1: We don't have this note at all → request full state
+                    // Case 1: We don't have this note at all → request full snapshot
                     if (!localMeta) {
-                        const localDoc = await this.noteBlob.getDoc(nodeId);
+                        logger.debug(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot.`);
                         const strategy = this.providerManager.getStrategy(strategyId as any);
-                        if (strategy?.provider) {
-                            // Send our (empty) state so remote can export everything
-                            strategy.provider.broadcastNoteUpdate(nodeId, localDoc.export({ mode: 'update' }));
+                        if (strategy?.provider && typeof strategy.provider.sendNoteRequest === 'function') {
+                            strategy.provider.sendNoteRequest(nodeId, peerId);
                         }
                         continue;
                     }
@@ -123,7 +122,23 @@ export class SyncOrchestrator {
             }
         });
 
-        // 4. Loro CRDT Update -> Broadcast to Network
+        // 4. Fulfill incoming snapshot requests for missing notes
+        this.events.on('note:snapshot-requested', async (nodeId: string, peerId: string, strategyId: string) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info(`[SyncOrchestrator] Peer ${peerId} requested snapshot for missing note ${nodeId}`);
+            try {
+                const doc = await this.noteBlob.getDoc(nodeId);
+                const snapshot = doc.export({ mode: 'snapshot' });
+                const strategy = this.providerManager.getStrategy(strategyId as any);
+                if (strategy?.provider && typeof strategy.provider.sendNoteSnapshot === 'function') {
+                    strategy.provider.sendNoteSnapshot({ nodeId, snapshot }, peerId);
+                }
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to fulfill snapshot request for ${nodeId}`, e);
+            }
+        });
+
+        // 5. Loro CRDT Update -> Broadcast to Network
         this.events.on('loro:local-update', (update: Uint8Array) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
             
