@@ -80,10 +80,9 @@ export class SyncOrchestrator {
 
                     // Case 1: We don't have this note at all → request full snapshot
                     if (!localMeta) {
-                        logger.debug(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot.`);
+                        logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId}`);
                         const strategy = this.providerManager.getStrategy(strategyId as any);
                         if (strategy?.provider && typeof strategy.provider.sendNoteRequest === 'function') {
-                            logger.info(`[SyncOrchestrator] Sending note:snapshot-request for ${nodeId.substring(0, 8)} -> ${peerId}`);
                             strategy.provider.sendNoteRequest(nodeId, peerId);
                         }
                         continue;
@@ -118,7 +117,7 @@ export class SyncOrchestrator {
                     }
 
                     // Case 4: Both differ → export delta and send
-                    logger.debug(`[SyncOrchestrator] Note ${nodeId}: diverged. Exporting delta for ${peerId}`);
+                    logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged (LocalHash: ${localMeta.hash.substring(0, 8)}, RemoteHash: ${remoteMeta.hash.substring(0, 8)}). Exporting delta for ${peerId}`);
                     const localDoc = await this.noteBlob.getDoc(nodeId);
                     const remoteFrontiers = decodeFrontiers(remoteMeta.frontiers);
                     const remoteVV = localDoc.frontiersToVV(remoteFrontiers);
