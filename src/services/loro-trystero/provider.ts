@@ -331,6 +331,7 @@ export class LoroProvider {
          */
         getNoteUpdate((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+            this.log(`Received remote update for note ${payload.nodeId} from ${peerId}`);
             this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
         });
 
@@ -347,6 +348,7 @@ export class LoroProvider {
          */
         getNoteSnapshot((payload: any, peerId: string) => {
             if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+            this.log(`Received snapshot for note ${payload.nodeId} from ${peerId}`);
             this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.snapshot));
         });
 

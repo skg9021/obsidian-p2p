@@ -40,6 +40,18 @@ export class SyncOrchestrator {
             logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
             this.providerManager.broadcastNoteUpdate(nodeId, update);
         });
+
+        // 2. Remote Note Update -> Import into Local CRDT
+        this.events.on('note:remote-update', async (nodeId: string, update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Note Remote Update received for: ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
+            try {
+                await this.noteBlob.importRemoteUpdate(nodeId, update);
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to import remote update for ${nodeId}`, e);
+            }
+        });
         
         // --- Note Manifest Handshake ---
 
