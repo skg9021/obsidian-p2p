@@ -24,10 +24,6 @@ class CursorWidget extends WidgetType {
 }
 
 export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
-    const loro = plugin.loroService;
-    const ephemeral = loro.ephemeral;
-    if (!ephemeral) return [];
-
     const cursorTheme = EditorView.baseTheme({
         '.p2p-cursor-caret': {
             position: 'relative',
@@ -74,10 +70,11 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
     });
 
     const cursorPlugin = ViewPlugin.fromClass(class {
+        private currentEphemeral?: any;
+        private unsubscribeEphemeral?: () => void;
+
         constructor(public view: EditorView) {
             this.handlePresenceChange = this.handlePresenceChange.bind(this);
-            // Loro EphemeralStore subscribe
-            if (ephemeral) ephemeral.subscribe(this.handlePresenceChange);
         }
 
         handlePresenceChange() {
@@ -87,6 +84,18 @@ export function buildCursorExtension(plugin: P2PSyncPlugin): Extension {
         }
 
         update(update: ViewUpdate) {
+            const loro = plugin.loroService;
+            if (!loro) return;
+            const ephemeral = loro.ephemeral;
+
+            if (ephemeral && this.currentEphemeral !== ephemeral) {
+                if (this.unsubscribeEphemeral) {
+                    try { this.unsubscribeEphemeral(); } catch (e) {}
+                }
+                this.currentEphemeral = ephemeral;
+                this.unsubscribeEphemeral = ephemeral.subscribe(this.handlePresenceChange);
+            }
+
             if (update.selectionSet || update.docChanged || update.focusChanged) {
                 const activeFile = plugin.app.workspace.getActiveFile();
                 if (activeFile && update.view.hasFocus) {
@@ -124,8 +133,10 @@ function computeDecorations(plugin: P2PSyncPlugin, tr: Transaction): DecorationS
     if (!activeFile) return Decoration.none;
 
     const loro = plugin.loroService;
+    if (!loro) return Decoration.none;
     const ephemeral = loro.ephemeral;
     if (!ephemeral) return Decoration.none;
+
     const states = ephemeral.getAllStates();
     const myId = loro.peerId;
     const docLength = tr.state.doc.length;
