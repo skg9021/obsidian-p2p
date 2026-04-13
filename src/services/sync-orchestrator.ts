@@ -9,6 +9,8 @@ import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState } 
  * decoupled services (NoteBlob, ProviderManager, and LoroService).
  */
 export class SyncOrchestrator {
+    private isDestroyed = false;
+
     constructor(
         private app: App,
         private events: Events,
@@ -25,10 +27,15 @@ export class SyncOrchestrator {
         this.setupEventListeners();
     }
 
+    public destroy() {
+        this.isDestroyed = true;
+        if (this.conflictTimer) clearTimeout(this.conflictTimer);
+    }
+
     private setupEventListeners() {
         // 1. Local Note Update -> Broadcast to Network
         this.events.on('note:local-update', (nodeId: string, update: Uint8Array) => {
-            if (this.loro.isRemoteUpdate || this.stateTracker.getState() < SystemState.READY) return;
+            if (this.isDestroyed || this.loro.isRemoteUpdate || this.stateTracker.getState() < SystemState.READY) return;
             
             logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
             this.providerManager.broadcastNoteUpdate(nodeId, update);
@@ -48,13 +55,15 @@ export class SyncOrchestrator {
             peerId: string,
             strategyId: string
         ) => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
 
             logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${manifest.size} entries)`);
 
             for (const [nodeId, remoteMeta] of manifest) {
+                if (this.isDestroyed) return;
                 try {
                     const localMeta = await this.noteBlob.getNoteMeta(nodeId);
+                    if (this.isDestroyed) return;
 
                     // Case 1: We don't have this note at all → request full state
                     if (!localMeta) {
@@ -116,7 +125,7 @@ export class SyncOrchestrator {
 
         // 4. Loro CRDT Update -> Broadcast to Network
         this.events.on('loro:local-update', (update: Uint8Array) => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
             
             this.providerManager.broadcast(update);
         });
@@ -125,18 +134,24 @@ export class SyncOrchestrator {
         // 1. Broadcast our note manifest to peers.
         // 2. Schedule a high-fidelity conflict resolution pass (deferred 5s).
         this.events.on('loro:sync-session-complete', async () => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
             
             // Step 1: Manifest Exchange
-            const manifest = await this.noteBlob.buildManifest();
-            const wireManifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
+            try {
+                const manifest = await this.noteBlob.buildManifest();
+                if (this.isDestroyed) return;
+                
+                const wireManifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
             for (const [nodeId, meta] of manifest) {
                 wireManifest.set(nodeId, { hash: meta.hash, frontiers: meta.frontiers });
             }
-            this.providerManager.broadcastNoteManifest(wireManifest);
+                this.providerManager.broadcastNoteManifest(wireManifest);
 
-            // Step 2: Post-Sync Reconciliation (GIVES TIME FOR HASHES TO ARRIVE)
-            this.scheduleConflictResolution();
+                // Step 2: Post-Sync Reconciliation (GIVES TIME FOR HASHES TO ARRIVE)
+                this.scheduleConflictResolution();
+            } catch (e) {
+                logger.error('[SyncOrchestrator] Failed to process sync-session-complete', e);
+            }
         });
 
         /**
@@ -148,10 +163,11 @@ export class SyncOrchestrator {
         this.events.on('note:reset-received', async (
             nodeId: string, resetHash: string, snapshot: Uint8Array
         ) => {
-            if (this.stateTracker.getState() < SystemState.READY) return;
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
 
             try {
                 const currentMeta = await this.noteBlob.getNoteMeta(nodeId);
+                if (this.isDestroyed) return;
 
                 // Hash guard: reject if doc changed since the manifest that triggered this reset
                 if (!currentMeta || currentMeta.hash !== resetHash) {
@@ -189,6 +205,7 @@ export class SyncOrchestrator {
         if (this.conflictTimer) clearTimeout(this.conflictTimer);
         this.conflictTimer = setTimeout(async () => {
             this.conflictTimer = null;
+            if (this.isDestroyed) return;
             try {
                 logger.info('[SyncOrchestrator] Triggering deferred conflict resolution pass...');
                 await this.conflictResolver.resolveSemanticConflicts();
