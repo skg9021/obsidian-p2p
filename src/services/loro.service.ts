@@ -82,10 +82,12 @@ export class LoroService {
     public startSyncSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
+                logger.debug(`[LoroService] CRDT local event -> scheduling applyToDisk()`);
                 this.events.trigger('loro:local-update', this.exportUpdate());
                 this.sync.applyToDisk();
                 this.scheduleRegistrySave();
             } else {
+                logger.debug(`[LoroService] CRDT remote event -> scheduling applyToDisk()`);
                 this.sync.applyToDisk();
                 this.scheduleRegistrySave();
             }
