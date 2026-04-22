@@ -176,11 +176,6 @@ export class LoroProvider {
                 this.log(`Peer ${peerId} is already up to date or ahead.`);
             }
 
-            if (this.onNoteManifestCallback) {
-                const manifestData = Array.from(this.options.getNoteManifest());
-                this.sendNoteManifest(manifestData, peerId);
-            }
-
             this.notifySyncComplete();
         } catch (e) {
             logger.error(`[LoroProvider] Handshake processing failed for ${peerId}`, e);
@@ -238,7 +233,6 @@ export class LoroProvider {
         };
 
         this.peers.set(peerId, peerInfo);
-        this.recalculatePeerFrontiers();
 
         const peerIdStr = data.id || peerId;
         this.ephemeral.set(peerIdStr, data);
