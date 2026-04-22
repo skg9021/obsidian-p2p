@@ -331,15 +331,9 @@ export class LoroProvider {
         const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
         const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
 
-        this.sendUpdate = (data: Uint8Array, peerId?: string) => {
-            sendUpdate(encode(data), peerId);
-        };
-        this.sendSnapshot = (data: Uint8Array, peerId?: string) => {
-            sendSnapshot(encode(data), peerId);
-        };
-        this.sendHandshake = (data: Uint8Array, peerId?: string) => {
-            sendHandshake(encode(data), peerId);
-        };
+        this.sendUpdate = sendUpdate;
+        this.sendSnapshot = sendSnapshot;
+        this.sendHandshake = sendHandshake;
         this.sendPanic = (data: any, peerId?: string) => {
             sendPanic(encode(data), peerId);
         };
@@ -372,24 +366,14 @@ export class LoroProvider {
             const encoded = encode(payload);
             sendNoteReset(encoded, peerId);
         };
-        this.sendVVReq = (payload: any, peerId: string) => {
-            sendVVReq(encode(payload), peerId);
-        };
-        this.sendVVRes = (payload: any, peerId: string) => {
-            sendVVRes(encode(payload), peerId);
-        };
+        this.sendVVReq = sendVVReq;
+        this.sendVVRes = sendVVRes;
 
         // --- Register ALL Listeners immediately ---
         
-        getUpdate((data: any, peerId: string) => {
-            try { this.handleUpdate(decode(data), peerId); } catch(e) { logger.error('Loro: Update decode fail', e); }
-        });
-        getSnapshot((data: any, peerId: string) => {
-            try { this.handleSnapshot(decode(data), peerId); } catch(e) { logger.error('Loro: Snap decode fail', e); }
-        });
-        getHandshake((data: any, peerId: string) => {
-            try { this.handleHandshake(decode(data), peerId); } catch(e) { logger.error('Loro: Handshake decode fail', e); }
-        });
+        getUpdate((data: any, peerId: string) => this.handleUpdate(data, peerId));
+        getSnapshot((data: any, peerId: string) => this.handleSnapshot(data, peerId));
+        getHandshake((data: any, peerId: string) => this.handleHandshake(data, peerId));
         getPanic((data: any, peerId: string) => {
             try { this.handlePanic(decode(data), peerId); } catch(e) { logger.error('Loro: Panic decode fail', e); }
         });
@@ -403,12 +387,8 @@ export class LoroProvider {
         getNoteSnapshot((data: any, peerId: string) => this.handleNoteSnapshot(data, peerId));
         getNoteManifest((data: any, peerId: string) => this.handleNoteManifest(data, peerId));
         getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
-        getVVReq((data: any, peerId: string) => {
-            try { this.handleVVReq(decode(data), peerId); } catch(e) { logger.error('Loro: VVReq decode fail', e); }
-        });
-        getVVRes((data: any, peerId: string) => {
-            try { this.handleVVRes(decode(data), peerId); } catch(e) { logger.error('Loro: VVRes decode fail', e); }
-        });
+        getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
+        getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
         getProbe((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             try {
