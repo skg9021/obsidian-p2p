@@ -286,7 +286,7 @@ export class LoroService {
         await this.sync.bootstrapGenesisVault();
 
         // 5. Notify network of the new state (genesis)
-        this.events.trigger('loro:doc-replaced', this.core.doc);
+        this.events.trigger('loro:doc-replaced', this.core);
         this.events.trigger('loro:local-update', this.exportUpdate());
 
         // 6. Proactively save the new genesis state to disk

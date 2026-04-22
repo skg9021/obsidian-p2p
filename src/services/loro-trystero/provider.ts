@@ -2,6 +2,7 @@ import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontie
 import { encode, decode } from '@msgpack/msgpack';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../p2p-types';
+import { ILoroCore } from '../interfaces';
 import { DEV_CONFIG } from '../../dev-config';
 
 /**
@@ -110,13 +111,13 @@ export class LoroProvider {
 
     /**
      * Creates an instance of LoroProvider.
-     * @param doc The Loro document to synchronize.
+     * @param core The Loro document core to synchronize.
      * @param room The Trystero room instance.
      * @param ephemeral The EphemeralStore for presence data.
      * @param options Configuration options.
      */
     constructor(
-        public doc: LoroDoc,
+        public core: ILoroCore,
         public room: any, // Trystero room
         public ephemeral: EphemeralStore,
         public options: LoroProviderOptions
@@ -126,11 +127,16 @@ export class LoroProvider {
         this.setupPresence();
     }
 
+    /** Helper for accessing the underlying Loro document. */
+    public get doc(): LoroDoc {
+        return this.core.doc;
+    }
+
     private handleUpdate(data: any, peerId: string) {
         if (this.isDestroyed) return;
         try {
             const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-            this.doc.import(bytes);
+            this.core.importUpdate(bytes);
             this.throttledLog(bytes.byteLength);
             this.debouncedNotifySyncComplete();
         } catch (err) {
@@ -143,7 +149,7 @@ export class LoroProvider {
         if (this.isDestroyed) return;
         try {
             const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-            this.doc.import(bytes);
+            this.core.importSnapshot(bytes);
             this.log(`Imported full snapshot from ${peerId} (${bytes.byteLength} bytes)`);
             this.notifySyncComplete();
         } catch (err) {

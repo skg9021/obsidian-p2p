@@ -145,7 +145,7 @@ export class P2PBootstrapper {
                 await this.loroService.loadRegistrySnapshot();
 
                 this.loroService.initializeSubServices(loro);
-                this.providerManager.setupLoro(this.loroCore.doc, this.loroCore.ephemeral);
+                this.providerManager.setupLoro(this.loroCore, this.loroCore.ephemeral);
             } catch (err) {
                 logger.error('[Bootstrapper] WASM Load Failed', err);
                 throw new Error('Loro WASM engine could not be loaded.');

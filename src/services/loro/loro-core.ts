@@ -52,7 +52,16 @@ export class LoroCore implements ILoroCore {
      * @param update Binary encoded update data.
      */
     async importUpdate(update: Uint8Array) {
-        this.doc.import(update);
+        try {
+            this.doc.import(update);
+            // Re-bind container handles to ensure they reference current state
+            this.tree = this.doc.getTree('vault_structure');
+            this.vaultRegistry = this.doc.getMap('vault_registry');
+            this.presenceMap = this.doc.getMap('peer-metadata');
+        } catch (err) {
+            logger.error('[LoroCore] Failed to import update', err);
+            throw err;
+        }
     }
 
     /**
@@ -100,9 +109,11 @@ export class LoroCore implements ILoroCore {
     public static stringifyID(id: any): string {
         if (!id) return '';
         if (typeof id === 'string') return id;
+        
+        // Use the standard Loro 'counter@peer' format
         const peer = id.peer ? id.peer.toString() : '0';
         const counter = id.counter !== undefined ? id.counter : 0;
-        return `${peer}:${counter}`;
+        return `${counter}@${peer}`;
     }
 
     /**

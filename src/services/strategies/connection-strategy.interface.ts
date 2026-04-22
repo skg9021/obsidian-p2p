@@ -1,5 +1,6 @@
 import { LoroDoc, EphemeralStore } from 'loro-crdt';
 import { PeerInfo, ConnectionStatus } from '../p2p-types';
+import { ILoroCore } from '../interfaces';
 
 export type StrategyId = 'mqtt' | 'local' | string;
 
@@ -11,7 +12,7 @@ export interface ConnectionStrategy {
     /**
      * Initialize the strategy with the Loro document and ephemeral store.
      */
-    initialize(doc: LoroDoc, ephemeral: EphemeralStore): void;
+    initialize(core: ILoroCore, ephemeral: EphemeralStore): void;
 
     /**
      * Connect to the signaling server/room.

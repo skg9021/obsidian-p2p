@@ -88,6 +88,7 @@ export class VaultSyncService implements IVaultSyncService {
              * Recursive helper to walk the Loro Tree and materialize nodes as files/folders.
              */
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
+                if (node.isDeleted()) return;
                 const nodeId = LoroCore.stringifyID(node.id);
                 const metadata = this.core.vaultRegistry.get(nodeId) as any;
 

@@ -72,7 +72,7 @@ export interface INoteBlobService {
 }
 
 export interface IProviderManager {
-    setupLoro(doc: LoroDoc, ephemeral: EphemeralStore): void;
+    setupLoro(core: ILoroCore, ephemeral: EphemeralStore): void;
     getStrategies(): any[];
     getStrategy(id: string): any;
     broadcast(data: Uint8Array): void;

@@ -212,11 +212,11 @@ export default class P2PSyncPlugin extends Plugin {
             };
         }
 
-        this.events.on('loro:doc-replaced', (newDoc: any) => {
+        this.events.on('loro:doc-replaced', (newCore: any) => {
             logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
-            this.providerManager?.setupLoro(newDoc, this.loroService.ephemeral);
+            this.providerManager?.setupLoro(newCore, this.loroService.ephemeral);
             this.fileTransfer?.initialize(); // Refresh registry references
-            docStore.set(newDoc);
+            docStore.set(newCore.doc);
         });
 
         this.events.on('loro:history-updated', (history: any[], isDetached: boolean, frontiers: any[]) => {
