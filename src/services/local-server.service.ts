@@ -193,7 +193,7 @@ export class LocalServerService {
                                 }
                                 this.topics.get(topicName)!.add(ws);
                                 subscribedTopics.add(topicName);
-                                this.log(`Peer subscribed to topic: ${topicName}`);
+                                logger.trace(`[Signaling Server] Peer subscribed to topic: ${topicName}`);
                             });
                             break;
 
@@ -205,6 +205,7 @@ export class LocalServerService {
                                     if (subs.size === 0) this.topics.delete(topicName);
                                 }
                                 subscribedTopics.delete(topicName);
+                                logger.trace(`[Signaling Server] Peer unsubscribed from topic: ${topicName}`);
                             });
                             break;
 
@@ -218,48 +219,28 @@ export class LocalServerService {
 
                                     // Peeking at Trystero payload if possible for better debugging logs
                                     let actionDesc = 'message';
-                                    let payloadType = 'unknown';
-                                    let payloadSummary: any = null;
                                     try {
                                         const payload = message.data;
                                         if (Array.isArray(payload) && payload.length >= 2) {
-                                            const actionName = payload[1];
-                                            const content = payload[2];
-                                            payloadType = typeof content;
-                                            
-                                            let context = '';
-                                            if (payloadType === 'string') {
-                                                context = `: ${content.substring(0, 8)}`;
-                                                payloadSummary = content;
-                                            } else if (content && payloadType === 'object') {
-                                                const id = content.hash || content.nodeId || content.id;
-                                                payloadSummary = id !== undefined ? String(id).substring(0, 8) : '[Object]';
-                                                context = `: ${payloadSummary}`;
-                                            }
-                                            actionDesc = `${actionName}${context}`;
+                                            actionDesc = payload[1];
                                         } else if (payload && typeof payload === 'object') {
-                                            payloadType = 'object';
                                             actionDesc = payload.type || 'data';
-                                            payloadSummary = payload.peerId || payload.id || null;
                                         }
                                     } catch {}
+
+                                    logger.trace(`[Signaling Server] Relaying ${actionDesc} to ${receivers.size} peers on ${message.topic}`);
 
                                     receivers.forEach((receiver: any) => {
                                         if (receiver.readyState === 1 && receiver !== ws) { // OPEN (Exclude sender)
                                             try { receiver.send(data); } catch { /* ignore */ }
                                         }
                                     });
-                                    this.log(`Relayed [${actionDesc}] to ${receivers.size} peer(s) on topic: ${message.topic}`, { 
-                                        sender: message.sender || 'unknown',
-                                        totalSize: data.length,
-                                        payloadType,
-                                        payload: payloadSummary
-                                    });
                                 }
                             }
                             break;
 
                         case 'ping':
+                            logger.trace(`[Signaling Server] Received ping from ${remoteAddr}`);
                             this.send(ws, { type: 'pong' });
                             break;
 
