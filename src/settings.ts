@@ -8,6 +8,7 @@ export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
 export class P2PSyncSettingTab extends PluginSettingTab {
     plugin: P2PSyncPlugin;
     private peerListContainer: HTMLElement | null = null;
+    private networkStatusContainer: HTMLElement | null = null;
 
     constructor(app: App, plugin: P2PSyncPlugin) {
         super(app, plugin);
@@ -18,6 +19,9 @@ export class P2PSyncSettingTab extends PluginSettingTab {
     updatePeerList() {
         if (this.peerListContainer) {
             this.renderPeerList(this.peerListContainer);
+        }
+        if (this.networkStatusContainer) {
+            this.renderNetworkStatus(this.networkStatusContainer);
         }
     }
 
@@ -37,6 +41,49 @@ export class P2PSyncSettingTab extends PluginSettingTab {
             badge.style.backgroundColor = 'var(--background-modifier-border)';
             badge.style.color = 'var(--text-muted)';
         }
+    }
+
+    private renderNetworkStatus(container: HTMLElement) {
+        container.empty();
+        const statuses = this.plugin.providerManager.getSignalingStatuses();
+        
+        statuses.forEach((status, id) => {
+            const row = container.createEl('div', { cls: 'network-status-row' });
+            row.style.display = 'flex';
+            row.style.alignItems = 'center';
+            row.style.marginBottom = '8px';
+            row.style.fontSize = '0.9em';
+
+            const name = id === 'local' ? '🏠 Local Network' : '🌐 Internet (MQTT)';
+            const nameEl = row.createEl('span', { text: `${name}: ` });
+            nameEl.style.fontWeight = 'bold';
+            nameEl.style.marginRight = '8px';
+
+            const statusEl = row.createEl('span', { text: status.toUpperCase() });
+            statusEl.style.padding = '2px 8px';
+            statusEl.style.borderRadius = '12px';
+            statusEl.style.fontSize = '0.85em';
+            statusEl.style.fontWeight = '600';
+
+            // Status colors
+            switch (status) {
+                case 'connected':
+                    statusEl.style.backgroundColor = 'rgba(76, 175, 80, 0.2)';
+                    statusEl.style.color = '#4caf50';
+                    break;
+                case 'connecting':
+                    statusEl.style.backgroundColor = 'rgba(255, 152, 0, 0.2)';
+                    statusEl.style.color = '#ff9800';
+                    break;
+                case 'error':
+                    statusEl.style.backgroundColor = 'rgba(244, 67, 54, 0.2)';
+                    statusEl.style.color = '#f44336';
+                    break;
+                default:
+                    statusEl.style.backgroundColor = 'var(--background-modifier-border)';
+                    statusEl.style.color = 'var(--text-muted)';
+            }
+        });
     }
 
     private renderPeerList(container: HTMLElement) {
@@ -780,6 +827,11 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         button.setButtonText('Push Snapshot').setDisabled(false);
                     }
                 }));
+
+        // ─── Network Status ──────────────────────────────────────
+        containerEl.createEl('h3', { text: 'Network Status' });
+        this.networkStatusContainer = containerEl.createEl('div', { cls: 'network-status-container' });
+        this.renderNetworkStatus(this.networkStatusContainer);
 
         // ─── Connected Peers ─────────────────────────────────────
         containerEl.createEl('h3', { text: 'Connected Peers' });

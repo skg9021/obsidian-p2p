@@ -76,7 +76,8 @@ export class MqttStrategy implements ConnectionStrategy {
                     clientId: this.doc.peerIdStr,
                     source: 'internet',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs
+                    enableDebugLogs: settings.enableDebugLogs,
+                    deviceName: settings.deviceName
                 }
             );
 
@@ -88,6 +89,7 @@ export class MqttStrategy implements ConnectionStrategy {
                 this.notifyPeersChanged();
             });
 
+            this.emitSignalingStatus('connected');
             this.emitStatus('connected');
         } catch (e) {
             logger.error('[MqttStrategy] Failed to start LoroProvider', e);
@@ -132,11 +134,29 @@ export class MqttStrategy implements ConnectionStrategy {
         this.statusCallback = callback;
     }
 
+    private signalingStatusCallback: (status: import('../p2p-types').SignalingStatus) => void = () => { };
+    private currentSignalingStatus: import('../p2p-types').SignalingStatus = 'idle';
+
     private emitStatus(status: ConnectionStatus) {
         if (this.currentStatus !== status) {
             this.currentStatus = status;
             this.statusCallback(status);
         }
+    }
+
+    private emitSignalingStatus(status: import('../p2p-types').SignalingStatus) {
+        if (this.currentSignalingStatus !== status) {
+            this.currentSignalingStatus = status;
+            this.signalingStatusCallback(status);
+        }
+    }
+
+    getSignalingStatus(): import('../p2p-types').SignalingStatus {
+        return this.currentSignalingStatus;
+    }
+
+    onSignalingStatusChanged(callback: (status: import('../p2p-types').SignalingStatus) => void): void {
+        this.signalingStatusCallback = callback;
     }
 
     getUnderlyingProvider(): any {

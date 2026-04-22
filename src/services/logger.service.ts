@@ -28,14 +28,19 @@ function formatTimestamp(): string {
     return useLocalTimestamp ? date.toLocaleString() : date.toISOString();
 }
 
-function createLogMethod(levelName: string, consoleMethod: 'log' | 'warn' | 'error') {
+function createLogMethod(levelName: string, consoleMethod: 'log' | 'warn' | 'error', context?: string) {
     const levelValue = LEVELS[levelName];
     const levelLabel = LEVEL_LABELS[levelName];
 
     return function (msg: any, ...args: any[]) {
         if (levelValue < LEVELS[logger.level]) return;
-        const prefix = `[${formatTimestamp()}] [${levelLabel}]`;
-        console[consoleMethod](`${prefix} ${msg}`, ...args);
+        const prefix = `[${formatTimestamp()}] [${levelLabel}]${context ? ` [${context}]` : ''}`;
+        
+        if (typeof msg === 'string') {
+            console[consoleMethod](`${prefix} ${msg}`, ...args);
+        } else {
+            console[consoleMethod](prefix, msg, ...args);
+        }
     };
 }
 
@@ -47,18 +52,24 @@ export interface ILogger {
     trace(msg: any, ...args: any[]): void;
     fatal(msg: any, ...args: any[]): void;
     level: string;
+    withContext(context: string): ILogger;
 }
 
+const createLogger = (level: string = 'info', context?: string): ILogger => ({
+    level,
+    info: createLogMethod('info', 'log', context),
+    warn: createLogMethod('warn', 'warn', context),
+    error: createLogMethod('error', 'error', context),
+    debug: createLogMethod('debug', 'log', context),
+    trace: createLogMethod('trace', 'log', context),
+    fatal: createLogMethod('fatal', 'error', context),
+    withContext(newContext: string) {
+        return createLogger(this.level, context ? `${context}:${newContext}` : newContext);
+    }
+});
+
 // Create a singleton logger instance with console.log-style API
-export const logger: ILogger = {
-    level: 'info',
-    info: createLogMethod('info', 'log'),
-    warn: createLogMethod('warn', 'warn'),
-    error: createLogMethod('error', 'error'),
-    debug: createLogMethod('debug', 'log'),
-    trace: createLogMethod('trace', 'log'),
-    fatal: createLogMethod('fatal', 'error'),
-};
+export const logger: ILogger = createLogger();
 
 /**
  * Configure the global logger instance based on user settings

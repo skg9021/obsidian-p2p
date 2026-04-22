@@ -202,6 +202,16 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
+        // Listen to signaling status changes
+        if (this.providerManager) {
+            this.providerManager.onSignalingStatusChanged = () => {
+                const settingTab = (this.app as any).setting.lastTab;
+                if (settingTab instanceof P2PSyncSettingTab) {
+                    settingTab.updatePeerList();
+                }
+            };
+        }
+
         this.events.on('loro:doc-replaced', (newDoc: any) => {
             logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
             this.providerManager?.setupLoro(newDoc, this.loroService.ephemeral);
@@ -220,17 +230,20 @@ export default class P2PSyncPlugin extends Plugin {
 
     private bindPersistentEvents() {
         this.registerEvent(this.app.workspace.on('file-open', () => {
+            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
             this.refreshHistory();
         }));
 
         this.registerInterval(
             window.setInterval(() => {
+                if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
                 this.refreshHistory();
             }, 3000)
         );
 
         // 2. Obsidian Vault Watchers (Main Loop)
         this.registerEvent(this.app.vault.on('modify', (file) => {
+            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
             if (file instanceof TFile) {
                 if (file.extension === 'md') {
                     this.loroService?.handleLocalModify(file);
@@ -240,12 +253,17 @@ export default class P2PSyncPlugin extends Plugin {
             }
         }));
         
-        this.registerEvent(this.app.vault.on('delete', (file) => this.loroService?.handleLocalDelete(file.path)));
+        this.registerEvent(this.app.vault.on('delete', (file) => {
+            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
+            this.loroService?.handleLocalDelete(file.path);
+        }));
         this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
             this.loroService?.handleLocalRename(oldPath, file.path);
         }));
 
         this.registerEvent(this.app.vault.on('create', (file) => {
+            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
             if (file instanceof TFile) {
                 if (file.extension === 'md') {
                     this.loroService?.getOrCreateNode(file.path, false);
@@ -296,7 +314,7 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async refreshHistory() {
-        if (!this.fileTransfer) return;
+        if (!this.fileTransfer || this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
 
         const patch: Partial<any> = {
             activeTransfers: this.fileTransfer.getActiveTransfers(),

@@ -96,6 +96,13 @@ export class LocalStrategy implements ConnectionStrategy {
                 settings: settings,
             }, fullRoomName);
 
+            // Listen to signaling events from our custom strategy relay (socketProxy)
+            if (trysteroRoom.relay) {
+                trysteroRoom.relay.addEventListener('signaling-status', (status: import('../p2p-types').SignalingStatus) => {
+                    this.emitSignalingStatus(status);
+                });
+            }
+
             this.provider = new LoroProvider(
                 this.doc,
                 trysteroRoom,
@@ -105,7 +112,8 @@ export class LocalStrategy implements ConnectionStrategy {
                     clientId: this.doc.peerIdStr,
                     source: 'local',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs
+                    enableDebugLogs: settings.enableDebugLogs,
+                    deviceName: settings.deviceName
                 }
             );
 
@@ -162,11 +170,29 @@ export class LocalStrategy implements ConnectionStrategy {
         this.statusCallback = callback;
     }
 
+    private signalingStatusCallback: (status: import('../p2p-types').SignalingStatus) => void = () => { };
+    private currentSignalingStatus: import('../p2p-types').SignalingStatus = 'idle';
+
     private emitStatus(status: ConnectionStatus) {
         if (this.currentStatus !== status) {
             this.currentStatus = status;
             this.statusCallback(status);
         }
+    }
+
+    private emitSignalingStatus(status: import('../p2p-types').SignalingStatus) {
+        if (this.currentSignalingStatus !== status) {
+            this.currentSignalingStatus = status;
+            this.signalingStatusCallback(status);
+        }
+    }
+
+    getSignalingStatus(): import('../p2p-types').SignalingStatus {
+        return this.currentSignalingStatus;
+    }
+
+    onSignalingStatusChanged(callback: (status: import('../p2p-types').SignalingStatus) => void): void {
+        this.signalingStatusCallback = callback;
     }
 
     getUnderlyingProvider(): any {

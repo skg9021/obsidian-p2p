@@ -25,11 +25,13 @@ export class ProviderManager implements IProviderManager {
      * Map of strategy statuses.
      */
     private strategyStatuses: Map<StrategyId, ConnectionStatus> = new Map();
+    private signalingStatuses: Map<StrategyId, import('./p2p-types').SignalingStatus> = new Map();
 
     /**
      * Callback for when the aggregated connection status changes.
      */
     public onAggregatedStatusChanged: (status: ConnectionStatus) => void = () => { };
+    public onSignalingStatusChanged: (strategyId: StrategyId, status: import('./p2p-types').SignalingStatus) => void = () => { };
     public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
@@ -81,6 +83,12 @@ export class ProviderManager implements IProviderManager {
                     });
                 }
             }
+        });
+
+        // Listen to signaling status updates
+        strategy.onSignalingStatusChanged((status) => {
+            this.signalingStatuses.set(strategy.id, status);
+            this.onSignalingStatusChanged(strategy.id, status);
         });
     }
 
@@ -227,6 +235,14 @@ export class ProviderManager implements IProviderManager {
         });
         
         return connections;
+    }
+
+    public getSignalingStatuses(): Map<StrategyId, import('./p2p-types').SignalingStatus> {
+        const statuses = new Map<StrategyId, import('./p2p-types').SignalingStatus>();
+        this.strategies.forEach((strategy, id) => {
+            statuses.set(id, strategy.getSignalingStatus());
+        });
+        return statuses;
     }
 
     public getPeerProvider(loroId: string): { provider: any, strategyId: StrategyId, peer: PeerInfo } | null {

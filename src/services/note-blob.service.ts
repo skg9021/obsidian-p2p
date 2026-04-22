@@ -87,12 +87,6 @@ export class NoteBlobService implements INoteBlobService {
         // 5. Add to RAM Cache
         this.cache.put(nodeId, doc);
 
-        // 6. Ensure metadata is initialized (fixes boot flaws)
-        const hasMeta = await this.storage.getNoteMeta(nodeId);
-        if (!hasMeta) {
-            await this.persistNoteMeta(nodeId, doc);
-        }
-
         return doc;
     }
 

@@ -40,6 +40,19 @@ export class SyncOrchestrator {
             logger.debug(`[SyncOrchestrator] Note Local Update: ${nodeId}`);
             this.providerManager.broadcastNoteUpdate(nodeId, update);
         });
+
+        // 2. Remote Note Update -> Import into Local CRDT
+        this.events.on('note:remote-update', async (nodeId: string, update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            
+            logger.debug(`[SyncOrchestrator] Note Remote Update received for: ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
+            try {
+                await this.noteBlob.importRemoteUpdate(nodeId, update);
+                this.loro.applyToDisk();
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to import remote update for ${nodeId}`, e);
+            }
+        });
         
         // --- Note Manifest Handshake ---
 
@@ -67,7 +80,7 @@ export class SyncOrchestrator {
 
                     // Case 1: We don't have this note at all → request full snapshot
                     if (!localMeta) {
-                        logger.debug(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot.`);
+                        logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId}`);
                         const strategy = this.providerManager.getStrategy(strategyId as any);
                         if (strategy?.provider && typeof strategy.provider.sendNoteRequest === 'function') {
                             strategy.provider.sendNoteRequest(nodeId, peerId);
@@ -104,7 +117,7 @@ export class SyncOrchestrator {
                     }
 
                     // Case 4: Both differ → export delta and send
-                    logger.debug(`[SyncOrchestrator] Note ${nodeId}: diverged. Exporting delta for ${peerId}`);
+                    logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged (LocalHash: ${localMeta.hash.substring(0, 8)}, RemoteHash: ${remoteMeta.hash.substring(0, 8)}). Exporting delta for ${peerId}`);
                     const localDoc = await this.noteBlob.getDoc(nodeId);
                     const remoteFrontiers = decodeFrontiers(remoteMeta.frontiers);
                     const remoteVV = localDoc.frontiersToVV(remoteFrontiers);
@@ -190,8 +203,9 @@ export class SyncOrchestrator {
                     return;
                 }
 
-                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId}`);
+                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId.substring(0, 8)}`);
                 await this.noteBlob.replaceDoc(nodeId, snapshot);
+                this.loro.applyToDisk();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to apply reset for note ${nodeId}`, e);
             }

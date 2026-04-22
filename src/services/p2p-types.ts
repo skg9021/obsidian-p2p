@@ -6,6 +6,8 @@ export interface PeerInfo {
     source: 'local' | 'internet' | 'both' | 'unknown';
     isHost?: boolean;
     peerId?: string; // Trystero/Signaling ID (often same as Loro PeerId if we set it)
+    lastSeen?: number;
+    color?: string;
 }
 
 export interface PeerState {
@@ -61,3 +63,4 @@ export interface NoteResetPayload {
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export type SignalingStatus = 'idle' | 'searching' | 'running' | 'connecting' | 'connected' | 'error';

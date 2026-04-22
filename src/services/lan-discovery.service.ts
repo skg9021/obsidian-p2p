@@ -28,6 +28,10 @@ export class LANDiscoveryService extends Events {
         super();
     }
 
+    public setMyDeviceId(id: string) {
+        this.myDeviceId = id;
+    }
+
     private createSocket() {
         if (this.socket || Platform.isMobile) return;
 
@@ -54,16 +58,18 @@ export class LANDiscoveryService extends Events {
                         for (const net of ifaceList) {
                             if (net.family === 'IPv4' && !net.internal) {
                                 try {
+                                    logger.trace(`[LAN Discovery] Adding multicast membership on ${net.address}`);
                                     this.socket?.addMembership(DISCOVERY_MULTICAST_ADDRESS, net.address);
                                     membershipAdded = true;
                                 } catch (e) {
-                                    // Ignore specific interface errors
+                                    logger.trace(`[LAN Discovery] Failed to add membership on ${net.address}: ${e.message}`);
                                 }
                             }
                         }
                     }
 
                     if (!membershipAdded) {
+                        logger.trace(`[LAN Discovery] Adding default multicast membership`);
                         this.socket?.addMembership(DISCOVERY_MULTICAST_ADDRESS);
                     }
 
@@ -75,10 +81,13 @@ export class LANDiscoveryService extends Events {
 
             this.socket.on('message', (msg: Buffer, rinfo: any) => {
                 try {
+                    logger.trace(`[LAN Discovery] Received packet from ${rinfo.address}:${rinfo.port}`);
                     const data: DiscoveryBeacon = JSON.parse(msg.toString());
                     if (data.type === 'obsidian-p2p-beacon' && data.peerInfo?.deviceId) {
                         const peerId = data.peerInfo.deviceId;
                         if (this.myDeviceId && peerId === this.myDeviceId) return;
+
+                        logger.trace(`[LAN Discovery] Beacon parsed from ${data.peerInfo.name} (${peerId})`);
 
                         if (this.peerTimeouts.has(peerId)) {
                             clearTimeout(this.peerTimeouts.get(peerId)!);
