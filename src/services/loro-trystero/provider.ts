@@ -331,20 +331,34 @@ export class LoroProvider {
         const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
         const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
 
-        this.sendUpdate = sendUpdate;
-        this.sendSnapshot = sendSnapshot;
-        this.sendHandshake = sendHandshake;
-        this.sendPanic = sendPanic;
-        this.sendProbe = sendProbe;
-        this.sendProbeRes = sendProbeRes;
-        this.sendPresence = sendPresence;
+        this.sendUpdate = (data: Uint8Array, peerId?: string) => {
+            sendUpdate(encode(data), peerId);
+        };
+        this.sendSnapshot = (data: Uint8Array, peerId?: string) => {
+            sendSnapshot(encode(data), peerId);
+        };
+        this.sendHandshake = (data: Uint8Array, peerId?: string) => {
+            sendHandshake(encode(data), peerId);
+        };
+        this.sendPanic = (data: any, peerId?: string) => {
+            sendPanic(encode(data), peerId);
+        };
+        this.sendProbe = (hash: string) => {
+            sendProbe(encode(hash));
+        };
+        this.sendProbeRes = (payload: any, peerId: string) => {
+            sendProbeRes(encode(payload), peerId);
+        };
+        this.sendPresence = (payload: any, peerId?: string) => {
+            sendPresence(encode(payload), peerId);
+        };
         this.sendNoteUpdate = (payload: any, peerId?: string) => {
             const encoded = encode(payload);
             sendNoteUpdate(encoded, peerId);
         };
         this.sendNoteRequest = (nodeId: string, peerId: string) => {
             this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
-            sendNoteRequest(nodeId, peerId);
+            sendNoteRequest(encode(nodeId), peerId);
         };
         this.sendNoteSnapshot = (payload: any, peerId?: string) => {
             const encoded = encode(payload);
@@ -358,30 +372,66 @@ export class LoroProvider {
             const encoded = encode(payload);
             sendNoteReset(encoded, peerId);
         };
-        this.sendVVReq = sendVVReq;
-        this.sendVVRes = sendVVRes;
+        this.sendVVReq = (payload: any, peerId: string) => {
+            sendVVReq(encode(payload), peerId);
+        };
+        this.sendVVRes = (payload: any, peerId: string) => {
+            sendVVRes(encode(payload), peerId);
+        };
 
         // --- Register ALL Listeners immediately ---
         
-        getUpdate((data: any, peerId: string) => this.handleUpdate(data, peerId));
-        getSnapshot((data: any, peerId: string) => this.handleSnapshot(data, peerId));
-        getHandshake((data: any, peerId: string) => this.handleHandshake(data, peerId));
-        getPanic((data: any, peerId: string) => this.handlePanic(data, peerId));
-        getPresence((data: any, peerId: string) => this.handlePresence(data, peerId));
+        getUpdate((data: any, peerId: string) => {
+            try { this.handleUpdate(decode(data), peerId); } catch(e) { logger.error('Loro: Update decode fail', e); }
+        });
+        getSnapshot((data: any, peerId: string) => {
+            try { this.handleSnapshot(decode(data), peerId); } catch(e) { logger.error('Loro: Snap decode fail', e); }
+        });
+        getHandshake((data: any, peerId: string) => {
+            try { this.handleHandshake(decode(data), peerId); } catch(e) { logger.error('Loro: Handshake decode fail', e); }
+        });
+        getPanic((data: any, peerId: string) => {
+            try { this.handlePanic(decode(data), peerId); } catch(e) { logger.error('Loro: Panic decode fail', e); }
+        });
+        getPresence((data: any, peerId: string) => {
+            try { this.handlePresence(decode(data), peerId); } catch(e) { logger.error('Loro: Presence decode fail', e); }
+        });
         getNoteUpdate((data: any, peerId: string) => this.handleNoteUpdate(data, peerId));
-        getNoteRequest((nodeId: string, peerId: string) => this.handleNoteRequest(nodeId, peerId));
+        getNoteRequest((data: any, peerId: string) => {
+            try { this.handleNoteRequest(decode(data) as string, peerId); } catch(e) { logger.error('Loro: NoteReq decode fail', e); }
+        });
         getNoteSnapshot((data: any, peerId: string) => this.handleNoteSnapshot(data, peerId));
         getNoteManifest((data: any, peerId: string) => this.handleNoteManifest(data, peerId));
         getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
-        getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
-        getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
-        getProbe((hash: string, peerId: string) => {
+        getVVReq((data: any, peerId: string) => {
+            try { this.handleVVReq(decode(data), peerId); } catch(e) { logger.error('Loro: VVReq decode fail', e); }
+        });
+        getVVRes((data: any, peerId: string) => {
+            try { this.handleVVRes(decode(data), peerId); } catch(e) { logger.error('Loro: VVRes decode fail', e); }
+        });
+        getProbe((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
-            this.onProbeCallback(hash, peerId);
+            try {
+                const hash = decode(data) as string;
+                this.onProbeCallback(hash, peerId);
+            } catch (e) {
+                logger.error('[LoroProvider] Failed to decode Probe', e);
+            }
         });
         getProbeRes((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeResCallback) return;
-            this.onProbeResCallback(data, peerId);
+            try {
+                const payload = decode(data) as any;
+                // Unpack the object { hash, loroId } into the expected callback signature (hash, loroId)
+                if (payload && typeof payload === 'object' && payload.hash) {
+                    this.onProbeResCallback(payload.hash, payload.loroId);
+                } else {
+                    // Fallback for older peers sending raw strings
+                    this.onProbeResCallback(payload, peerId);
+                }
+            } catch (e) {
+                logger.error('[LoroProvider] Failed to decode Probe Response', e);
+            }
         });
     }
 
