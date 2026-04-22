@@ -104,6 +104,8 @@ export class LoroProvider {
     private unsubs: (() => void)[] = [];
     /** Guard to ensure Trystero actions are only initialized once. */
     private actionsInitialized = false;
+    /** Cache of the last sent local presence to prevent broadcast storms. */
+    private lastSentPresence: string | null = null;
 
     /**
      * Creates an instance of LoroProvider.
@@ -482,42 +484,31 @@ export class LoroProvider {
          */
         const unsub = this.ephemeral.subscribe(() => {
             if (this.isDestroyed) return;
-            const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
+            const myId = this.doc.peerIdStr;
+            const myPresence = this.ephemeral.get(myId) as Record<string, any>;
             if (myPresence) {
+                // Deduplicate broadcasts to prevent presence ping-pong loops
+                const presenceStr = JSON.stringify(myPresence);
+                if (presenceStr === this.lastSentPresence) return;
+                this.lastSentPresence = presenceStr;
+
                 this.sendPresence({
-                    id: this.doc.peerIdStr,
+                    id: myId,
                     ...myPresence
                 });
             }
         });
         this.unsubs.push(unsub);
 
-        // Send initial presence immediately to all existing peers
+        // Initial broadcast
         const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
         if (myPresence) {
+            this.lastSentPresence = JSON.stringify(myPresence);
             this.sendPresence({
                 id: this.doc.peerIdStr,
                 ...myPresence
             });
         }
-
-        /**
-         * Presence Heartbeat.
-         * Periodically re-broadcasts presence to ensure late-joiners receive current state.
-         */
-        const interval = setInterval(() => {
-            if (this.isDestroyed) {
-                clearInterval(interval);
-                return;
-            }
-            const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
-            if (myPresence) {
-                this.sendPresence({
-                    id: this.doc.peerIdStr,
-                    ...myPresence
-                });
-            }
-        }, 10000);
     }
 
     /**
