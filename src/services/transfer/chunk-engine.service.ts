@@ -67,7 +67,7 @@ export class ChunkEngine {
                 hash, 
                 index: i, 
                 total: totalChunks,
-                chunk: Array.from(chunk) // JSON-safe for Trystero
+                chunk: chunk // Raw Uint8Array (binary-safe with MsgPack)
             });
         }
     }

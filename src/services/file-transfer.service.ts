@@ -14,6 +14,7 @@ import { AssetProber } from './transfer/asset-prober.service';
 import { ChunkEngine } from './transfer/chunk-engine.service';
 import { S3FallbackManager } from './transfer/s3-fallback.service';
 import { LoroCore } from './loro/loro-core';
+import { encode, decode } from '@msgpack/msgpack';
 
 /**
  * FileTransferService: The Orchestrator for P2P binary asset synchronization.
@@ -109,6 +110,18 @@ export class FileTransferService {
             // Always queue the download, even if registryMeta is null (prober will handle it)
             this.queueDownload(path, hash, registryMeta);
         }
+
+        // [ROBUSTNESS] Purge stale state for hashes no longer in the tree
+        this.downloadQueue = this.downloadQueue.filter(q => this.reconciler.getNodesByHash(q.hash).length > 0);
+        for (const hash of Array.from(this.pendingDownloads)) {
+            if (this.reconciler.getNodesByHash(hash).length === 0) {
+                logger.info(`[FileSync] Aborting pending download for orphaned hash: ${hash.substring(0, 8)}`);
+                this.pendingDownloads.delete(hash);
+                this.chunkEngine.clear(hash);
+                this.activeDownloads = Math.max(0, this.activeDownloads - 1);
+            }
+        }
+
         this.processQueue();
     }, 1500, true);
 
@@ -126,10 +139,17 @@ export class FileTransferService {
                 const [sendRequest, getRequest] = room.makeAction('f-req');
                 const [sendChunk, getChunk] = room.makeAction('f-data');
 
-                this.transferAction[strategyId] = { sendRequest, sendChunk };
+                this.transferAction[strategyId] = { 
+                    sendRequest: (hash: string, peerId?: string) => sendRequest(encode(hash), peerId), 
+                    sendChunk: (payload: any, peerId?: string) => sendChunk(encode(payload), peerId)
+                };
 
-                getRequest(async (hash: string, peerId: string) => this.handleFileRequest(hash, peerId, strategyId));
-                getChunk((payload: any, peerId: string) => this.handleFileChunk(payload, peerId, strategyId));
+                getRequest(async (data: any, peerId: string) => {
+                    try { this.handleFileRequest(decode(data) as string, peerId, strategyId); } catch(e) { logger.error('FileSync: Req decode fail', e); }
+                });
+                getChunk((data: any, peerId: string) => {
+                    try { this.handleFileChunk(decode(data), peerId, strategyId); } catch(e) { logger.error('FileSync: Chunk decode fail', e); }
+                });
 
                 // Discovery Probes
                 p.setProbeCallbacks(

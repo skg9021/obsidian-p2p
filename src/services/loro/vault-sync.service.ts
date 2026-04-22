@@ -183,8 +183,26 @@ export class VaultSyncService implements IVaultSyncService {
                 }
             };
 
+            const oldPaths = Array.from(this.index.getAllNodePaths().keys());
             const roots = (this.core.tree as any).roots() || [];
             for (const root of roots) await processNode(root, '');
+
+            // [PHASE 5] Deletion Propagation: Identify and remove files/folders on disk that 
+            // no longer exist in the CRDT tree.
+            const deletedPaths = oldPaths.filter(p => !newNodePathCache.has(p));
+            // Sort by length descending to delete children before parents
+            deletedPaths.sort((a, b) => b.length - a.length);
+
+            for (const path of deletedPaths) {
+                const file = this.app.vault.getAbstractFileByPath(path);
+                if (file) {
+                    logger.info(`[VaultSync] Trashing ${path} (Removed in CRDT)`);
+                    // Respect Obsidian trash settings
+                    const useSystemTrash = (this.app.vault as any).getConfig?.('trashOption') === 'system';
+                    await this.app.vault.trash(file, useSystemTrash);
+                    this.localFileCache.delete(path);
+                }
+            }
 
             // Update the global path-to-ID cache with the new materialization
             this.index.syncCache(newNodePathCache);
@@ -486,7 +504,8 @@ export class VaultSyncService implements IVaultSyncService {
                 if (!node || node.isDeleted()) {
                     // CRDT says it was deleted remotely while we were offline
                     logger.warn(`[VaultSync] File "${path}" exists on disk but is DELETED in CRDT. Authoritative delete.`);
-                    await this.app.vault.delete(file);
+                    const useSystemTrash = (this.app.vault as any).getConfig?.('trashOption') === 'system';
+                    await this.app.vault.trash(file, useSystemTrash);
                     continue;
                 }
 
