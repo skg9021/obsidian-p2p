@@ -438,6 +438,15 @@ export class LoroProvider {
                 // 2. Transmit Handshake
                 this.log(`Sending Handshake to ${peerId} (Frontiers: ${frontiersArray.length} bytes)`);
                 this.sendHandshake(frontiersArray, peerId);
+
+                // 3. Send Presence to the joining peer immediately so they see our name
+                const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
+                if (myPresence) {
+                    this.sendPresence({
+                        id: this.doc.peerIdStr,
+                        ...myPresence
+                    }, peerId);
+                }
             } catch (e) {
                 logger.error(`[LoroProvider] Handshake initialization failed for ${peerId}`, e);
             }
@@ -536,6 +545,15 @@ export class LoroProvider {
             }
         });
         this.unsubs.push(unsub);
+
+        // Send initial presence immediately to all existing peers
+        const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
+        if (myPresence) {
+            this.sendPresence({
+                id: this.doc.peerIdStr,
+                ...myPresence
+            });
+        }
 
         /**
          * Presence Heartbeat.

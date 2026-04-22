@@ -7,11 +7,12 @@ import { PeerInfo } from '../p2p-types';
 export class PresenceService {
     constructor(private core: LoroCore) {}
 
+    private localPresence: any = {};
+
     updatePresence(data: any) {
         const myId = this.core.peerIdStr;
-        const current = (this.core.ephemeral.get(myId) || {}) as Record<string, any>;
-        const updated = { ...current, ...data };
-        this.core.ephemeral.set(myId, updated);
+        this.localPresence = { ...this.localPresence, ...data };
+        this.core.ephemeral.set(myId, this.localPresence);
 
         if (data.name) {
             this.core.presenceMap.set(myId, data.name);

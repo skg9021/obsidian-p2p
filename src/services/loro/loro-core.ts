@@ -30,7 +30,7 @@ export class LoroCore implements ILoroCore {
         this.tree = this.doc.getTree('vault_structure');
         this.vaultRegistry = this.doc.getMap('vault_registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
-        this.ephemeral = new this.EphemeralStoreClass(30000); // 30s TTL
+        this.ephemeral = new this.EphemeralStoreClass(60000); // 60s TTL
         
         logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
     }
