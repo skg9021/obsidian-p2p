@@ -22,14 +22,14 @@ Seamless, reliable, and private local-first synchronization.
 ### Active
 
 - [ ] Fix LAN peer connectivity (Signaling/WebRTC negotiation)
-- [ ] Implement exponential backoff for connection retries
-- [ ] Add manual "Find Server" option for LAN discovery
-- [ ] Refactor MQTT to be signaling-only (data offloading)
 
 ### Out of Scope
 
 - [Direct Bluetooth Sync] — Focus is on Wi-Fi/Internet for now.
 - [Mobile App Port] — Focus is on the Obsidian Desktop/Mobile plugin environment.
+- [ ] Implement exponential backoff for connection retries
+- [ ] Add manual "Find Server" option for LAN discovery
+- [ ] Refactor MQTT to be signaling-only (data offloading)
 
 ## Context
 

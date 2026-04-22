@@ -202,6 +202,16 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
+        // Listen to signaling status changes
+        if (this.providerManager) {
+            this.providerManager.onSignalingStatusChanged = () => {
+                const settingTab = (this.app as any).setting.lastTab;
+                if (settingTab instanceof P2PSyncSettingTab) {
+                    settingTab.updatePeerList();
+                }
+            };
+        }
+
         this.events.on('loro:doc-replaced', (newDoc: any) => {
             logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
             this.providerManager?.setupLoro(newDoc, this.loroService.ephemeral);
