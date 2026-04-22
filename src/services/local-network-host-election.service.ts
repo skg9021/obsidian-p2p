@@ -36,6 +36,7 @@ export class LocalNetworkHostElectionService {
     public async initialize() {
         if (this.initialized) return;
         this.initialized = true;
+        this.lanDiscoveryService.setMyDeviceId(this.loro.peerId);
         await this.startElection();
     }
 

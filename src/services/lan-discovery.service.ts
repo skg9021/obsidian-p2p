@@ -28,6 +28,10 @@ export class LANDiscoveryService extends Events {
         super();
     }
 
+    public setMyDeviceId(id: string) {
+        this.myDeviceId = id;
+    }
+
     private createSocket() {
         if (this.socket || Platform.isMobile) return;
 
@@ -81,8 +85,9 @@ export class LANDiscoveryService extends Events {
                     const data: DiscoveryBeacon = JSON.parse(msg.toString());
                     if (data.type === 'obsidian-p2p-beacon' && data.peerInfo?.deviceId) {
                         const peerId = data.peerInfo.deviceId;
-                        logger.trace(`[LAN Discovery] Beacon parsed from ${data.peerInfo.name} (${peerId})`);
                         if (this.myDeviceId && peerId === this.myDeviceId) return;
+
+                        logger.trace(`[LAN Discovery] Beacon parsed from ${data.peerInfo.name} (${peerId})`);
 
                         if (this.peerTimeouts.has(peerId)) {
                             clearTimeout(this.peerTimeouts.get(peerId)!);

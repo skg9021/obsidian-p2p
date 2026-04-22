@@ -39,7 +39,7 @@ export class LocalServerService {
      * @param args Additional metadata for the log.
      */
     private log(msg: string, ...args: any[]) {
-        if (this.settings.enableDebugLogs) logger.debug(`[P2P SignalingServer] ${msg}`, ...args);
+        logger.info(`[P2P SignalingServer] ${msg}`, ...args);
     }
 
     /**
@@ -228,7 +228,16 @@ export class LocalServerService {
                                         }
                                     } catch {}
 
-                                    logger.trace(`[Signaling Server] Relaying ${actionDesc} to ${receivers.size} peers on ${message.topic}`);
+                                    const relayPeers = receivers.size - 1;
+                                    logger.trace(`[Signaling Server] Relaying ${actionDesc} to ${relayPeers} other peers on ${message.topic}`);
+                                    
+                                    if (relayPeers > 0) {
+                                        const peerIps = Array.from(receivers)
+                                            .filter(r => r !== ws)
+                                            .map((r: any) => this.connectedClients.get(r) || 'unknown')
+                                            .join(', ');
+                                        logger.trace(`[Signaling Server] Target Peer IPs: ${peerIps}`);
+                                    }
 
                                     receivers.forEach((receiver: any) => {
                                         if (receiver.readyState === 1 && receiver !== ws) { // OPEN (Exclude sender)
