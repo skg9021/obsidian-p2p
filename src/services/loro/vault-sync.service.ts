@@ -130,23 +130,36 @@ export class VaultSyncService implements IVaultSyncService {
                     if (file instanceof TFile) {
                         const { mtime, size } = file.stat;
                         const cached = this.localFileCache.get(fullPath);
-                        const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
 
-                        // [PHASE 4] Metadata Guard: Skip reading from disk if mtime/size matches our last known state
-                        // AND the content we intend to write matches what we already believe is on disk.
-                        if (cached && cached.mtime === mtime && cached.size === size && cached.hash === currentContentHash) {
-                            return;
+                        // [PHASE 4] Metadata Guard: Skip hashing and reading if mtime/size matches our last known state
+                        // and the CRDT content hasn't changed since our last write.
+                        if (cached && cached.mtime === mtime && cached.size === size) {
+                            const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                            if (cached.hash === currentContentHash) {
+                                return;
+                            }
                         }
 
                         const current = await this.app.vault.read(file);
+                        const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                        
                         if (current !== content && content !== '') {
                             await this.app.vault.modify(file, content);
                             // Refresh cache after write to seal the state
-                            const newStat = file.stat;
-                            this.localFileCache.set(fullPath, { mtime: newStat.mtime, size: newStat.size, hash: currentContentHash });
+                            const updatedStat = (this.app.vault.getAbstractFileByPath(fullPath) as TFile).stat;
+                            this.localFileCache.set(fullPath, {
+                                mtime: updatedStat.mtime,
+                                size: updatedStat.size,
+                                hash: currentContentHash
+                            });
                         } else {
-                            // Even if content matched, update cache to avoid future reads
-                            this.localFileCache.set(fullPath, { mtime, size, hash: currentContentHash });
+                            // Even if content matches, update cache with current disk metadata 
+                            // to prevent repeated reads on every heartbeat.
+                            this.localFileCache.set(fullPath, {
+                                mtime: mtime,
+                                size: size,
+                                hash: currentContentHash
+                            });
                         }
                     } else if (!file) {
                         await this.ensureFolder(fullPath);
