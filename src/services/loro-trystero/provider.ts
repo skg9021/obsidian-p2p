@@ -259,8 +259,23 @@ export class LoroProvider {
 
     private handleNoteManifest(data: any, peerId: string) {
         if (this.isDestroyed || !this.onNoteManifestCallback) return;
-        const manifest = new Map(data);
-        this.onNoteManifestCallback(manifest as any, peerId);
+        try {
+            const entries = data?.entries || data;
+            if (!Array.isArray(entries)) {
+                logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof data);
+                return;
+            }
+            const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
+            for (const entry of entries) {
+                manifest.set(entry.nodeId, {
+                    hash: entry.hash,
+                    frontiers: new Uint8Array(entry.frontiers),
+                });
+            }
+            this.onNoteManifestCallback(manifest, peerId);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteManifest failed for ${peerId}`, e);
+        }
     }
 
     private handleNoteReset(data: NoteResetPayload, peerId: string) {
