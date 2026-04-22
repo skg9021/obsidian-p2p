@@ -1,0 +1,32 @@
+# Project Roadmap: Obsidian P2P Connectivity Stabilization
+
+## Milestone 1: Fundamental Reliability (Current)
+
+### Phase 1: Diagnostic Visibility & Enhanced Logging
+Add deep visibility into the connection lifecycle to identify why peers fail to find each other on LAN.
+- [ ] Implement `LoggerService` enhancements for network tracing.
+- [ ] Add signaling state events to `ProviderManager`.
+- [ ] Create a Connectivity Debug View in Obsidian settings.
+
+### Phase 2: Robust LAN Discovery & Connection
+Ensure peers can connect even when multicast/UDP is blocked or unreliable.
+- [ ] Implement "Manual Server IP" fallback in settings.
+- [ ] Add exponential backoff to Trystero signaling reconnection.
+- [ ] Fix initialization race conditions between `LocalServerService` and `LANDiscoveryService`.
+
+### Phase 3: Signaling Hardening & Fallbacks
+Optimize the signaling layer to be more resilient and less chatty.
+- [ ] Refactor MQTT to be strictly signaling-only (offload Loro data to direct P2P).
+- [ ] Implement "Hybrid Signaling": Use MQTT to exchange LAN IPs when UDP discovery fails.
+- [ ] Add peer heartbeat and stale connection cleanup.
+
+### Phase 4: Sync Convergence & Conflict Polish
+Ensure data flows reliably once the connection is established.
+- [ ] Fix missing sync triggers after rapid bursts of changes.
+- [ ] Validate conflict resolution renames are correctly reflected on all peers.
+- [ ] Implement "Resync All" manual trigger for recovery.
+
+## Future Milestones
+- **Milestone 2**: Performance & Scalability (Large vaults).
+- **Milestone 3**: Mobile App Porting.
+- **Milestone 4**: Bluetooth / Alternative Transports.
