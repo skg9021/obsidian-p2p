@@ -24,8 +24,11 @@ export class PresenceService {
         this.core.ephemeral.set(myId, this.localPresence);
 
         if (data.name) {
-            this.core.presenceMap.set(myId, data.name);
-            this.core.doc.commit();
+            const currentName = this.core.presenceMap.get(myId);
+            if (currentName !== data.name) {
+                this.core.presenceMap.set(myId, data.name);
+                this.core.doc.commit();
+            }
         }
     }
 
