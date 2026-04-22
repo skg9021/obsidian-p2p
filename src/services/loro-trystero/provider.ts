@@ -1,4 +1,5 @@
 import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
+import { encode, decode } from '@msgpack/msgpack';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../p2p-types';
 import { DEV_CONFIG } from '../../dev-config';
@@ -242,10 +243,14 @@ export class LoroProvider {
         this.onPeerUpdateCallbacks.forEach(cb => cb());
     }
 
-    private handleNoteUpdate(data: NoteUpdatePayload, peerId: string) {
+    private handleNoteUpdate(data: Uint8Array, peerId: string) {
         if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-        const bytes = data.update instanceof Uint8Array ? data.update : new Uint8Array(data.update);
-        this.onNoteUpdateCallback(data.nodeId, bytes);
+        try {
+            const payload = decode(data) as any;
+            this.onNoteUpdateCallback(payload.nodeId, payload.update);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteUpdate failed for ${peerId}`, e);
+        }
     }
 
     private handleNoteRequest(nodeId: string, peerId: string) {
@@ -253,25 +258,30 @@ export class LoroProvider {
         this.onNoteRequestCallback(nodeId, peerId);
     }
 
-    private handleNoteSnapshot(data: NoteUpdatePayload, peerId: string) {
+    private handleNoteSnapshot(data: Uint8Array, peerId: string) {
         if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-        const bytes = data.update instanceof Uint8Array ? data.update : new Uint8Array(data.update);
-        this.onNoteUpdateCallback(data.nodeId, bytes);
+        try {
+            const payload = decode(data) as any;
+            this.onNoteUpdateCallback(payload.nodeId, payload.update);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteSnapshot failed for ${peerId}`, e);
+        }
     }
 
-    private handleNoteManifest(data: any, peerId: string) {
+    private handleNoteManifest(data: Uint8Array, peerId: string) {
         if (this.isDestroyed || !this.onNoteManifestCallback) return;
         try {
-            const entries = data?.entries || data;
+            const payload = decode(data) as any;
+            const entries = payload?.entries || payload;
             if (!Array.isArray(entries)) {
-                logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof data);
+                logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof payload);
                 return;
             }
             const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
             for (const entry of entries) {
                 manifest.set(entry.nodeId, {
                     hash: entry.hash,
-                    frontiers: new Uint8Array(entry.frontiers),
+                    frontiers: entry.frontiers,
                 });
             }
             this.onNoteManifestCallback(manifest, peerId);
@@ -280,10 +290,14 @@ export class LoroProvider {
         }
     }
 
-    private handleNoteReset(data: NoteResetPayload, peerId: string) {
+    private handleNoteReset(data: Uint8Array, peerId: string) {
         if (this.isDestroyed || !this.onNoteResetCallback) return;
-        const bytes = data.snapshot instanceof Uint8Array ? data.snapshot : new Uint8Array(data.snapshot);
-        this.onNoteResetCallback(data.nodeId, data.resetHash, bytes);
+        try {
+            const payload = decode(data) as any;
+            this.onNoteResetCallback(payload.nodeId, payload.resetHash, payload.snapshot);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteReset failed for ${peerId}`, e);
+        }
     }
 
     private async handleVVReq(_: any, peerId: string) {
@@ -324,14 +338,26 @@ export class LoroProvider {
         this.sendProbe = sendProbe;
         this.sendProbeRes = sendProbeRes;
         this.sendPresence = sendPresence;
-        this.sendNoteUpdate = sendNoteUpdate;
+        this.sendNoteUpdate = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
+            sendNoteUpdate(encoded, peerId);
+        };
         this.sendNoteRequest = (nodeId: string, peerId: string) => {
             this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
             sendNoteRequest(nodeId, peerId);
         };
-        this.sendNoteSnapshot = sendNoteSnapshot;
-        this.sendNoteManifest = sendNoteManifest;
-        this.sendNoteReset = sendNoteReset;
+        this.sendNoteSnapshot = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
+            sendNoteSnapshot(encoded, peerId);
+        };
+        this.sendNoteManifest = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
+            sendNoteManifest(encoded, peerId);
+        };
+        this.sendNoteReset = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
+            sendNoteReset(encoded, peerId);
+        };
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
 
@@ -375,10 +401,10 @@ export class LoroProvider {
             try {
                 // 1. Calculate our current state
                 const frontiers = this.doc.frontiers();
-                const frontiersArray = Array.from(encodeFrontiers(frontiers));
+                const frontiersArray = encodeFrontiers(frontiers);
                 
                 // 2. Transmit Handshake
-                this.log(`Sending Handshake to ${peerId} (Frontiers: ${frontiersArray.length} bytes)`);
+                this.log(`Sending Handshake to ${peerId} (Frontiers: ${frontiersArray.byteLength} bytes)`);
                 this.sendHandshake(frontiersArray, peerId);
 
                 // 3. Send Presence to the joining peer immediately so they see our name
@@ -656,8 +682,7 @@ export class LoroProvider {
      */
     public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
         if (this.isDestroyed) return;
-        // Convert Uint8Array to plain Array for JSON-safe Trystero transport
-        this.sendNoteUpdate({ nodeId, update: Array.from(update) });
+        this.sendNoteUpdate({ nodeId, update });
     }
 
     /**
@@ -673,11 +698,11 @@ export class LoroProvider {
         targetPeerId?: string
     ) {
         if (this.isDestroyed) return;
-        // Convert to JSON-safe format (Map and Uint8Array are not JSON-serializable)
+        
         const entries = Array.from(manifest.entries()).map(([nodeId, meta]) => ({
             nodeId,
             hash: meta.hash,
-            frontiers: Array.from(meta.frontiers),
+            frontiers: meta.frontiers,
         }));
         const payload = { entries };
         if (targetPeerId) {
@@ -703,7 +728,7 @@ export class LoroProvider {
         this.sendNoteReset({
             nodeId,
             resetHash,
-            snapshot: Array.from(snapshot),
+            snapshot,
         }, targetPeerId);
     }
 

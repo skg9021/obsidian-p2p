@@ -26,7 +26,25 @@ Ensure data flows reliably once the connection is established.
 - [ ] Validate conflict resolution renames are correctly reflected on all peers.
 - [ ] Implement "Resync All" manual trigger for recovery.
 
+## Milestone 2: Performance & Stability Hardening (ACTIVE)
+**Goal**: Eliminate high idle CPU usage and optimize network throughput.
+
+### Phase 1: Presence Storm Mitigation
+- [ ] Fix redundant presence broadcasts in `LoroProvider`.
+- [ ] Track `lastSentPresence` to deduplicate ephemeral updates.
+
+### Phase 2: Persistent Metadata Decoupling
+- [ ] Decouple peer-metadata heartbeats from persistent `doc.commit()`.
+- [ ] Stop heartbeats from triggering vault-wide `applyToDisk` reconciliation.
+
+### Phase 3: Binary Serialization Optimization
+- [ ] Replace `Array.from()` with direct `Uint8Array` transport in Trystero.
+- [ ] Optimize manifest and snapshot data paths.
+
+### Phase 4: Hash-Based Vault Reconciliation
+- [ ] Implement `syncedHashes` cache in `VaultSyncService`.
+- [ ] Skip file I/O for unchanged CRDT nodes.
+
 ## Future Milestones
-- **Milestone 2**: Performance & Scalability (Large vaults).
 - **Milestone 3**: Mobile App Porting.
 - **Milestone 4**: Bluetooth / Alternative Transports.
