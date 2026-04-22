@@ -21,6 +21,13 @@ export class VaultSyncService implements IVaultSyncService {
     private LoroTextClass: any;
     private statusBar: HTMLElement | null = null;
 
+    /**
+     * Local cache of file metadata to prevent redundant disk I/O.
+     * Maps vault path -> { mtime, size, contentHash }.
+     * This cache is local-only and never shared over the network.
+     */
+    private localFileCache = new Map<string, { mtime: number, size: number, hash: string }>();
+
     // Batching for local events
     private pendingLocalEvents: boolean = false;
     private batchTimer: any = null;
@@ -121,13 +128,34 @@ export class VaultSyncService implements IVaultSyncService {
 
                     const file = this.app.vault.getAbstractFileByPath(fullPath);
                     if (file instanceof TFile) {
+                        const { mtime, size } = file.stat;
+                        const cached = this.localFileCache.get(fullPath);
+                        const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+
+                        // [PHASE 4] Metadata Guard: Skip reading from disk if mtime/size matches our last known state
+                        // AND the content we intend to write matches what we already believe is on disk.
+                        if (cached && cached.mtime === mtime && cached.size === size && cached.hash === currentContentHash) {
+                            return;
+                        }
+
                         const current = await this.app.vault.read(file);
                         if (current !== content && content !== '') {
                             await this.app.vault.modify(file, content);
+                            // Refresh cache after write to seal the state
+                            const newStat = file.stat;
+                            this.localFileCache.set(fullPath, { mtime: newStat.mtime, size: newStat.size, hash: currentContentHash });
+                        } else {
+                            // Even if content matched, update cache to avoid future reads
+                            this.localFileCache.set(fullPath, { mtime, size, hash: currentContentHash });
                         }
                     } else if (!file) {
                         await this.ensureFolder(fullPath);
                         await this.app.vault.create(fullPath, content);
+                        const newFile = this.app.vault.getAbstractFileByPath(fullPath);
+                        if (newFile instanceof TFile) {
+                            const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                            this.localFileCache.set(fullPath, { mtime: newFile.stat.mtime, size: newFile.stat.size, hash });
+                        }
                     }
                 } else if (type === 'folder') {
                     try {
@@ -202,6 +230,7 @@ export class VaultSyncService implements IVaultSyncService {
         });
 
         this.index.deleteCache(oldPath);
+        this.localFileCache.delete(oldPath);
         this.index.updateCache(newPath, node.id.toString());
         this.scheduleBatchCommit();
     }
@@ -227,6 +256,7 @@ export class VaultSyncService implements IVaultSyncService {
         this.core.tree.delete(nodeId as any);
         this.core.vaultRegistry.delete(nodeId);
         this.index.deleteCache(path);
+        this.localFileCache.delete(path);
         this.scheduleBatchCommit();
     }
 
@@ -250,9 +280,19 @@ export class VaultSyncService implements IVaultSyncService {
         // In the manifest-handshake architecture, Markdown history is strictly offloaded.
         const noteDoc = await this.noteBlob.getDoc(node.id.toString());
         const text = noteDoc.getText('text');
-        if (text.toString() !== content) {
+        const currentContent = text.toString();
+
+        if (currentContent !== content) {
             text.update(content);
             noteDoc.commit();
+            
+            // Update local cache to prevent redundant re-reads during the next audit
+            const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+            this.localFileCache.set(file.path, { 
+                mtime: file.stat.mtime, 
+                size: file.stat.size, 
+                hash 
+            });
         }
     }
 
@@ -420,6 +460,9 @@ export class VaultSyncService implements IVaultSyncService {
                 // IMPORTANT: Populate NoteBlob text content for dynamically discovered offline notes
                 if (!isFolder && newNode && file instanceof TFile && file.extension === 'md') {
                     await this.handleLocalModify(file);
+                } else if (!isFolder && file instanceof TFile) {
+                    // For non-MD files, just record the hash and metadata
+                    this.localFileCache.set(path, { mtime: file.stat.mtime, size: file.stat.size, hash });
                 }
                 continue;
             }
@@ -437,7 +480,12 @@ export class VaultSyncService implements IVaultSyncService {
                 // In the structural-only root, we no longer maintain a registry hash.
                 // The manifest-based handshake will handle divergence detection later.
                 // For now, we just ensure the note is loaded so local metadata can be computed.
-                await this.noteBlob.getDoc(nodeId);
+                const noteDoc = await this.noteBlob.getDoc(nodeId);
+                
+                // Warm cache for existing files to avoid hashing them in the first heartbeat
+                const content = noteDoc.getText('text').toString();
+                const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
+                this.localFileCache.set(path, { mtime: file.stat.mtime, size: file.stat.size, hash });
             }
         }
 
