@@ -61,3 +61,4 @@ export interface NoteResetPayload {
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+export type SignalingStatus = 'idle' | 'searching' | 'running' | 'connecting' | 'connected' | 'error';

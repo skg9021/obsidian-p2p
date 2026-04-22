@@ -81,18 +81,21 @@ export const joinRoom = strategy({
                 if (manualClose) return;
 
                 try {
+                    logger.trace(`[Trystero Local] WebSocket Connecting to ${url}...`);
                     internalWs = new WebSocket(url);
                     socketProxy.readyState = 0; // CONNECTING
+                    emitSignalingStatus('connecting');
 
                     internalWs.addEventListener('open', () => {
-                        logger.info('[Trystero Local] WebSocket connected');
+                        logger.info(`[Trystero Local] WebSocket Connected to ${url}`);
                         socketProxy.readyState = 1; // OPEN
                         reconnectParams.attempts = 0;
                         reconnectParams.delay = 1000;
+                        emitSignalingStatus('connected');
 
                         // 1. Resend active subscriptions (Critical for re-connect)
                         if (activeSubscriptions.size > 0) {
-                            logger.info(`[Trystero Local] Restoring ${activeSubscriptions.size} subscriptions`);
+                            logger.trace(`[Trystero Local] Restoring ${activeSubscriptions.size} subscriptions`);
                             const topics = Array.from(activeSubscriptions);
                             internalWs?.send(JSON.stringify({ type: 'subscribe', topics }));
                         }
@@ -100,6 +103,7 @@ export const joinRoom = strategy({
                         // 2. Flush queue
                         while (messageQueue.length > 0) {
                             const data = messageQueue.shift();
+                            logger.trace(`[Trystero Local] Flushing queued message`, data);
                             internalWs?.send(typeof data === 'string' ? data : JSON.stringify(data));
                         }
 
@@ -108,31 +112,40 @@ export const joinRoom = strategy({
                     });
 
                     internalWs.addEventListener('message', (event) => {
+                        logger.trace(`[Trystero Local] Message received`, event.data);
                         (listeners['message'] || []).forEach(l => l(event));
                     });
 
-                    internalWs.addEventListener('close', () => {
+                    internalWs.addEventListener('close', (event) => {
                         if (manualClose) {
-                            logger.info('[Trystero Local] WebSocket closed (manual). Stopping reconnect loop.');
+                            logger.info('[Trystero Local] WebSocket closed (manual).');
+                            emitSignalingStatus('idle');
                             return;
                         }
                         socketProxy.readyState = 3; // CLOSED
-                        logger.info(`[Trystero Local] WebSocket closed for ${url}. Reconnecting...`);
+                        logger.warn(`[Trystero Local] WebSocket closed for ${url}. Code: ${event.code}, Reason: ${event.reason}`);
+                        emitSignalingStatus('error');
                         scheduleReconnect();
                     });
 
                     internalWs.addEventListener('error', (e) => {
                         if (!manualClose) {
                             logger.error(`[Trystero Local] WebSocket error for ${url}`, e);
+                            emitSignalingStatus('error');
                         }
                     });
 
                 } catch (e) {
                     if (!manualClose) {
                         logger.error(`[Trystero Local] Connection failed for ${url}`, e);
+                        emitSignalingStatus('error');
                         scheduleReconnect();
                     }
                 }
+            };
+
+            const emitSignalingStatus = (status: string) => {
+                (listeners['signaling-status'] || []).forEach(l => l(status));
             };
 
             const scheduleReconnect = () => {

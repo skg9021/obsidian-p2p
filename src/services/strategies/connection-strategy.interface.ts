@@ -32,6 +32,7 @@ export interface ConnectionStrategy {
 
     // Status
     isConnected(): boolean;
+    getSignalingStatus(): import('../p2p-types').SignalingStatus;
 
     /**
      * Get list of peers currently visible to this strategy.
@@ -48,6 +49,11 @@ export interface ConnectionStrategy {
      * Subscribe to status changes specific to this strategy.
      */
     onStatusChanged(callback: (status: ConnectionStatus) => void): void;
+
+    /**
+     * Subscribe to signaling status changes specific to this strategy.
+     */
+    onSignalingStatusChanged(callback: (status: import('../p2p-types').SignalingStatus) => void): void;
 
     /**
      * Returns the underlying provider instance (e.g. LoroProvider).
