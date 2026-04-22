@@ -58,7 +58,7 @@ export class LoroService {
 
             // 2. Ensure presence is set as early as possible
             this.presence.updatePresence({
-                name: this.settings.deviceName,
+                name: this.settings.deviceName || 'Unknown Device',
                 color: this.settings.userColor,
             });
 

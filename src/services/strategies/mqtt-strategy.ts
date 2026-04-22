@@ -76,7 +76,8 @@ export class MqttStrategy implements ConnectionStrategy {
                     clientId: this.doc.peerIdStr,
                     source: 'internet',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs
+                    enableDebugLogs: settings.enableDebugLogs,
+                    deviceName: settings.deviceName
                 }
             );
 

@@ -112,7 +112,8 @@ export class LocalStrategy implements ConnectionStrategy {
                     clientId: this.doc.peerIdStr,
                     source: 'local',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs
+                    enableDebugLogs: settings.enableDebugLogs,
+                    deviceName: settings.deviceName
                 }
             );
 

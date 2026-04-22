@@ -6,6 +6,8 @@ export interface PeerInfo {
     source: 'local' | 'internet' | 'both' | 'unknown';
     isHost?: boolean;
     peerId?: string; // Trystero/Signaling ID (often same as Loro PeerId if we set it)
+    lastSeen?: number;
+    color?: string;
 }
 
 export interface PeerState {

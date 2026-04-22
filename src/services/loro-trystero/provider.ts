@@ -17,6 +17,8 @@ export interface LoroProviderOptions {
     enableDebugLogs?: boolean;
     /** Frequency in ms to flush batched updates to the network */
     syncDeltaFrequency?: number;
+    /** Human readable device name to use as a fallback */
+    deviceName?: string;
 }
 
 /**
@@ -121,6 +123,165 @@ export class LoroProvider {
         this.setupPresence();
     }
 
+    private handleUpdate(data: any, peerId: string) {
+        if (this.isDestroyed) return;
+        try {
+            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+            this.doc.import(bytes);
+            this.throttledLog(bytes.byteLength);
+            this.debouncedNotifySyncComplete();
+        } catch (err) {
+            logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
+            this.sendPanic({}, peerId);
+        }
+    }
+
+    private handleSnapshot(data: any, peerId: string) {
+        if (this.isDestroyed) return;
+        try {
+            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+            this.doc.import(bytes);
+            this.log(`Imported full snapshot from ${peerId} (${bytes.byteLength} bytes)`);
+            this.notifySyncComplete();
+        } catch (err) {
+            logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
+        }
+    }
+
+    private handleHandshake(receivedFrontierBytes: any, peerId: string) {
+        if (this.isDestroyed) return;
+        this.log(`Handshake received from ${peerId}`);
+        
+        try {
+            const bytes = new Uint8Array(receivedFrontierBytes);
+            const frontiers = decodeFrontiers(bytes);
+            
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] Handshake Detail from ${peerId}:`, {
+                    receivedFrontiers: frontiers.map(f => `${f.counter}@${f.peer}`),
+                    myPeerId: this.doc.peerIdStr,
+                    myFrontiers: this.doc.frontiers().map(f => `${f.counter}@${f.peer}`)
+                });
+            }
+
+            const vv = this.doc.frontiersToVV(frontiers);
+            this.peerFrontiers.set(peerId, vv as any);
+
+            const deltaBuffer = this.doc.export({ mode: 'update', from: vv as any });
+
+            if (deltaBuffer.byteLength > 0) {
+                this.log(`Sending catch-up delta to ${peerId} (${deltaBuffer.byteLength} bytes)`);
+                this.sendUpdate(deltaBuffer, peerId);
+            } else {
+                this.log(`Peer ${peerId} is already up to date or ahead.`);
+            }
+
+            if (this.onNoteManifestCallback) {
+                const manifestData = Array.from(this.options.getNoteManifest());
+                this.sendNoteManifest(manifestData, peerId);
+            }
+
+            this.notifySyncComplete();
+        } catch (e) {
+            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}`, e);
+            this.sendVVReq(this.doc.peerIdStr, peerId);
+        }
+    }
+
+    private async handleVVRes(receivedBytes: any, peerId: string) {
+        if (this.isDestroyed) return;
+        this.log(`Received VV Response Fallback from ${peerId}. Exporting final delta...`);
+        
+        try {
+            const bytes = new Uint8Array(receivedBytes);
+            const loroWasm = await import('loro-crdt') as any;
+            const remoteVV = loroWasm.VersionVector.decode(bytes);
+            
+            const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV as any });
+            if (deltaBuffer.byteLength > 0) {
+                this.sendUpdate(deltaBuffer, peerId);
+            }
+            this.notifySyncComplete();
+        } catch (e) {
+            logger.error(`[LoroProvider] handleVVRes calculation failed for ${peerId}`, e);
+        }
+    }
+
+    private handlePanic(_: any, peerId: string) {
+        if (this.isDestroyed) return;
+        this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
+        this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
+    }
+
+    private handlePresence(data: any, peerId: string) {
+        if (this.isDestroyed) return;
+
+        let name = data.name;
+        if (!name || name === 'Unknown Peer') {
+            const persistentMap = this.doc.getMap('peer-metadata');
+            const storedName = persistentMap.get(data.id || peerId);
+            if (storedName && typeof storedName === 'string') {
+                name = storedName;
+            }
+        }
+
+        const peerInfo: PeerInfo = {
+            id: data.id || peerId,
+            peerId: peerId,
+            name: name || 'Unknown Peer',
+            ip: data.ip,
+            isHost: data.isHost,
+            port: data.port,
+            source: this.options.source,
+            lastSeen: Date.now(),
+            color: data.color
+        };
+
+        this.peers.set(peerId, peerInfo);
+        this.recalculatePeerFrontiers();
+
+        const peerIdStr = data.id || peerId;
+        this.ephemeral.set(peerIdStr, data);
+
+        this.onPeerUpdateCallbacks.forEach(cb => cb());
+    }
+
+    private handleNoteUpdate(data: NoteUpdatePayload, peerId: string) {
+        if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+        const bytes = data.update instanceof Uint8Array ? data.update : new Uint8Array(data.update);
+        this.onNoteUpdateCallback(data.nodeId, bytes);
+    }
+
+    private handleNoteRequest(nodeId: string, peerId: string) {
+        if (this.isDestroyed || !this.onNoteRequestCallback) return;
+        this.onNoteRequestCallback(nodeId, peerId);
+    }
+
+    private handleNoteSnapshot(data: NoteUpdatePayload, peerId: string) {
+        if (this.isDestroyed || !this.onNoteUpdateCallback) return;
+        const bytes = data.update instanceof Uint8Array ? data.update : new Uint8Array(data.update);
+        this.onNoteUpdateCallback(data.nodeId, bytes);
+    }
+
+    private handleNoteManifest(data: any, peerId: string) {
+        if (this.isDestroyed || !this.onNoteManifestCallback) return;
+        const manifest = new Map(data);
+        this.onNoteManifestCallback(manifest as any, peerId);
+    }
+
+    private handleNoteReset(data: NoteResetPayload, peerId: string) {
+        if (this.isDestroyed || !this.onNoteResetCallback) return;
+        const bytes = data.snapshot instanceof Uint8Array ? data.snapshot : new Uint8Array(data.snapshot);
+        this.onNoteResetCallback(data.nodeId, data.resetHash, bytes);
+    }
+
+    private async handleVVReq(_: any, peerId: string) {
+        if (this.isDestroyed) return;
+        this.log(`Received VV Request Fallback from ${peerId}. Sending our VersionVector...`);
+        const vv = this.doc.version().encode();
+        this.sendVVRes(vv, peerId);
+    }
+
     /**
      * Initializes Trystero actions and sets up listeners for remote messages.
      * This includes handling updates, snapshots, handshakes, and note-specific sync.
@@ -163,257 +324,27 @@ export class LoroProvider {
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
 
-        /**
-         * Action listener for incremental document updates.
-         * Applies the received delta to the local Loro document.
-         */
-        getUpdate((data: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            try {
-                const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-                this.doc.import(bytes);
-                this.throttledLog(bytes.byteLength);
-                // Debounced: fires once after a burst of inbound updates settles.
-                // Ensures note manifest exchange is triggered even without a handshake.
-                this.debouncedNotifySyncComplete();
-            } catch (err) {
-                logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
-                this.sendPanic({}, peerId);
-            }
-        });
-
-        /**
-         * Action listener for full document snapshots.
-         * Used to recover from sync drift or catastrophic application errors.
-         */
-        getSnapshot((data: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            try {
-                const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-                this.doc.import(bytes);
-                this.log(`Imported full snapshot from ${peerId} (${bytes.byteLength} bytes)`);
-                this.notifySyncComplete();
-            } catch (err) {
-                logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
-            }
-        });
-
-        /**
-         * Action listener for Frontiers-based handshakes.
-         * Uses binary frontiers to identify what a remote peer is missing.
-         */
-        getHandshake((receivedFrontierBytes: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            this.log(`Handshake received from ${peerId}`);
-            
-            try {
-                // Ensure received bytes are converted to Uint8Array
-                const bytes = new Uint8Array(receivedFrontierBytes);
-                
-                // Decode binary frontiers
-                const frontiers = decodeFrontiers(bytes);
-                
-                if (this.options.enableDebugLogs) {
-                    logger.debug(`[LoroProvider] Handshake Detail from ${peerId}:`, {
-                        receivedFrontiers: frontiers.map(f => `${f.counter}@${f.peer}`),
-                        myPeerId: this.doc.peerIdStr,
-                        myFrontiers: this.doc.frontiers().map(f => `${f.counter}@${f.peer}`)
-                    });
-                }
-
-                // Convert to VersionVector (needed for export)
-                const vv = this.doc.frontiersToVV(frontiers);
-                this.peerFrontiers.set(peerId, vv as any);
-                
-                // Calculate and send missing delta using the converted VersionVector
-                const deltaBuffer = this.doc.export({ mode: 'update', from: vv as any });
-                if (deltaBuffer.byteLength > 0) {
-                    this.sendUpdate(deltaBuffer, peerId);
-                }
-
-                // Signal that our side of this handshake session is complete.
-                // Triggers the manifest exchange via the SyncOrchestrator.
-                this.notifySyncComplete();
-            } catch (e) {
-                logger.warn(`[LoroProvider] Frontiers lookup failed from ${peerId}. Initiating Version Vector fallback negotiation.`);
-                try {
-                    // Export our actual Version Vector directly from Loro
-                    const myVV = this.doc.frontiersToVV(this.doc.frontiers());
-                    this.sendVVReq(Array.from(myVV.encode()), peerId);
-                } catch (fallbackErr) {
-                    // Absolute last resort for pure genesis/master reset corruption
-                    logger.error(`[LoroProvider] Version Vector fallback failed. Sending destructive snapshot to ${peerId}.`, fallbackErr);
-                    this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
-                }
-            }
-        });
-
-        /**
-         * Action listener for Version Vector sync requests (Fallback Mode).
-         * Triggered if a Frontiers-based lookup fails due to missing history.
-         */
-        getVVReq(async (receivedBytes: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            this.log(`Received VV Request Fallback from ${peerId}. Exporting missing delta...`);
-            
-            try {
-                // 1. Decode remote peer's Version Vector using dynamic import for WASM safety
-                const bytes = new Uint8Array(receivedBytes);
-                const loroWasm = await import('loro-crdt') as any;
-                const remoteVV = loroWasm.VersionVector.decode(bytes);
-                
-                // 2. Export delta of what they are missing
-                const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV });
-                if (deltaBuffer.byteLength > 0) {
-                    this.sendUpdate(deltaBuffer, peerId);
-                }
-
-                // 3. Send our VV back so they can export what WE are missing
-                const myVV = this.doc.frontiersToVV(this.doc.frontiers());
-                this.sendVVRes(Array.from(myVV.encode()), peerId);
-            } catch (e) {
-                logger.error(`[LoroProvider] getVVReq calculation failed for ${peerId}`, e);
-            }
-        });
-
-        /**
-         * Action listener for Version Vector sync responses (Fallback Mode Completion).
-         */
-        getVVRes(async (receivedBytes: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            this.log(`Received VV Response Fallback from ${peerId}. Exporting final delta...`);
-            
-            try {
-                // 1. Decode remote peer's Version Vector using dynamic import for WASM safety
-                const bytes = new Uint8Array(receivedBytes);
-                const loroWasm = await import('loro-crdt') as any;
-                const remoteVV = loroWasm.VersionVector.decode(bytes);
-                
-                const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV as any });
-                if (deltaBuffer.byteLength > 0) {
-                    this.sendUpdate(deltaBuffer, peerId);
-                }
-
-                // Signal completion for the fallback path
-                this.notifySyncComplete();
-            } catch (e) {
-                logger.error(`[LoroProvider] getVVRes calculation failed for ${peerId}`, e);
-            }
-        });
-
-        /**
-         * Action listener for PANIC messages.
-         * Triggered by a peer when they encounter an unrecoverable update import error.
-         */
-        getPanic((_, peerId: string) => {
-            if (this.isDestroyed) return;
-            this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
-            this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
-        });
-
-        /**
-         * Action listener for content discovery probes (f-probe).
-         * Used to locate peers holding specific file hashes.
-         */
+        // --- Register ALL Listeners immediately ---
+        
+        getUpdate((data: any, peerId: string) => this.handleUpdate(data, peerId));
+        getSnapshot((data: any, peerId: string) => this.handleSnapshot(data, peerId));
+        getHandshake((data: any, peerId: string) => this.handleHandshake(data, peerId));
+        getPanic((data: any, peerId: string) => this.handlePanic(data, peerId));
+        getPresence((data: any, peerId: string) => this.handlePresence(data, peerId));
+        getNoteUpdate((data: any, peerId: string) => this.handleNoteUpdate(data, peerId));
+        getNoteRequest((nodeId: string, peerId: string) => this.handleNoteRequest(nodeId, peerId));
+        getNoteSnapshot((data: any, peerId: string) => this.handleNoteSnapshot(data, peerId));
+        getNoteManifest((data: any, peerId: string) => this.handleNoteManifest(data, peerId));
+        getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
+        getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
+        getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
         getProbe((hash: string, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             this.onProbeCallback(hash, peerId);
         });
-
-        /**
-         * Action listener for content discovery probe responses (f-probe-res).
-         */
-        getProbeRes((payload: { hash: string, loroId: string }, peerId: string) => {
+        getProbeRes((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeResCallback) return;
-            this.onProbeResCallback(payload.hash, payload.loroId);
-        });
-
-        /**
-         * Action listener for sub-document (note) incremental updates.
-         * Used for high-traffic multiplexed streams that bypass the main doc loop.
-         */
-        getNoteUpdate((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-            this.log(`Received remote update for note ${payload.nodeId} from ${peerId}`);
-            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.update));
-        });
-
-        /**
-         * Action listener for note missing requests.
-         */
-        getNoteRequest((nodeId: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteRequestCallback) return;
-            this.onNoteRequestCallback(nodeId, peerId);
-        });
-
-        /**
-         * Action listener for note full snapshots (responses).
-         */
-        getNoteSnapshot((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-            this.log(`Received snapshot for note ${payload.nodeId} from ${peerId}`);
-            this.onNoteUpdateCallback(payload.nodeId, new Uint8Array(payload.snapshot));
-        });
-
-        /**
-         * Action listener for note manifest exchange.
-         * Received during peer join handshake. Contains a compact map of
-         * nodeId → { hash, frontiers } for all notes the remote peer knows about.
-         */
-        getNoteManifest((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteManifestCallback) return;
-            
-            // Reconstruct Map and Uint8Array from JSON-safe transport format
-            const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
-            for (const entry of payload.entries) {
-                manifest.set(entry.nodeId, {
-                    hash: entry.hash,
-                    frontiers: new Uint8Array(entry.frontiers),
-                });
-            }
-            this.onNoteManifestCallback(manifest, peerId);
-        });
-
-        /**
-         * Action listener for note snapshot reset.
-         * Received when a peer determines content is identical but frontiers differ,
-         * and wants to converge both peers to a single canonical frontier.
-         * The receiving peer must verify the hash guard before applying.
-         */
-        getNoteReset((payload: any, peerId: string) => {
-            if (this.isDestroyed || !this.onNoteResetCallback) return;
-            this.onNoteResetCallback(
-                payload.nodeId,
-                payload.resetHash,
-                new Uint8Array(payload.snapshot)
-            );
-        });
-
-        /**
-         * Action listener for ephemeral presence data.
-         * Updates both the internal peer list and the Loro EphemeralStore.
-         */
-        getPresence((data: any, peerId: string) => {
-            if (this.isDestroyed) return;
-            
-            // 1. Update Provider's internal peer list (for settings/UI)
-            const peerInfo: PeerInfo = {
-                id: data.id || peerId,
-                peerId: peerId, // The Trystero ID
-                name: data.name || 'Unknown Peer',
-                ip: data.ip,
-                port: data.port,
-                isHost: data.isHost,
-                source: this.options.source
-            };
-            this.peers.set(peerId, peerInfo);
-            
-            // 2. Update Loro's EphemeralStore (for Editor cursors)
-            // Note: use the real peerId from trystero as the key if id is missing
-            const peerIdStr = data.id || peerId;
-            this.ephemeral.set(peerIdStr, data);
-            
-            this.onPeerUpdateCallbacks.forEach(cb => cb());
+            this.onProbeResCallback(data, peerId);
         });
     }
 
@@ -445,6 +376,12 @@ export class LoroProvider {
                     this.sendPresence({
                         id: this.doc.peerIdStr,
                         ...myPresence
+                    }, peerId);
+                } else {
+                    this.log(`[Handshake] Local presence missing from ephemeral store, sending fallback info to ${peerId}`);
+                    this.sendPresence({
+                        id: this.doc.peerIdStr,
+                        name: this.options.deviceName || 'Unknown Device'
                     }, peerId);
                 }
             } catch (e) {
