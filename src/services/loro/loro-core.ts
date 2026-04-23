@@ -31,7 +31,7 @@ export class LoroCore implements ILoroCore {
         this.vaultRegistry = this.doc.getMap('vault_registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(60000); // 60s TTL
-        
+
         logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
     }
 
@@ -109,7 +109,7 @@ export class LoroCore implements ILoroCore {
     public static stringifyID(id: any): string {
         if (!id) return '';
         if (typeof id === 'string') return id;
-        
+
         // Use the standard Loro 'counter@peer' format
         const peer = id.peer ? id.peer.toString() : '0';
         const counter = id.counter !== undefined ? id.counter : 0;
@@ -142,7 +142,7 @@ export class LoroCore implements ILoroCore {
      */
     dumpTree(): string {
         if (!this.tree) return 'Tree not initialized';
-        
+
         const lines: string[] = ['--- Loro Tree Structure ---'];
         const processNode = (node: any, depth: number) => {
             const nodeId = LoroCore.stringifyID(node.id);

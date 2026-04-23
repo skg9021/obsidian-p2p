@@ -232,7 +232,7 @@ export class VaultSyncService implements IVaultSyncService {
         if (!nodeId) {
             node = this.index.findNodeByPath(oldPath);
             if (!node) return this.getOrCreateNode(newPath, false);
-            this.index.updateCache(oldPath, node.id.toString());
+            this.index.updateCache(oldPath, LoroCore.stringifyID(node.id));
         } else {
             node = this.index.getNodeById(nodeId);
         }
@@ -244,14 +244,10 @@ export class VaultSyncService implements IVaultSyncService {
 
         const newParentPath = newPath.includes('/') ? newPath.substring(0, newPath.lastIndexOf('/')) : '';
         const newName = newPath.split('/').pop() || 'unnamed';
-        let newParentId: string | undefined;
-
-        if (newParentPath) {
-            newParentId = this.getOrCreateNode(newParentPath, true)?.id.toString();
-        }
+        const newParentNode = newParentPath ? this.getOrCreateNode(newParentPath, true) : undefined;
 
         // Perform the move in the CRDT tree
-        this.core.tree.move((LoroCore.stringifyID(node.id) as any), (newParentId as any) || undefined);
+        this.core.tree.move(node.id, newParentNode?.id || undefined);
 
         // Update Registry metadata (filename change)
         const nodeIdStr = LoroCore.stringifyID(node.id);
@@ -263,7 +259,7 @@ export class VaultSyncService implements IVaultSyncService {
 
         this.index.deleteCache(oldPath);
         this.localFileCache.delete(oldPath);
-        this.index.updateCache(newPath, node.id.toString());
+        this.index.updateCache(newPath, LoroCore.stringifyID(node.id));
         this.scheduleBatchCommit();
     }
 
@@ -285,7 +281,7 @@ export class VaultSyncService implements IVaultSyncService {
             return;
         }
 
-        this.core.tree.delete(nodeId as any);
+        this.core.tree.delete(node.id);
         this.core.vaultRegistry.delete(nodeId);
         this.index.deleteCache(path);
         this.localFileCache.delete(path);
@@ -310,7 +306,7 @@ export class VaultSyncService implements IVaultSyncService {
         }
 
         // In the manifest-handshake architecture, Markdown history is strictly offloaded.
-        const noteDoc = await this.noteBlob.getDoc(node.id.toString());
+        const noteDoc = await this.noteBlob.getDoc(LoroCore.stringifyID(node.id));
         const text = noteDoc.getText('text');
         const currentContent = text.toString();
 
@@ -346,15 +342,12 @@ export class VaultSyncService implements IVaultSyncService {
         const name = path.split('/').pop() || 'unnamed';
 
         if (!node) {
-            const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
-            let parentId: string | undefined;
-            if (parentPath) {
-                const parentNode = this.getOrCreateNode(parentPath, true);
-                if (parentNode) parentId = LoroCore.stringifyID(parentNode.id);
-                else logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
+            const parentNode = parentPath ? this.getOrCreateNode(parentPath, true) : undefined;
+            if (parentPath && !parentNode) {
+                logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
             }
 
-            node = this.core.tree.createNode((parentId as any) || undefined);
+            node = this.core.tree.createNode(parentNode?.id || undefined);
             const nodeIdStr = LoroCore.stringifyID(node.id);
 
             // Initial Registry Entry: Ties the Tree Node to its Metadata
