@@ -143,7 +143,7 @@ export class VaultSyncService implements IVaultSyncService {
 
                         const current = await this.app.vault.read(file);
                         const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
-                        
+
                         if (current !== content && content !== '') {
                             await this.app.vault.modify(file, content);
                             // Refresh cache after write to seal the state
@@ -213,6 +213,7 @@ export class VaultSyncService implements IVaultSyncService {
             // Delay resetting isRemoteUpdate to catch trailing local events triggered by Obsidian's file system
             setTimeout(() => { this.isRemoteUpdate = false; }, 1000);
             logger.info('[VaultSync] CRDT -> Disk Synchronization Complete.');
+            console.log("[applyToDisk]: ", this.core.dumpTree());
         }
     }, 1000, false);
 
@@ -313,13 +314,13 @@ export class VaultSyncService implements IVaultSyncService {
         if (currentContent !== content) {
             text.update(content);
             noteDoc.commit();
-            
+
             // Update local cache to prevent redundant re-reads during the next audit
             const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
-            this.localFileCache.set(file.path, { 
-                mtime: file.stat.mtime, 
-                size: file.stat.size, 
-                hash 
+            this.localFileCache.set(file.path, {
+                mtime: file.stat.mtime,
+                size: file.stat.size,
+                hash
             });
         }
     }
@@ -421,6 +422,7 @@ export class VaultSyncService implements IVaultSyncService {
         this.statusBar = null;
 
         logger.info('[VaultSync] Genesis Bootstrap Complete.');
+        console.log(this.core.dumpTree());
     }
 
     /**
@@ -482,7 +484,7 @@ export class VaultSyncService implements IVaultSyncService {
                     hash = await this.noteBlob.computeHash(new Uint8Array(data));
                 }
                 const newNode = this.getOrCreateNode(path, isFolder);
-                
+
                 // IMPORTANT: Populate NoteBlob text content for dynamically discovered offline notes
                 if (!isFolder && newNode && file instanceof TFile && file.extension === 'md') {
                     await this.handleLocalModify(file);
@@ -508,7 +510,7 @@ export class VaultSyncService implements IVaultSyncService {
                 // The manifest-based handshake will handle divergence detection later.
                 // For now, we just ensure the note is loaded so local metadata can be computed.
                 const noteDoc = await this.noteBlob.getDoc(nodeId);
-                
+
                 // Warm cache for existing files to avoid hashing them in the first heartbeat
                 const content = noteDoc.getText('text').toString();
                 const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
@@ -518,6 +520,7 @@ export class VaultSyncService implements IVaultSyncService {
 
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
         logger.info('[VaultSync] Offline Audit Complete.');
+        console.log("[auditDisk]: ", this.core.dumpTree());
     }
 
     /**

@@ -253,6 +253,7 @@ export class LoroProvider {
         if (this.isDestroyed || !this.onNoteUpdateCallback) return;
         try {
             const payload = decode(data) as any;
+            console.log("[n-upd] RECEIVED from", peerId, payload);
             this.onNoteUpdateCallback(payload.nodeId, payload.update);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteUpdate failed for ${peerId}`, e);
@@ -353,6 +354,7 @@ export class LoroProvider {
             sendPresence(encode(payload), peerId);
         };
         this.sendNoteUpdate = (payload: any, peerId?: string) => {
+            console.log("[n-upd] SENDING to", peerId || "all", payload);
             const encoded = encode(payload);
             sendNoteUpdate(encoded, peerId);
         };
