@@ -342,6 +342,7 @@ export class VaultSyncService implements IVaultSyncService {
         const name = path.split('/').pop() || 'unnamed';
 
         if (!node) {
+            const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
             const parentNode = parentPath ? this.getOrCreateNode(parentPath, true) : undefined;
             if (parentPath && !parentNode) {
                 logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
