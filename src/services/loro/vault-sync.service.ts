@@ -67,7 +67,7 @@ export class VaultSyncService implements IVaultSyncService {
      * 
      * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
-    public applyToDisk = debounce(async () => {
+    public async applyToDisk() {
         logger.debug('[VaultSync] applyToDisk() triggered');
         // [GATEKEEPER] Do not allow CRDT -> Disk reconciliation until the system 
         // has fully hydrated IndexedDB and passed Phase 3.
@@ -213,9 +213,8 @@ export class VaultSyncService implements IVaultSyncService {
             // Delay resetting isRemoteUpdate to catch trailing local events triggered by Obsidian's file system
             setTimeout(() => { this.isRemoteUpdate = false; }, 1000);
             logger.info('[VaultSync] CRDT -> Disk Synchronization Complete.');
-            console.log("[applyToDisk]: ", this.core.dumpTree());
         }
-    }, 1000, false);
+    }
 
     /**
      * Handles a local file rename or move operation.

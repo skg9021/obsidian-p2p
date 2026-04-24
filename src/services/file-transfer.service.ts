@@ -98,14 +98,27 @@ export class FileTransferService {
 
         for (const hash of missingHashes) {
             const nodeIds = this.reconciler.getNodesByHash(hash);
-            // Get registry metadata from one of the nodes associated with this hash
-            let registryMeta = null;
-            if (nodeIds.length > 0) {
-                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
-                registryMeta = this.loro.vaultRegistry.get(nodeIdStr) as any;
-            }
             
-            const path = nodeIds.length > 0 ? this.loro.getPath(this.loro.tree.getNodeByID(nodeIds[0] as any)!) : 'unknown';
+            // Prefer an active node, but fallback to the first one if all are deleted
+            const activeNodeId = nodeIds.find(id => {
+                const node = this.loro.tree!.getNodeByID(id as any);
+                return node && !node.isDeleted();
+            }) || nodeIds[0];
+
+            let registryMeta = null;
+            let path = 'unknown';
+
+            if (activeNodeId) {
+                const nodeIdStr = LoroCore.stringifyID(activeNodeId);
+                registryMeta = this.loro.vaultRegistry.get(nodeIdStr) as any;
+                
+                const node = this.loro.tree!.getNodeByID(activeNodeId as any);
+                if (node) {
+                    path = this.loro.getPath(node);
+                    // getPath might return empty string if it's the root or aborted, fallback to unknown
+                    if (!path) path = 'unknown';
+                }
+            }
 
             // Always queue the download, even if registryMeta is null (prober will handle it)
             this.queueDownload(path, hash, registryMeta);
@@ -300,73 +313,71 @@ export class FileTransferService {
     }
 
     /**
-     * Pops the next item from the queue and triggers checkAndDownload if under concurrency limits.
+     * Iterates the download queue and starts downloads for hashes that have known providers
+     * or are eligible for S3 fallback. For others, it broadcasts discovery probes.
      */
     private processQueue() {
-        if (this.activeDownloads >= this.MAX_CONCURRENT_DOWNLOADS) return;
-        const next = this.downloadQueue.shift();
-        if (!next) return;
+        for (let i = 0; i < this.downloadQueue.length; i++) {
+            if (this.activeDownloads >= this.MAX_CONCURRENT_DOWNLOADS) break;
+            
+            const next = this.downloadQueue[i];
+            
+            // If metadata is missing, try to re-fetch from vault registry
+            if (!next.metadata) {
+                const nodeIds = this.reconciler.getNodesByHash(next.hash);
+                const activeNodeId = nodeIds.find(id => {
+                    const node = this.loro.tree!.getNodeByID(id as any);
+                    return node && !node.isDeleted();
+                }) || nodeIds[0];
 
-        this.activeDownloads++;
-        this.checkAndDownload(next.path, next.hash, next.metadata);
-    }
-
-    /**
-     * Executes the download workflow:
-     * 1. Probes for owners.
-     * 2. Requests transfer if owners known.
-     * 3. Falls back to S3 if P2P unavailable.
-     * 4. Handles Note Sync handshake for offloaded Markdown.
-     */
-    private checkAndDownload(path: string, hash: string, metadata: AssetRegistryEntry | null) {
-        // If metadata is missing, try to re-fetch from vault registry in case it arrived recently
-        if (!metadata) {
-            const nodeIds = this.reconciler.getNodesByHash(hash);
-            if (nodeIds.length > 0) {
-                const nodeIdStr = LoroCore.stringifyID(nodeIds[0]);
-                metadata = this.loro.vaultRegistry.get(nodeIdStr) as any;
-            }
-        }
-
-        const providers = this.prober.getProviders(hash);
-        if (providers.length > 0) {
-            const conn = this.providerManager.getPeerProvider(providers[0]);
-            if (conn) {
-                this.pendingDownloads.add(hash);
-                logger.debug(`[FileSync] Requesting content for ${hash.substring(0, 8)} from Peer ${conn.peer.peerId}`);
-                this.transferAction[conn.strategyId]?.sendRequest(hash, conn.peer.peerId);
-                return;
-            }
-        }
-
-        // Probe for owners (or metadata if missing)
-        this.prober.broadcastProbe(hash);
-
-        // S3 Fallback (only if we have metadata to verify size/type, otherwise wait for P2P probe)
-        if (metadata && this.s3Fallback.shouldFallbackToS3(hash)) {
-            this.pendingDownloads.add(hash);
-            this.s3Sync.downloadAsset(hash).then(data => {
-                if (data) this.finalizeFile(hash, data);
-                else {
-                    logger.warn(`[FileSync] S3 Download returned empty for ${hash.substring(0, 8)}`);
-                    this.pendingDownloads.delete(hash);
-                    this.activeDownloads--;
-                    this.processQueue();
+                if (activeNodeId) {
+                    const nodeIdStr = LoroCore.stringifyID(activeNodeId);
+                    next.metadata = this.loro.vaultRegistry.get(nodeIdStr) as any;
                 }
-            }).catch((err) => {
-                logger.error(`[FileSync] S3 Download failed for ${hash.substring(0, 8)}`, err);
-                this.pendingDownloads.delete(hash);
-                this.activeDownloads--;
-                this.processQueue();
-            });
-        } else {
-            // Keep in queue and wait for probe responses or AssetRegistry sync
-            this.activeDownloads--;
-            this.downloadQueue.push({ path, hash, metadata });
+            }
 
-            // If missing metadata, log that specifically
-            if (!metadata) {
-                logger.debug(`[FileSync] Missing metadata for ${path} (${hash.substring(0, 8)}). Waiting for AssetRegistry sync or probe response.`);
+            const providers = this.prober.getProviders(next.hash);
+            const providerConn = providers.length > 0 ? this.providerManager.getPeerProvider(providers[0]) : null;
+            const canP2P = !!providerConn;
+            const canS3 = next.metadata && this.s3Fallback.shouldFallbackToS3(next.hash);
+
+            if (canP2P || canS3) {
+                // Remove from queue and start download
+                this.downloadQueue.splice(i, 1);
+                i--; // Adjust index after splice
+                
+                this.activeDownloads++;
+                this.pendingDownloads.add(next.hash);
+
+                if (canP2P) {
+                    logger.debug(`[FileSync] Requesting content for ${next.hash.substring(0, 8)} from Peer ${providerConn.peer.peerId}`);
+                    this.transferAction[providerConn.strategyId]?.sendRequest(next.hash, providerConn.peer.peerId);
+                } else if (canS3) {
+                    logger.debug(`[FileSync] Requesting content for ${next.hash.substring(0, 8)} from S3`);
+                    this.s3Sync.downloadAsset(next.hash).then(data => {
+                        if (data) this.finalizeFile(next.hash, data);
+                        else {
+                            logger.warn(`[FileSync] S3 Download returned empty for ${next.hash.substring(0, 8)}`);
+                            this.pendingDownloads.delete(next.hash);
+                            this.activeDownloads--;
+                            this.downloadQueue.push(next); // Put back to try P2P later
+                            this.processQueue();
+                        }
+                    }).catch(err => {
+                        logger.error(`[FileSync] S3 Download failed for ${next.hash.substring(0, 8)}`, err);
+                        this.pendingDownloads.delete(next.hash);
+                        this.activeDownloads--;
+                        this.downloadQueue.push(next); // Put back
+                        this.processQueue();
+                    });
+                }
+            } else {
+                // Cannot download right now. Broadcast probe to find owners.
+                this.prober.broadcastProbe(next.hash);
+                
+                if (!next.metadata) {
+                    logger.debug(`[FileSync] Missing metadata for ${next.path} (${next.hash.substring(0, 8)}). Waiting for AssetRegistry sync or probe response.`);
+                }
             }
         }
     }

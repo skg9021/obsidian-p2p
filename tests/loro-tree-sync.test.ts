@@ -110,6 +110,7 @@ describe('LoroTree Synchronization', () => {
         coreA.importUpdate(updateB);
 
         // 4. Force apply to disk (triggers collision resolution)
+        await (serviceA as any).conflict.resolveSemanticConflicts();
         await serviceA.applyToDisk();
 
         // 5. Verify results via TreeIndexService
@@ -130,20 +131,21 @@ describe('LoroTree Synchronization', () => {
         coreB = resultB2.core;
 
         // @ts-ignore
-        const nodeA_Conflict = (serviceA as any).sync.getOrCreateNode('Conflict.md', false);
+        const nodeA_Conflict = (serviceA as any).sync.getOrCreateNode('Conflict.png', false);
         const nodeIdStrA = LoroCore.stringifyID(nodeA_Conflict.id);
         const metaA = coreA.vaultRegistry.get(nodeIdStrA) as any;
         coreA.vaultRegistry.set(nodeIdStrA, { ...metaA, hash: 'hash-A' });
         coreA.doc.commit();
 
         // @ts-ignore
-        const nodeB_Conflict = (serviceB as any).sync.getOrCreateNode('Conflict.md', false);
+        const nodeB_Conflict = (serviceB as any).sync.getOrCreateNode('Conflict.png', false);
         const nodeIdStrB = LoroCore.stringifyID(nodeB_Conflict.id);
         const metaB = coreB.vaultRegistry.get(nodeIdStrB) as any;
         coreB.vaultRegistry.set(nodeIdStrB, { ...metaB, hash: 'hash-B' });
         coreB.doc.commit();
 
         coreA.importUpdate(coreB.exportUpdate());
+        await (serviceA as any).conflict.resolveSemanticConflicts();
         await serviceA.applyToDisk();
 
         const allNodes = coreA.tree.roots();
@@ -153,7 +155,7 @@ describe('LoroTree Synchronization', () => {
         });
 
         expect(names.length).toBe(2);
-        expect(names).toContain('Conflict.md');
+        expect(names).toContain('Conflict.png');
         // Conflict suffix is now " (Conflict - PeerID8)"
         const conflictName = names.find(n => n.includes('(Conflict - '));
         expect(conflictName).toBeDefined();
@@ -265,5 +267,25 @@ describe('LoroTree Synchronization', () => {
 
         const meta2 = coreB.vaultRegistry.get(nodeId2!) as any;
         expect(meta2.hash).toBe(hash2);
+    });
+
+    it('should coalesce multiple requestReconcile calls into at most 2 passes', async () => {
+        // @ts-ignore
+        const applyToDiskSpy = jest.spyOn((serviceA as any).sync, 'applyToDisk');
+        
+        // Fire 5 rapid reconcile requests
+        serviceA.requestReconcile();
+        serviceA.requestReconcile();
+        serviceA.requestReconcile();
+        serviceA.requestReconcile();
+        serviceA.requestReconcile();
+        
+        // Wait for all reconciliation to complete
+        // Since it's async promise-based without timers, it should resolve in the next microtasks
+        await new Promise(resolve => setTimeout(resolve, 50));
+        
+        // At most 2 calls: the initial + 1 trailing
+        expect(applyToDiskSpy.mock.calls.length).toBeLessThanOrEqual(2);
+        expect(applyToDiskSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
     });
 });

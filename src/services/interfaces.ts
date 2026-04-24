@@ -104,7 +104,7 @@ export interface ILoroCore {
 
 export interface IVaultSyncService {
     initialize(loroClasses: { LoroText: any }): void;
-    applyToDisk: any; // Debounced
+    applyToDisk(): Promise<void>;
     handleLocalRename(oldPath: string, newPath: string): Promise<any>;
     handleLocalDelete(path: string): Promise<void>;
     handleLocalModify(file: TAbstractFile): Promise<void>;

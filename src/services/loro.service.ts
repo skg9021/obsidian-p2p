@@ -1,9 +1,8 @@
-import { App, Notice, TAbstractFile, Events, Plugin } from 'obsidian';
+import { App, Notice, TAbstractFile, Events, Plugin, debounce } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
 import { logger } from './logger.service';
 import { P2PSettings } from '../settings';
 import { PeerInfo } from './p2p-types';
-import { debounce } from 'obsidian';
 
 // Sub-services
 import { LoroCore } from './loro/loro-core';
@@ -11,6 +10,7 @@ import { TreeIndexService } from './loro/tree-index.service';
 import { VaultSyncService } from './loro/vault-sync.service';
 import { PresenceService } from './loro/presence.service';
 import { HistoryService } from './loro/history.service';
+import { ConflictResolver } from './loro/conflict-resolver';
 import { DEV_CONFIG } from '../dev-config';
 
 export class LoroService {
@@ -27,6 +27,11 @@ export class LoroService {
 
     public initialized: boolean = false;
 
+    /** Tracks the currently-running reconciliation pass. Null when idle. */
+    private pendingReconcile: Promise<void> | null = null;
+    /** Flag: when true, a trailing reconciliation pass will run after the current one finishes. */
+    private reconcileQueued: boolean = false;
+
     constructor(
         private app: App,
         private plugin: Plugin,
@@ -35,6 +40,7 @@ export class LoroService {
         private core: LoroCore,
         private index: TreeIndexService,
         private sync: VaultSyncService,
+        private conflict: ConflictResolver,
         private presence: PresenceService,
         private history: HistoryService
     ) {
@@ -82,20 +88,76 @@ export class LoroService {
     public startSyncSubscriptions() {
         this.doc.subscribe(event => {
             if (event.by === 'local') {
-                logger.debug(`[LoroService] CRDT local event -> scheduling applyToDisk()`);
+                logger.debug('[LoroService] CRDT local event -> broadcasting + scheduling reconcile');
                 this.events.trigger('loro:local-update', this.exportUpdate());
-                this.sync.applyToDisk();
-                this.scheduleRegistrySave();
             } else {
-                logger.debug(`[LoroService] CRDT remote event -> scheduling applyToDisk()`);
-                this.sync.applyToDisk();
-                this.scheduleRegistrySave();
+                logger.debug('[LoroService] CRDT remote event -> scheduling reconcile');
             }
+            this.requestReconcile();
+            this.scheduleRegistrySave();
             this.events.trigger('loro:history-updated', this.getHistory(), this.isDetached, this.doc.frontiers());
         });
     }
 
     // --- Facade Methods ---
+    
+    /**
+     * Requests a CRDT → Disk reconciliation pass.
+     * 
+     * Uses a coalescing queue pattern instead of a debounce timer:
+     * - If no reconciliation is running, starts one immediately (zero latency).
+     * - If one is already running, sets a flag to run one more pass after it completes.
+     * - At most 2 passes run per burst (current + 1 trailing), regardless of event count.
+     * 
+     * This is the ONLY entry point for disk reconciliation. All callers
+     * (doc.subscribe, SyncOrchestrator, ConflictResolver) must go through this method.
+     */
+    public requestReconcile(): void {
+        if (this.pendingReconcile) {
+            this.reconcileQueued = true;
+            return;
+        }
+
+        this.pendingReconcile = this.doReconcile().finally(() => {
+            this.pendingReconcile = null;
+            if (this.reconcileQueued) {
+                this.reconcileQueued = false;
+                this.requestReconcile();
+            }
+        });
+    }
+
+    /**
+     * Executes a single reconciliation pass. Only called by requestReconcile().
+     * This method does NOT run ConflictResolver — that is handled exclusively
+     * by SyncOrchestrator.scheduleConflictResolution() (5s post-sync timer).
+     */
+    private async doReconcile(): Promise<void> {
+        try {
+            await this.sync.applyToDisk();
+        } catch (err) {
+            logger.error('[LoroService] Reconciliation failed', err);
+        }
+    }
+
+    /**
+     * Directly reconciles the CRDT state with the local Obsidian vault.
+     * 
+     * This is a synchronous (non-queued) entry point for callers that need
+     * to await completion, such as checkout/checkoutToLatest.
+     * For event-driven reconciliation, use requestReconcile() instead.
+     * 
+     * NOTE: This method intentionally does NOT run ConflictResolver.
+     * Conflict resolution is handled exclusively by SyncOrchestrator's
+     * 5-second post-sync timer to avoid WASM panics during event cascades.
+     */
+    public async applyToDisk(): Promise<void> {
+        try {
+            await this.sync.applyToDisk();
+        } catch (err) {
+            logger.error('[LoroService] Failed to apply to disk', err);
+        }
+    }
 
     /**
      * Indicates if the current CRDT operation originated from a remote peer.
@@ -191,6 +253,8 @@ export class LoroService {
      * Performs a clean shutdown of all internal Loro handles.
      */
     destroy() {
+        this.pendingReconcile = null;
+        this.reconcileQueued = false;
         this.flushRegistry();
         this.core.destroy();
     }
@@ -244,7 +308,7 @@ export class LoroService {
         return this.sync.handleLocalModify(file);
     }
     /** Trigger a reconciliation scan to apply remote CRDT changes to the local file system. */
-    applyToDisk() { return this.sync.applyToDisk(); }
+    // Moved to async implementation above
 
     /**
      * Performs a full-vault scan and builds the initial Loro tree from scratch.

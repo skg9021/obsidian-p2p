@@ -37,6 +37,7 @@ export async function createTestLoroService(
         storeExternalSnapshot: jest.fn(),
         importRemoteUpdate: jest.fn(),
         getStoredSnapshot: jest.fn(),
+        getNoteMeta: jest.fn(),
         setMainPeerId: jest.fn(),
         initialize: jest.fn(),
         flushAll: jest.fn(),
@@ -49,7 +50,7 @@ export async function createTestLoroService(
     const presence = new PresenceService(core);
     const history = new HistoryService(core, presence);
 
-    const service = new LoroService(app, plugin, settings, events, core, index, sync, presence, history);
+    const service = new LoroService(app, plugin, settings, events, core, index, sync, conflict, presence, history);
     await service.initializeSubServices(loro);
 
     return { service, core };

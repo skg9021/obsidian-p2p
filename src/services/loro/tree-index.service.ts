@@ -17,8 +17,13 @@ export class TreeIndexService {
         const parts: string[] = [];
         let current: LoroTreeNode | undefined = node;
         while (current) {
-            const nodeId = LoroCore.stringifyID(current.id);
-            const metadata = this.core.vaultRegistry.get(nodeId) as any;
+            // Abort if we reach a deleted node or the Loro internal NONE sentinel
+            if (current.isDeleted()) break;
+            
+            const nodeIdStr = LoroCore.stringifyID(current.id);
+            if (nodeIdStr === '[NONE]') break;
+
+            const metadata = this.core.vaultRegistry.get(nodeIdStr) as any;
             const name = metadata?.filename;
             if (name) parts.unshift(name);
             current = current.parent();

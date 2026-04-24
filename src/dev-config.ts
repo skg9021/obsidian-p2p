@@ -20,8 +20,7 @@ export const DEV_CONFIG = {
    * Sync Pipeline
    */
   syncPipeline: {
-    /** Debounce interval (ms) for applyToDisk. */
-    applyToDiskDebounceMs: 1000,
+    // applyToDiskDebounceMs removed — replaced by coalescing queue (no timer)
     /** Debounce interval (ms) for registry save. */
     registrySaveDebounceMs: 5000,
   },

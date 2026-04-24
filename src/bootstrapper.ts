@@ -97,7 +97,7 @@ export class P2PBootstrapper {
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
             
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, conflict);
             
