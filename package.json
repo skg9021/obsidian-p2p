@@ -1,6 +1,6 @@
 {
   "name": "obsidian-plugin-p2p",
-  "version": "1.0.0",
+  "version": "0.1.2",
   "description": "This is a sample plugin for Obsidian",
   "main": "main.js",
   "scripts": {
@@ -11,7 +11,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "MIT",
+  "license": "GNU GPL-3.0-or-later",
   "devDependencies": {
     "@codemirror/state": "^6.5.4",
     "@codemirror/view": "^6.39.15",

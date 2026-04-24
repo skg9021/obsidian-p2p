@@ -44,6 +44,7 @@ export default class P2PSyncPlugin extends Plugin {
 
     async onload() {
         performance.mark('p2p-onload-start');
+        logger.info(`[Main] Booting P2P Sync Plugin v${this.manifest.version}`);
         
         await this.loadSettings();
         performance.mark('p2p-settings-loaded');
