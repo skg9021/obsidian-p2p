@@ -127,3 +127,16 @@ Full rationale in the linked architecture notes.
 
 Full notes: `.planning/notes/architecture-layered-crdt-network-editor.md`, `.planning/notes/architecture-canvas-crdt.md`, `.planning/seeds/hybrid-transport-and-s3.md`
 
+---
+
+## Backlog
+
+### Phase 999.1: Genesis Deduplication & Identity Handshake (BACKLOG)
+
+**Goal:** Prevent duplicate NodeIDs for the same physical file during brownfield initialization.
+**Requirements:** TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] Implement handshake protocol during initial scan (promote with /gsd-review-backlog when ready)
+
