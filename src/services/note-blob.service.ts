@@ -1,5 +1,5 @@
 import { App, Events, debounce } from 'obsidian';
-import { LoroDoc, encodeFrontiers } from 'loro-crdt';
+import { LoroDoc, encodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
 import { NoteLocalMeta } from './storage/blob-storage';
 import { P2PSettings } from '../settings';
 import { logger } from './logger.service';
@@ -92,6 +92,15 @@ export class NoteBlobService implements INoteBlobService {
 
     private subscribeToDoc(nodeId: string, doc: LoroDoc) {
         doc.subscribeLocalUpdates(update => {
+            if (this.settings.enableDebugLogs) {
+                try {
+                    const summary = this.summarizeUpdate(update);
+                    if (summary.changeCount > 0) {
+                        logger.info(`[NoteBlob] [n-upd] SENDING update for ${nodeId.substring(0, 8)}:`, summary);
+                    }
+                } catch (e) { }
+            }
+            
             this.events.trigger('note:local-update', nodeId, update);
             this.scheduleSave(nodeId, doc);
         });
@@ -101,6 +110,26 @@ export class NoteBlobService implements INoteBlobService {
                 this.scheduleSave(nodeId, doc);
             }
         });
+    }
+
+    private summarizeUpdate(update: Uint8Array): any {
+        try {
+            const tempDoc = new LoroDoc();
+            tempDoc.import(update);
+            const json = tempDoc.exportJsonUpdates();
+            const ops = json.changes.flatMap(c => c.ops.map(op => ({
+                container: op.container,
+                ...op.content
+            })));
+            return {
+                bytes: update.length,
+                changeCount: json.changes.length,
+                ops: ops.length > 0 ? ops : undefined,
+                text: tempDoc.getText('text').toString() || undefined
+            };
+        } catch (e) {
+            return { bytes: update.length, error: 'Decode failed' };
+        }
     }
 
     private configureDoc(doc: LoroDoc) {

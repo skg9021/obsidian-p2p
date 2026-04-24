@@ -5,12 +5,13 @@ import { LoroProvider } from '../loro-trystero/provider';
 // @ts-ignore
 import { joinRoom, closeAllClients } from 'trystero/mqtt';
 import { logger } from '../logger.service';
+import { ILoroCore } from '../interfaces';
 
 export class MqttStrategy implements ConnectionStrategy {
     id: StrategyId = 'mqtt';
     name: string = 'MQTT (Internet)';
 
-    private doc: LoroDoc | null = null;
+    private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
     public provider: LoroProvider | null = null;
 
@@ -20,13 +21,13 @@ export class MqttStrategy implements ConnectionStrategy {
 
     constructor() {}
 
-    initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
-        this.doc = doc;
+    initialize(core: ILoroCore, ephemeral: EphemeralStore): void {
+        this.core = core;
         this.ephemeral = ephemeral;
 
         if (this.provider) {
-            logger.info(`[MqttStrategy] Refreshing provider with new LoroDoc...`);
-            this.provider.doc = doc;
+            logger.info(`[MqttStrategy] Refreshing provider with new LoroCore...`);
+            this.provider.core = core;
             this.provider.ephemeral = ephemeral;
             // Re-connect to refresh internal Trystero listeners with new doc
             const originalRoom = this.provider.options.roomName.replace('mqtt-', '');
@@ -40,7 +41,7 @@ export class MqttStrategy implements ConnectionStrategy {
     async connect(roomName: string, settings: any): Promise<void> {
         if (!settings.enableMqttDiscovery) return;
 
-        if (!this.doc || !this.ephemeral) throw new Error('MqttStrategy not initialized with doc/ephemeral');
+        if (!this.core || !this.ephemeral) throw new Error('MqttStrategy not initialized with core/ephemeral');
         if (this.provider) this.disconnect();
 
         const relayUrls = settings.discoveryServer
@@ -68,12 +69,12 @@ export class MqttStrategy implements ConnectionStrategy {
             }, fullRoomName);
 
             this.provider = new LoroProvider(
-                this.doc,
+                this.core,
                 trysteroRoom,
                 this.ephemeral,
                 {
                     roomName: fullRoomName,
-                    clientId: this.doc.peerIdStr,
+                    clientId: this.core.peerIdStr,
                     source: 'internet',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
                     enableDebugLogs: settings.enableDebugLogs,
@@ -112,7 +113,7 @@ export class MqttStrategy implements ConnectionStrategy {
 
     destroy(): void {
         this.disconnect();
-        this.doc = null;
+        this.core = null;
         this.ephemeral = null;
         this.peerUpdateCallback = null;
     }

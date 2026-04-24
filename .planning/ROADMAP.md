@@ -26,6 +26,12 @@ Ensure data flows reliably once the connection is established.
 - [ ] Validate conflict resolution renames are correctly reflected on all peers.
 - [ ] Implement "Resync All" manual trigger for recovery.
 
+### Phase 5: Sync Reliability Fixes
+Resolve critical bugs in structural reconciliation and debug logging.
+- [ ] Fix `TreeID not found` crash in `dumpTree`.
+- [ ] Fix tombstone path collisions in `VaultSyncService`.
+- [ ] Add regression tests for delete/re-add cycles.
+
 ## Milestone 2: Performance & Stability Hardening (ACTIVE)
 **Goal**: Eliminate high idle CPU usage and optimize network throughput.
 

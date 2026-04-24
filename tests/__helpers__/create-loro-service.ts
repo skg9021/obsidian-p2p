@@ -37,6 +37,7 @@ export async function createTestLoroService(
         storeExternalSnapshot: jest.fn(),
         importRemoteUpdate: jest.fn(),
         getStoredSnapshot: jest.fn(),
+        getNoteMeta: jest.fn(),
         setMainPeerId: jest.fn(),
         initialize: jest.fn(),
         flushAll: jest.fn(),
@@ -45,7 +46,7 @@ export async function createTestLoroService(
 
     const index = new TreeIndexService(core, settings);
     const conflict = new ConflictResolver(core, settings, mockNoteBlob);
-    const sync = new VaultSyncService(app, plugin, settings, core, index, conflict, mockNoteBlob);
+    const sync = new VaultSyncService(app, plugin, settings, core, index, mockNoteBlob);
     const presence = new PresenceService(core);
     const history = new HistoryService(core, presence);
 

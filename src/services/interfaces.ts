@@ -72,7 +72,7 @@ export interface INoteBlobService {
 }
 
 export interface IProviderManager {
-    setupLoro(doc: LoroDoc, ephemeral: EphemeralStore): void;
+    setupLoro(core: ILoroCore, ephemeral: EphemeralStore): void;
     getStrategies(): any[];
     getStrategy(id: string): any;
     broadcast(data: Uint8Array): void;
@@ -104,7 +104,7 @@ export interface ILoroCore {
 
 export interface IVaultSyncService {
     initialize(loroClasses: { LoroText: any }): void;
-    applyToDisk: any; // Debounced
+    applyToDisk(): Promise<void>;
     handleLocalRename(oldPath: string, newPath: string): Promise<any>;
     handleLocalDelete(path: string): Promise<void>;
     handleLocalModify(file: TAbstractFile): Promise<void>;

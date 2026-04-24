@@ -3,7 +3,6 @@
 Thumbs.db
 node_modules/
 .idea/
-.vscode/
 
 # Build artifacts
 main.js

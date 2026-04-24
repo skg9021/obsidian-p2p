@@ -1,13 +1,13 @@
 import { ConnectionStrategy, StrategyId } from './strategies/connection-strategy.interface';
 import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from './p2p-types';
-import type { LoroDoc, EphemeralStore } from 'loro-crdt';
+import type { EphemeralStore } from 'loro-crdt';
 import { debounce, Events } from 'obsidian';
-import { IProviderManager } from './interfaces';
+import { IProviderManager, ILoroCore } from './interfaces';
 
 export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
-    private doc: LoroDoc | null = null;
+    private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
     private syncCompleteRegistered: WeakSet<object> = new WeakSet();
 
@@ -38,13 +38,13 @@ export class ProviderManager implements IProviderManager {
     constructor(private events: Events) { }
 
     /**
-     * Initialize strategies with the Loro document.
+     * Initialize strategies with the Loro document core.
      */
-    public setupLoro(doc: LoroDoc, ephemeral: EphemeralStore) {
-        this.doc = doc;
+    public setupLoro(core: ILoroCore, ephemeral: EphemeralStore) {
+        this.core = core;
         this.ephemeral = ephemeral;
         this.strategies.forEach(strategy => {
-            strategy.initialize(doc, ephemeral);
+            strategy.initialize(core, ephemeral);
         });
     }
 

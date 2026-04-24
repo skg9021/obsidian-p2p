@@ -16,6 +16,9 @@ export class LoroCore implements ILoroCore {
     private LoroDocClass: any;
     private EphemeralStoreClass: any;
 
+    private static readonly TREE_ID_NONE_PEER = '18446744073709551615';
+    private static readonly TREE_ID_NONE_COUNTER = 2147483647;
+
     /**
      * Bootstraps the Loro CRDT document and its root containers.
      * Expects the global loro-crdt module for access to LoroDoc and EphemeralStore classes.
@@ -31,7 +34,7 @@ export class LoroCore implements ILoroCore {
         this.vaultRegistry = this.doc.getMap('vault_registry');
         this.presenceMap = this.doc.getMap('peer-metadata');
         this.ephemeral = new this.EphemeralStoreClass(60000); // 60s TTL
-        
+
         logger.info('[LoroCore] Initialized Document (vault_structure, vault_registry, peer-metadata)');
     }
 
@@ -52,7 +55,16 @@ export class LoroCore implements ILoroCore {
      * @param update Binary encoded update data.
      */
     async importUpdate(update: Uint8Array) {
-        this.doc.import(update);
+        try {
+            this.doc.import(update);
+            // Re-bind container handles to ensure they reference current state
+            this.tree = this.doc.getTree('vault_structure');
+            this.vaultRegistry = this.doc.getMap('vault_registry');
+            this.presenceMap = this.doc.getMap('peer-metadata');
+        } catch (err) {
+            logger.error('[LoroCore] Failed to import update', err);
+            throw err;
+        }
     }
 
     /**
@@ -100,9 +112,16 @@ export class LoroCore implements ILoroCore {
     public static stringifyID(id: any): string {
         if (!id) return '';
         if (typeof id === 'string') return id;
+
+        // Use the standard Loro 'counter@peer' format
         const peer = id.peer ? id.peer.toString() : '0';
         const counter = id.counter !== undefined ? id.counter : 0;
-        return `${peer}:${counter}`;
+        
+        if (peer === LoroCore.TREE_ID_NONE_PEER && counter === LoroCore.TREE_ID_NONE_COUNTER) {
+            return '[NONE]';
+        }
+        
+        return `${counter}@${peer}`;
     }
 
     /**
@@ -131,32 +150,47 @@ export class LoroCore implements ILoroCore {
      */
     dumpTree(): string {
         if (!this.tree) return 'Tree not initialized';
-        
-        const lines: string[] = ['--- Loro Tree Structure ---'];
-        const processNode = (node: any, depth: number) => {
-            const nodeId = LoroCore.stringifyID(node.id);
-            const meta = this.vaultRegistry.get(nodeId) as any;
 
+        const lines: string[] = ['--- Loro Tree Structure (Incl. Deleted) ---'];
+        const processNode = (node: any, depth: number) => {
+            if (!node || !node.id) return;
+            
+            const nodeId = LoroCore.stringifyID(node.id);
+            if (nodeId === '[NONE]') return;
+
+            const meta = this.vaultRegistry.get(nodeId) as any;
             const name = meta?.filename || 'unnamed';
             const type = meta?.type || 'unknown';
             const hash = meta?.hash || '';
             const indent = '  '.repeat(depth);
 
-            let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}`;
+            const status = node.isDeleted() ? ' [DELETED]' : '';
+            let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}${status}`;
             if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
             line += ` (id: ${nodeId})`;
-            if (node.isDeleted()) line += ' [DELETED]';
 
             lines.push(line);
 
             // Recurse into children
-            const children = (node as any).children ? ((node as any).children() || []) : [];
-            for (const child of children) {
-                processNode(child, depth + 1);
+            try {
+                const children = node.children ? (node.children() || []) : [];
+                for (const child of children) {
+                    processNode(child, depth + 1);
+                }
+            } catch (e) {
+                lines.push(`${indent}  ⚠️ [Children unreachable: ${e.message}]`);
             }
         };
 
-        const roots = (this.tree as any).roots() || [];
+        // Get all nodes and filter for those with no parent (the true roots, active or deleted)
+        // Also filter out the internal NONE node handle
+        const allNodes = (this.tree as any).nodes ? ((this.tree as any).nodes() || []) : [];
+        const roots = allNodes.filter((n: any) => {
+            if (!n || !n.id) return false;
+            const id = LoroCore.stringifyID(n.id);
+            return id !== '[NONE]' && n.parent() === undefined;
+        });
+
         for (const root of roots) {
             processNode(root, 0);
         }

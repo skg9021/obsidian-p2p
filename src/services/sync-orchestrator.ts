@@ -48,7 +48,7 @@ export class SyncOrchestrator {
             logger.debug(`[SyncOrchestrator] Note Remote Update received for: ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
             try {
                 await this.noteBlob.importRemoteUpdate(nodeId, update);
-                this.loro.applyToDisk();
+                this.loro.requestReconcile();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to import remote update for ${nodeId}`, e);
             }
@@ -205,7 +205,7 @@ export class SyncOrchestrator {
 
                 logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId.substring(0, 8)}`);
                 await this.noteBlob.replaceDoc(nodeId, snapshot);
-                this.loro.applyToDisk();
+                this.loro.requestReconcile();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to apply reset for note ${nodeId}`, e);
             }
@@ -238,6 +238,8 @@ export class SyncOrchestrator {
             try {
                 logger.info('[SyncOrchestrator] Triggering deferred conflict resolution pass...');
                 await this.conflictResolver.resolveSemanticConflicts();
+                // Materialize any renames/deletions that ConflictResolver made
+                this.loro.requestReconcile();
             } catch (e) {
                 logger.error('[SyncOrchestrator] Conflict resolution failed', e);
             }

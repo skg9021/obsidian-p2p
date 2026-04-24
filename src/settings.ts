@@ -186,6 +186,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
 
         // ─── General ─────────────────────────────────────────────
         containerEl.createEl('h2', { text: 'P2P Sync Settings' });
+        containerEl.createEl('div', { text: `Version: ${this.plugin.manifest.version}`, cls: 'setting-item-description' })
+            .style.marginBottom = '2em';
 
         new Setting(containerEl)
             .setName('Device Name')

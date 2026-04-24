@@ -4,12 +4,13 @@ import { PeerInfo, ConnectionStatus } from '../p2p-types';
 import { LoroProvider } from '../loro-trystero/provider';
 import { joinRoom as joinLocalRoom } from '../trystero-local-strategy';
 import { logger } from '../logger.service';
+import { ILoroCore } from '../interfaces';
 
 export class LocalStrategy implements ConnectionStrategy {
     id: StrategyId = 'local';
     name: string = 'Local Network (LAN)';
 
-    private doc: LoroDoc | null = null;
+    private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
     public provider: LoroProvider | null = null;
 
@@ -21,17 +22,15 @@ export class LocalStrategy implements ConnectionStrategy {
 
     constructor() {}
 
-    initialize(doc: LoroDoc, ephemeral: EphemeralStore): void {
-        const docIdChanged = this.doc?.peerIdStr !== doc.peerIdStr;
-        const isNewDoc = this.doc !== doc;
+    initialize(core: ILoroCore, ephemeral: EphemeralStore): void {
+        const isNewCore = this.core !== core;
+        const coreIdChanged = this.core?.peerIdStr !== core.peerIdStr;
         
-        this.doc = doc;
+        this.core = core;
         this.ephemeral = ephemeral;
         
-        // If we already have a provider and the actual PeerID/Instance has changed fundamentally,
-        // we must refresh it. Otherwise, we keep the existing stable connection.
-        if (this.provider && isNewDoc && docIdChanged) {
-            logger.info(`[LocalStrategy] LoroDoc PeerID changed. Refreshing provider...`);
+        if (this.provider && isNewCore && coreIdChanged) {
+            logger.info(`[LocalStrategy] LoroCore PeerID changed. Refreshing provider...`);
             
             const currentRoomName = this.provider.options.roomName.replace('lan-', '');
             this.connect(currentRoomName, { 
@@ -39,7 +38,7 @@ export class LocalStrategy implements ConnectionStrategy {
                 enableLocalSync: true,
                 discoveredLocalAddress: this.provider.room.url
             }).catch(err => {
-                logger.error('[LocalStrategy] Failed to refresh provider after doc change', err);
+                logger.error('[LocalStrategy] Failed to refresh provider after core change', err);
             });
         }
     }
@@ -57,8 +56,8 @@ export class LocalStrategy implements ConnectionStrategy {
             return;
         }
 
-        if (!this.doc || !this.ephemeral) {
-            logger.warn('[LocalStrategy] Cannot connect: doc or ephemeral store not initialized.');
+        if (!this.core || !this.ephemeral) {
+            logger.warn('[LocalStrategy] Cannot connect: core or ephemeral store not initialized.');
             return;
         }
 
@@ -73,7 +72,7 @@ export class LocalStrategy implements ConnectionStrategy {
         if (this.provider && 
             this.provider.options.roomName === fullRoomName && 
             this.currentSignalingUrl === signalingUrl &&
-            this.provider.doc === this.doc) {
+            this.provider.core === this.core) {
             logger.debug(`[LocalStrategy] Already connected to ${fullRoomName} at ${signalingUrl}. Skipping.`);
             return;
         }
@@ -104,12 +103,12 @@ export class LocalStrategy implements ConnectionStrategy {
             }
 
             this.provider = new LoroProvider(
-                this.doc,
+                this.core,
                 trysteroRoom,
                 this.ephemeral,
                 {
                     roomName: fullRoomName,
-                    clientId: this.doc.peerIdStr,
+                    clientId: this.core.peerIdStr,
                     source: 'local',
                     syncDeltaFrequency: settings.syncDeltaFrequency,
                     enableDebugLogs: settings.enableDebugLogs,
@@ -148,7 +147,7 @@ export class LocalStrategy implements ConnectionStrategy {
 
     destroy(): void {
         this.disconnect();
-        this.doc = null;
+        this.core = null;
         this.ephemeral = null;
         this.peerUpdateCallback = null;
     }

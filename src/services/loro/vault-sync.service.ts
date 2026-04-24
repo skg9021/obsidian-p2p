@@ -67,7 +67,7 @@ export class VaultSyncService implements IVaultSyncService {
      * 
      * @returns A promise that resolves when the vault perfectly mirrors the CRDT state.
      */
-    public applyToDisk = debounce(async () => {
+    public async applyToDisk() {
         logger.debug('[VaultSync] applyToDisk() triggered');
         // [GATEKEEPER] Do not allow CRDT -> Disk reconciliation until the system 
         // has fully hydrated IndexedDB and passed Phase 3.
@@ -88,6 +88,7 @@ export class VaultSyncService implements IVaultSyncService {
              * Recursive helper to walk the Loro Tree and materialize nodes as files/folders.
              */
             const processNode = async (node: LoroTreeNode, parentPath: string) => {
+                if (node.isDeleted()) return;
                 const nodeId = LoroCore.stringifyID(node.id);
                 const metadata = this.core.vaultRegistry.get(nodeId) as any;
 
@@ -142,7 +143,7 @@ export class VaultSyncService implements IVaultSyncService {
 
                         const current = await this.app.vault.read(file);
                         const currentContentHash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
-                        
+
                         if (current !== content && content !== '') {
                             await this.app.vault.modify(file, content);
                             // Refresh cache after write to seal the state
@@ -213,7 +214,7 @@ export class VaultSyncService implements IVaultSyncService {
             setTimeout(() => { this.isRemoteUpdate = false; }, 1000);
             logger.info('[VaultSync] CRDT -> Disk Synchronization Complete.');
         }
-    }, 1000, false);
+    }
 
     /**
      * Handles a local file rename or move operation.
@@ -231,7 +232,7 @@ export class VaultSyncService implements IVaultSyncService {
         if (!nodeId) {
             node = this.index.findNodeByPath(oldPath);
             if (!node) return this.getOrCreateNode(newPath, false);
-            this.index.updateCache(oldPath, node.id.toString());
+            this.index.updateCache(oldPath, LoroCore.stringifyID(node.id));
         } else {
             node = this.index.getNodeById(nodeId);
         }
@@ -243,14 +244,10 @@ export class VaultSyncService implements IVaultSyncService {
 
         const newParentPath = newPath.includes('/') ? newPath.substring(0, newPath.lastIndexOf('/')) : '';
         const newName = newPath.split('/').pop() || 'unnamed';
-        let newParentId: string | undefined;
-
-        if (newParentPath) {
-            newParentId = this.getOrCreateNode(newParentPath, true)?.id.toString();
-        }
+        const newParentNode = newParentPath ? this.getOrCreateNode(newParentPath, true) : undefined;
 
         // Perform the move in the CRDT tree
-        this.core.tree.move((LoroCore.stringifyID(node.id) as any), (newParentId as any) || undefined);
+        this.core.tree.move(node.id, newParentNode?.id || undefined);
 
         // Update Registry metadata (filename change)
         const nodeIdStr = LoroCore.stringifyID(node.id);
@@ -262,7 +259,7 @@ export class VaultSyncService implements IVaultSyncService {
 
         this.index.deleteCache(oldPath);
         this.localFileCache.delete(oldPath);
-        this.index.updateCache(newPath, node.id.toString());
+        this.index.updateCache(newPath, LoroCore.stringifyID(node.id));
         this.scheduleBatchCommit();
     }
 
@@ -284,7 +281,7 @@ export class VaultSyncService implements IVaultSyncService {
             return;
         }
 
-        this.core.tree.delete(nodeId as any);
+        this.core.tree.delete(node.id);
         this.core.vaultRegistry.delete(nodeId);
         this.index.deleteCache(path);
         this.localFileCache.delete(path);
@@ -309,20 +306,22 @@ export class VaultSyncService implements IVaultSyncService {
         }
 
         // In the manifest-handshake architecture, Markdown history is strictly offloaded.
-        const noteDoc = await this.noteBlob.getDoc(node.id.toString());
+        const noteDoc = await this.noteBlob.getDoc(LoroCore.stringifyID(node.id));
         const text = noteDoc.getText('text');
         const currentContent = text.toString();
 
         if (currentContent !== content) {
+            logger.info(`[VaultSync] Content changed for ${file.path}. Updating CRDT text...`);
             text.update(content);
             noteDoc.commit();
-            
+            logger.debug(`[VaultSync] Committed change for ${file.path}. Doc version: ${JSON.stringify(noteDoc.version().toJSON())}`);
+
             // Update local cache to prevent redundant re-reads during the next audit
             const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
-            this.localFileCache.set(file.path, { 
-                mtime: file.stat.mtime, 
-                size: file.stat.size, 
-                hash 
+            this.localFileCache.set(file.path, {
+                mtime: file.stat.mtime,
+                size: file.stat.size,
+                hash
             });
         }
     }
@@ -346,14 +345,12 @@ export class VaultSyncService implements IVaultSyncService {
 
         if (!node) {
             const parentPath = path.includes('/') ? path.substring(0, path.lastIndexOf('/')) : '';
-            let parentId: string | undefined;
-            if (parentPath) {
-                const parentNode = this.getOrCreateNode(parentPath, true);
-                if (parentNode) parentId = LoroCore.stringifyID(parentNode.id);
-                else logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
+            const parentNode = parentPath ? this.getOrCreateNode(parentPath, true) : undefined;
+            if (parentPath && !parentNode) {
+                logger.warn(`[VaultSync] Could not resolve/create parent node for ${path}`);
             }
 
-            node = this.core.tree.createNode((parentId as any) || undefined);
+            node = this.core.tree.createNode(parentNode?.id || undefined);
             const nodeIdStr = LoroCore.stringifyID(node.id);
 
             // Initial Registry Entry: Ties the Tree Node to its Metadata
@@ -426,6 +423,7 @@ export class VaultSyncService implements IVaultSyncService {
         this.statusBar = null;
 
         logger.info('[VaultSync] Genesis Bootstrap Complete.');
+        console.log(this.core.dumpTree());
     }
 
     /**
@@ -487,7 +485,7 @@ export class VaultSyncService implements IVaultSyncService {
                     hash = await this.noteBlob.computeHash(new Uint8Array(data));
                 }
                 const newNode = this.getOrCreateNode(path, isFolder);
-                
+
                 // IMPORTANT: Populate NoteBlob text content for dynamically discovered offline notes
                 if (!isFolder && newNode && file instanceof TFile && file.extension === 'md') {
                     await this.handleLocalModify(file);
@@ -513,7 +511,7 @@ export class VaultSyncService implements IVaultSyncService {
                 // The manifest-based handshake will handle divergence detection later.
                 // For now, we just ensure the note is loaded so local metadata can be computed.
                 const noteDoc = await this.noteBlob.getDoc(nodeId);
-                
+
                 // Warm cache for existing files to avoid hashing them in the first heartbeat
                 const content = noteDoc.getText('text').toString();
                 const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));
@@ -523,6 +521,7 @@ export class VaultSyncService implements IVaultSyncService {
 
         this.core.doc.commit({ timestamp: Date.now() / 1000 });
         logger.info('[VaultSync] Offline Audit Complete.');
+        console.log("[auditDisk]: ", this.core.dumpTree());
     }
 
     /**
