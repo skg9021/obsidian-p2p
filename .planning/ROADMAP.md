@@ -103,6 +103,25 @@ Make `Bootstrapper` the only file that imports both Obsidian and the concrete im
 
 ## Future Milestones
 - **Milestone 4**: Folder-Scoped Sync & Room ACLs (see `.planning/seeds/folder-scoped-sync.md`)
-- **Milestone 5**: Canvas / Block-Level Collaboration (block subdoc model via `IDocStorage.loadSubdocs`)
+- **Milestone 5**: Canvas Collaboration — Miro-like board sync (see `.planning/notes/architecture-canvas-crdt.md`)
 - **Milestone 6**: Mobile App Porting.
 - **Milestone 7**: Alternative Transports (Bluetooth, server hub-and-spoke).
+
+---
+
+## Decision Log
+
+Architectural decisions made during exploration sessions, captured here for contributor context.
+Full rationale in the linked architecture notes.
+
+| Date | Decision | Chosen | Rejected | Rationale |
+|---|---|---|---|---|
+| 2026-04-24 | Layer boundary model | Automerge-repo style: separate `IDocStorage` + `INetworkAdapter` | BlockSuite `DocSource` (unified) | Loro's sync protocol is stateful and peer-addressed; `pull/push/subscribe` doesn't capture frontiers handshakes, panic/recovery, or probe responses. Network and storage have fundamentally different contracts. |
+| 2026-04-24 | Vault hierarchy CRDT type | `LoroTree` | `LoroMap` with `parentId` refs | Vault structure requires CRDT-safe move semantics, orphan prevention, and tombstone handling. `LoroMap` + `parentId` (Yjs/Relay pattern) is a workaround for Yjs's lack of a tree type. We have `LoroTree`. |
+| 2026-04-24 | `IDocStorage` shape | Hierarchical (subdoc-aware: `loadSubdocs`) | Flat key-value only | Current: root doc + per-note docs. Future: Canvas embedded note subdocs. Subdoc-aware API costs nothing now and avoids a breaking interface change later. |
+| 2026-04-25 | Canvas CRDT data model | `LoroMap` (flat, matches Canvas JSON spec) | `LoroTree` for group hierarchy | Obsidian Canvas JSON has no `parentId` field — group membership is spatial, not hierarchical. `LoroTree` would create a two-ID mapping problem (Canvas UUID + LoroTree ID) with no API-level payoff. If Canvas spec ever adds `parentId`, the migration is: add one field to `LoroMap`. |
+| 2026-04-25 | Canvas text card content | `LoroText` per card (named by Canvas UUID) | String field in `LoroMap` | LWW on a text field loses keystrokes on concurrent edits. `LoroText` gives character-level CRDT. Relay (No-Instructions/Relay) uses the same pattern with `Y.Text`. |
+| 2026-04-25 | Markdown file CRDT type | `LoroText` (full file, no blocks) | Block-level CRDT per paragraph | Obsidian's editor and all third-party plugins expect raw markdown strings. Block IDs would need to be embedded in the file (Logseq-style), breaking compatibility. `LoroText` already gives character-level conflict resolution across the whole file. |
+
+Full notes: `.planning/notes/architecture-layered-crdt-network-editor.md`, `.planning/notes/architecture-canvas-crdt.md`
+
