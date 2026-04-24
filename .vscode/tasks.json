@@ -52,7 +52,32 @@
             ],
             "problemMatcher": [],
             "group": "build"
-        }
+        },
+        {
+            "label": "Deploy: TestPlugin",
+            "type": "shell",
+            "command": "mkdir -p \"/home/void/Documents/obsidian_vaults/testplugin/.obsidian/plugins/obsidian-plugin-p2p\" && cp main.js manifest.json styles.css \"/home/void/Documents/obsidian_vaults/testplugin/.obsidian/plugins/obsidian-plugin-p2p/\" && echo \"[SUCCESS] Deployed to TestPlugin\"",
+            "problemMatcher": [],
+            "group": "none"
+        },
+        {
+            "label": "Deploy: TestPluginHost",
+            "type": "shell",
+            "command": "mkdir -p \"/home/void/Documents/obsidian_vaults/testpluginhost/.obsidian/plugins/obsidian-plugin-p2p\" && cp main.js manifest.json styles.css \"/home/void/Documents/obsidian_vaults/testpluginhost/.obsidian/plugins/obsidian-plugin-p2p/\" && echo \"[SUCCESS] Deployed to TestPluginHost\"",
+            "problemMatcher": [],
+            "group": "none"
+        },
+        {
+            "label": "Build & Deploy to test vaults",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Build",
+                "Deploy: TestPlugin",
+                "Deploy: TestPluginHost"
+            ],
+            "problemMatcher": [],
+            "group": "none"
+        },
     ],
     "inputs": [
         {
