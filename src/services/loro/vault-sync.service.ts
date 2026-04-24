@@ -312,8 +312,10 @@ export class VaultSyncService implements IVaultSyncService {
         const currentContent = text.toString();
 
         if (currentContent !== content) {
+            logger.info(`[VaultSync] Content changed for ${file.path}. Updating CRDT text...`);
             text.update(content);
             noteDoc.commit();
+            logger.debug(`[VaultSync] Committed change for ${file.path}. Doc version: ${JSON.stringify(noteDoc.version().toJSON())}`);
 
             // Update local cache to prevent redundant re-reads during the next audit
             const hash = await this.noteBlob.computeHash(new TextEncoder().encode(content));

@@ -45,11 +45,11 @@ export async function createTestLoroService(
 
     const index = new TreeIndexService(core, settings);
     const conflict = new ConflictResolver(core, settings, mockNoteBlob);
-    const sync = new VaultSyncService(app, plugin, settings, core, index, conflict, mockNoteBlob);
+    const sync = new VaultSyncService(app, plugin, settings, core, index, mockNoteBlob);
     const presence = new PresenceService(core);
     const history = new HistoryService(core, presence);
 
-    const service = new LoroService(app, plugin, settings, events, core, index, sync, conflict, presence, history);
+    const service = new LoroService(app, plugin, settings, events, core, index, sync, presence, history);
     await service.initializeSubServices(loro);
 
     return { service, core };

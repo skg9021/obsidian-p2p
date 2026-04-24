@@ -130,11 +130,17 @@ describe('LoroTree Synchronization', () => {
         coreB = resultB2.core;
 
         // @ts-ignore
-        (serviceA as any).sync.getOrCreateNode('Conflict.md', false, 'hash-A');
+        const nodeA_Conflict = (serviceA as any).sync.getOrCreateNode('Conflict.md', false);
+        const nodeIdStrA = LoroCore.stringifyID(nodeA_Conflict.id);
+        const metaA = coreA.vaultRegistry.get(nodeIdStrA) as any;
+        coreA.vaultRegistry.set(nodeIdStrA, { ...metaA, hash: 'hash-A' });
         coreA.doc.commit();
 
         // @ts-ignore
-        (serviceB as any).sync.getOrCreateNode('Conflict.md', false, 'hash-B');
+        const nodeB_Conflict = (serviceB as any).sync.getOrCreateNode('Conflict.md', false);
+        const nodeIdStrB = LoroCore.stringifyID(nodeB_Conflict.id);
+        const metaB = coreB.vaultRegistry.get(nodeIdStrB) as any;
+        coreB.vaultRegistry.set(nodeIdStrB, { ...metaB, hash: 'hash-B' });
         coreB.doc.commit();
 
         coreA.importUpdate(coreB.exportUpdate());
@@ -187,7 +193,10 @@ describe('LoroTree Synchronization', () => {
         
         // 1. Peer A creates a binary node with a hash
         // @ts-ignore
-        (serviceA as any).sync.getOrCreateNode('image.png', false, hash);
+        const nodeA_Image = (serviceA as any).sync.getOrCreateNode('image.png', false);
+        const nodeIdStrA_Img = LoroCore.stringifyID(nodeA_Image.id);
+        const metaA_Img = coreA.vaultRegistry.get(nodeIdStrA_Img) as any;
+        coreA.vaultRegistry.set(nodeIdStrA_Img, { ...metaA_Img, hash: hash });
         coreA.doc.commit();
 
         // 2. Sync A -> B
@@ -202,5 +211,59 @@ describe('LoroTree Synchronization', () => {
         const meta = coreB.vaultRegistry.get(nodeId!) as any;
         expect(meta.hash).toBe(hash);
         expect(meta.type).toBe('file');
+    });
+
+    it('should successfully sync a file that was deleted and then re-added at the same path', async () => {
+        const filename = 're-added.png';
+        const hash1 = 'hash-1';
+        const hash2 = 'hash-2';
+
+        // @ts-ignore
+        const node1 = (serviceA as any).sync.getOrCreateNode(filename, false);
+        const nodeIdStr1 = LoroCore.stringifyID(node1.id);
+        const meta1 = coreA.vaultRegistry.get(nodeIdStr1) as any;
+        coreA.vaultRegistry.set(nodeIdStr1, { ...meta1, hash: hash1 });
+        coreA.doc.commit();
+
+        // 2. Sync to Peer B
+        coreB.importUpdate(coreA.exportUpdate());
+        await serviceB.applyToDisk();
+        
+        // @ts-ignore
+        const nodeId1 = (serviceB as any).index.getIDByPath(filename);
+        expect(nodeId1).toBeDefined();
+
+        // 3. Peer A deletes the node
+        // @ts-ignore
+        (serviceA as any).sync.handleLocalDelete(filename);
+        coreA.doc.commit();
+
+        // 4. Sync deletion to Peer B
+        coreB.importUpdate(coreA.exportUpdate());
+        await serviceB.applyToDisk();
+        
+        // @ts-ignore
+        const nodeIdAfterDelete = (serviceB as any).index.getIDByPath(filename);
+        expect(nodeIdAfterDelete).toBeUndefined();
+
+        // @ts-ignore
+        const node2 = (serviceA as any).sync.getOrCreateNode(filename, false);
+        const nodeIdStr2 = LoroCore.stringifyID(node2.id);
+        const meta2_A = coreA.vaultRegistry.get(nodeIdStr2) as any;
+        coreA.vaultRegistry.set(nodeIdStr2, { ...meta2_A, hash: hash2 });
+        coreA.doc.commit();
+
+        // 6. Sync re-addition to Peer B
+        coreB.importUpdate(coreA.exportUpdate());
+        await serviceB.applyToDisk();
+
+        // 7. Verify B has the NEW node
+        // @ts-ignore
+        const nodeId2 = (serviceB as any).index.getIDByPath(filename);
+        expect(nodeId2).toBeDefined();
+        expect(nodeId2).not.toBe(nodeId1);
+
+        const meta2 = coreB.vaultRegistry.get(nodeId2!) as any;
+        expect(meta2.hash).toBe(hash2);
     });
 });

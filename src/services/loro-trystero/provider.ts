@@ -1,4 +1,4 @@
-import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
+import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
 import { encode, decode } from '@msgpack/msgpack';
 import { logger } from '../logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../p2p-types';
@@ -137,6 +137,7 @@ export class LoroProvider {
         try {
             const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
             this.core.importUpdate(bytes);
+            this.log(`[loro-upd] RECEIVED from ${peerId}: ${JSON.stringify(this.summarizeLoroUpdate(bytes))}`);
             this.throttledLog(bytes.byteLength);
             this.debouncedNotifySyncComplete();
         } catch (err) {
@@ -150,7 +151,7 @@ export class LoroProvider {
         try {
             const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
             this.core.importSnapshot(bytes);
-            this.log(`Imported full snapshot from ${peerId} (${bytes.byteLength} bytes)`);
+            this.log(`[loro-snap] RECEIVED from ${peerId}: ${JSON.stringify(this.summarizeLoroUpdate(bytes))}`);
             this.notifySyncComplete();
         } catch (err) {
             logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
@@ -253,7 +254,12 @@ export class LoroProvider {
         if (this.isDestroyed || !this.onNoteUpdateCallback) return;
         try {
             const payload = decode(data) as any;
-            logger.debug("[LoroProvider] [n-upd] RECEIVED from", peerId, payload);
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-upd] RECEIVED from ${peerId}:`, {
+                    nodeId: payload.nodeId,
+                    content: this.summarizeLoroUpdate(payload.update)
+                });
+            }
             this.onNoteUpdateCallback(payload.nodeId, payload.update);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteUpdate failed for ${peerId}`, e);
@@ -269,6 +275,12 @@ export class LoroProvider {
         if (this.isDestroyed || !this.onNoteUpdateCallback) return;
         try {
             const payload = decode(data) as any;
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-snap] RECEIVED from ${peerId}:`, {
+                    nodeId: payload.nodeId,
+                    content: this.summarizeLoroUpdate(payload.update)
+                });
+            }
             this.onNoteUpdateCallback(payload.nodeId, payload.update);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteSnapshot failed for ${peerId}`, e);
@@ -301,6 +313,13 @@ export class LoroProvider {
         if (this.isDestroyed || !this.onNoteResetCallback) return;
         try {
             const payload = decode(data) as any;
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-reset] RECEIVED from ${peerId}:`, {
+                    nodeId: payload.nodeId,
+                    resetHash: payload.resetHash,
+                    content: this.summarizeLoroUpdate(payload.snapshot)
+                });
+            }
             this.onNoteResetCallback(payload.nodeId, payload.resetHash, payload.snapshot);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteReset failed for ${peerId}`, e);
@@ -354,7 +373,12 @@ export class LoroProvider {
             sendPresence(encode(payload), peerId);
         };
         this.sendNoteUpdate = (payload: any, peerId?: string) => {
-            logger.debug("[LoroProvider] [n-upd] SENDING to", peerId || "all", payload);
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-upd] SENDING to ${peerId || "all"}:`, {
+                    nodeId: payload.nodeId,
+                    content: this.summarizeLoroUpdate(payload.update)
+                });
+            }
             const encoded = encode(payload);
             sendNoteUpdate(encoded, peerId);
         };
@@ -816,6 +840,54 @@ export class LoroProvider {
     private log(msg: string) {
         if (this.options.enableDebugLogs) {
             logger.debug(`[LoroProvider] ${msg}`);
+        }
+    }
+
+    private summarizeLoroUpdate(update: Uint8Array): any {
+        if (!update || update.length === 0) return { bytes: 0 };
+        try {
+            const meta = decodeImportBlobMeta(update, false);
+            const tempDoc = new LoroDoc();
+            tempDoc.import(update);
+
+            const summary: any = {
+                mode: meta.mode,
+                bytes: update.length
+            };
+
+            if (meta.mode.includes('snapshot')) {
+                summary.state = tempDoc.toJSON();
+                return summary;
+            }
+
+            const json = tempDoc.exportJsonUpdates();
+            const ops = json.changes.flatMap(c => c.ops.map(op => ({
+                container: op.container,
+                ...op.content
+            })));
+
+            if (ops.length > 0) {
+                summary.ops = ops;
+            } else {
+                // Detailed fallback for empty-looking updates
+                summary.empty = true;
+                summary.peers = json.peers;
+                summary.changeCount = json.changes.length;
+                
+                // If it's a note update, explicitly check the 'text' root container
+                // to see if content exists but just wasn't captured in the JSON delta
+                const textContainer = tempDoc.getText('text');
+                const textVal = textContainer.toString();
+                if (textVal) {
+                    summary.textContent = textVal;
+                } else {
+                    summary.state = tempDoc.toJSON();
+                }
+            }
+
+            return summary;
+        } catch (e) {
+            return { bytes: update.length, error: 'Decode failed', msg: (e as any)?.message };
         }
     }
 }
