@@ -106,6 +106,7 @@ Make `Bootstrapper` the only file that imports both Obsidian and the concrete im
 - **Milestone 5**: Canvas Collaboration — Miro-like board sync (see `.planning/notes/architecture-canvas-crdt.md`)
 - **Milestone 6**: Mobile App Porting.
 - **Milestone 7**: Alternative Transports (Bluetooth, server hub-and-spoke).
+- **Milestone 8**: Hybrid Transport & S3 Durability (see `.planning/seeds/hybrid-transport-and-s3.md`)
 
 ---
 
@@ -122,6 +123,7 @@ Full rationale in the linked architecture notes.
 | 2026-04-25 | Canvas CRDT data model | `LoroMap` (flat, matches Canvas JSON spec) | `LoroTree` for group hierarchy | Obsidian Canvas JSON has no `parentId` field — group membership is spatial, not hierarchical. `LoroTree` would create a two-ID mapping problem (Canvas UUID + LoroTree ID) with no API-level payoff. If Canvas spec ever adds `parentId`, the migration is: add one field to `LoroMap`. |
 | 2026-04-25 | Canvas text card content | `LoroText` per card (named by Canvas UUID) | String field in `LoroMap` | LWW on a text field loses keystrokes on concurrent edits. `LoroText` gives character-level CRDT. Relay (No-Instructions/Relay) uses the same pattern with `Y.Text`. |
 | 2026-04-25 | Markdown file CRDT type | `LoroText` (full file, no blocks) | Block-level CRDT per paragraph | Obsidian's editor and all third-party plugins expect raw markdown strings. Block IDs would need to be embedded in the file (Logseq-style), breaking compatibility. `LoroText` already gives character-level conflict resolution across the whole file. |
+| 2026-04-25 | Offline sync & Durability | Hybrid (WebRTC + Mailbox) + S3 Cold Storage | Pure P2P (WebRTC only) or Pure Server (Redis only) | Pure P2P fails when peers are not online simultaneously ("ships passing in the night"). Pure Server defeats the zero-cost/privacy benefits of P2P. A Multiplexed `INetworkAdapter` uses WebRTC for real-time and a Mailbox (MQTT/Nostr) for async catch-up. S3 handles catastrophic backup and human-readable export. |
 
-Full notes: `.planning/notes/architecture-layered-crdt-network-editor.md`, `.planning/notes/architecture-canvas-crdt.md`
+Full notes: `.planning/notes/architecture-layered-crdt-network-editor.md`, `.planning/notes/architecture-canvas-crdt.md`, `.planning/seeds/hybrid-transport-and-s3.md`
 
