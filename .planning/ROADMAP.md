@@ -51,6 +51,58 @@ Resolve critical bugs in structural reconciliation and debug logging.
 - [ ] Implement `syncedHashes` cache in `VaultSyncService`.
 - [ ] Skip file I/O for unchanged CRDT nodes.
 
+## Milestone 3: Architecture Refactor — Clean Layer Boundaries (PLANNED)
+
+**Goal**: Decouple the CRDT, network, and editor layers so the codebase is maintainable,
+open-source friendly, and ready for new features (folder scoping, room ACLs, Canvas blocks).
+
+**Context**: See `.planning/notes/architecture-layered-crdt-network-editor.md` for the full
+design decision and model comparison (BlockSuite vs Automerge-repo style).
+
+**Non-negotiable invariants after this milestone:**
+- Nothing below `VaultReconciler` imports from `obsidian`
+- Nothing below `SyncEngine` imports from `trystero` or any transport library
+- `Bootstrapper` is the ONLY place that instantiates and wires concrete implementations
+- `IDocStorage` is hierarchical (subdoc-aware) from day one
+
+### Phase 1: Introduce IFileSystem and VaultReconciler
+Extract all `this.app.vault.*` calls from `VaultSyncService` behind an `IFileSystem` interface.
+- [ ] Define `IFileSystem` interface (`read`, `write`, `delete`, `rename`, `list`, `watch`, `ensureFolder`)
+- [ ] Implement `ObsidianFileSystem implements IFileSystem` (all Obsidian vault calls live here)
+- [ ] Rename `VaultSyncService` → `VaultReconciler`, replace all direct `app.vault.*` with `IFileSystem` calls
+- [ ] Remove `App`, `Plugin`, `TFile` imports from `VaultReconciler`
+- [ ] Update `Bootstrapper` to construct `ObsidianFileSystem` and inject it
+
+### Phase 2: Introduce IDocStorage (hierarchical)
+Reshape `IndexedDBBlobStorage` / `NoteBlobService` behind a single hierarchical interface.
+- [ ] Define `IDocStorage` interface (`load`, `save`, `getVersionVector`, `loadSubdocs`, `remove`)
+- [ ] Implement `IndexedDBDocStorage implements IDocStorage`
+- [ ] Update `SyncEngine` / `SyncOrchestrator` to depend on `IDocStorage` only
+- [ ] Ensure subdoc-aware API is present even if only root+note docs are used initially
+
+### Phase 3: Introduce INetworkAdapter and TrysteroAdapter
+Wrap the Trystero room behind a clean adapter; make strategy (mqtt/local/nostr) a config value.
+- [ ] Define `INetworkAdapter` interface (`send`, `broadcast`, `onMessage`, `onPeerJoin`, `onPeerLeave`)
+- [ ] Define `SyncMessage` discriminated union covering all protocol message types
+- [ ] Implement `TrysteroAdapter implements INetworkAdapter`
+- [ ] `TrysteroAdapter` accepts `NetworkConfig { strategy: 'mqtt'|'local'|'nostr', roomName: string, ... }`
+- [ ] Move Loro sync PROTOCOL (handshake, manifests, VV delta, panic) into `SyncEngine`
+- [ ] Update `ProviderManager` / `LoroProvider` to use `INetworkAdapter` only
+
+### Phase 4: Bootstrapper as Sole Wiring Point
+Make `Bootstrapper` the only file that imports both Obsidian and the concrete implementations.
+- [ ] Bootstrapper constructs: `ObsidianFileSystem`, `IndexedDBDocStorage`, `TrysteroAdapter`
+- [ ] Bootstrapper injects via interfaces into: `VaultReconciler`, `SyncEngine`
+- [ ] Audit all files: remove any cross-layer concrete imports
+- [ ] Verify: `grep -r "from 'obsidian'" src/services/` returns zero results
+
+### Phase 5: Open Source Preparation
+- [ ] Add `CONTRIBUTING.md` explaining the layer model
+- [ ] Add architecture diagram to `README.md`
+- [ ] Add layer-boundary integration tests (mock INetworkAdapter, mock IDocStorage)
+
 ## Future Milestones
-- **Milestone 3**: Mobile App Porting.
-- **Milestone 4**: Bluetooth / Alternative Transports.
+- **Milestone 4**: Folder-Scoped Sync & Room ACLs (see `.planning/seeds/folder-scoped-sync.md`)
+- **Milestone 5**: Canvas / Block-Level Collaboration (block subdoc model via `IDocStorage.loadSubdocs`)
+- **Milestone 6**: Mobile App Porting.
+- **Milestone 7**: Alternative Transports (Bluetooth, server hub-and-spoke).
