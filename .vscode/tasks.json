@@ -1,0 +1,74 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Internal: Bump Version",
+            "type": "shell",
+            "command": "npm version patch --no-git-tag-version",
+            "problemMatcher": [],
+            "group": "none"
+        },
+        {
+            "label": "Build",
+            "type": "shell",
+            "command": "npm run build && echo \"[SUCCESS] Built version $(jq -r .version manifest.json)\"",
+            "problemMatcher": [],
+            "group": "build"
+        },
+        {
+            "label": "Deploy",
+            "type": "shell",
+            "command": "mkdir -p \"${input:vaultPath}/.obsidian/plugins/obsidian-plugin-p2p\" && cp main.js manifest.json styles.css \"${input:vaultPath}/.obsidian/plugins/obsidian-plugin-p2p/\" && echo \"[SUCCESS] Deployed to ${input:vaultPath}\"",
+            "problemMatcher": [],
+            "group": "none"
+        },
+        {
+            "label": "Deploy (Browse...)",
+            "type": "shell",
+            "command": "VAULT=$(zenity --file-selection --directory --title='Select Obsidian Vault') && if [ -n \"$VAULT\" ]; then mkdir -p \"$VAULT/.obsidian/plugins/obsidian-plugin-p2p\" && cp main.js manifest.json styles.css \"$VAULT/.obsidian/plugins/obsidian-plugin-p2p/\" && echo \"[SUCCESS] Deployed to $VAULT\"; else echo \"[CANCELLED] Deployment aborted\"; fi",
+            "problemMatcher": [],
+            "group": "none"
+        },
+        {
+            "label": "Bump & Build",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Internal: Bump Version",
+                "Build"
+            ],
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Bump, Build & Deploy",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "Internal: Bump Version",
+                "Build",
+                "Deploy"
+            ],
+            "problemMatcher": [],
+            "group": "build"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "vaultPath",
+            "type": "pickString",
+            "description": "Select the Obsidian vault to deploy to",
+            "options": [
+                {
+                    "label": "TestPlugin",
+                    "value": "/home/void/Documents/obsidian_vaults/testplugin"
+                },
+                {
+                    "label": "TestPluginHost",
+                    "value": "/home/void/Documents/obsidian_vaults/testpluginhost"
+                }
+            ]
+        }
+    ]
+}
