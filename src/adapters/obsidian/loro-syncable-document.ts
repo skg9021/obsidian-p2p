@@ -14,8 +14,14 @@ export class LoroSyncableDocument implements ISyncableDocument {
     constructor(
         private core: LoroCore,
         private noteBlob: NoteBlobService
-    ) {
+    ) {}
+
+    public initialize(): void {
         // Wire up remote change notifications
+        if (!this.core.doc) {
+            throw new Error('[LoroSyncableDocument] Cannot initialize: LoroCore.doc is undefined. Ensure LoroCore is initialized first.');
+        }
+
         this.core.doc.subscribe((event) => {
             if (event.by === 'local') return;
             // For now, we notify the reconciler of structural changes

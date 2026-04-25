@@ -205,6 +205,8 @@ export interface ISyncableDocument {
     /** Returns the parent NodeID for a given child, or undefined if at root. */
     getParent(nodeId: string): string | undefined;
     
+    /** Initializes the document connection (e.g. after WASM is loaded). */
+    initialize(): void;
     /** Groups multiple CRDT operations into a single atomic update/transaction. */
     transact(cb: () => void): void;
     /** Registers a callback to be notified whenever remote changes are reconciled. */

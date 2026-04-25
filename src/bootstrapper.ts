@@ -96,8 +96,8 @@ export class P2PBootstrapper {
             this.loroCore = new LoroCore();
             
             // New Architecture Instantiation
-            const fs = new ObsidianFileSystem(app, true);
             const doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
+            const fs = new ObsidianFileSystem(app, true);
             const watcher = new ObsidianVaultWatcher(app);
             const state = new ReconciliationState();
             const filter = new VaultFilter();
@@ -150,6 +150,7 @@ export class P2PBootstrapper {
                 const loro = await import('loro-crdt') as any;
                 if (typeof loro.initLoro === 'function') await loro.initLoro();
                 await this.loroCore.initialize(loro);
+                doc.initialize();
                 
                 // Missing Step: Re-hydrate from local .loro file before reconciliation
                 await this.loroService.loadRegistrySnapshot();
