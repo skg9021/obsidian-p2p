@@ -10,7 +10,7 @@
  * - Adaptive announce interval (fast discovery, then slow maintenance)
  */
 import mqtt, { MqttClient, IClientOptions } from 'mqtt';
-import { logger } from './services/logger.service';
+import { logger } from './core/engine/logger.service';
 // @ts-ignore — no types for trystero internals
 import strategy from 'trystero/src/strategy.js';
 // @ts-ignore — no types for trystero internals

@@ -51,7 +51,7 @@ Resolve critical bugs in structural reconciliation and debug logging.
 - [ ] Implement `syncedHashes` cache in `VaultSyncService`.
 - [ ] Skip file I/O for unchanged CRDT nodes.
 
-## Milestone 3: Architecture Refactor — Clean Layer Boundaries (PLANNED)
+## Milestone 3: Architecture Refactor — Clean Layer Boundaries (ACTIVE)
 
 **Goal**: Decouple the CRDT, network, and editor layers so the codebase is maintainable,
 open-source friendly, and ready for new features (folder scoping, room ACLs, Canvas blocks).
@@ -65,13 +65,13 @@ design decision and model comparison (BlockSuite vs Automerge-repo style).
 - `Bootstrapper` is the ONLY place that instantiates and wires concrete implementations
 - `IDocStorage` is hierarchical (subdoc-aware) from day one
 
-### Phase 1: Introduce IFileSystem and VaultReconciler
+### Phase 1: Introduce IFileSystem and VaultReconciler (DONE)
 Extract all `this.app.vault.*` calls from `VaultSyncService` behind an `IFileSystem` interface.
-- [ ] Define `IFileSystem` interface (`read`, `write`, `delete`, `rename`, `list`, `watch`, `ensureFolder`)
-- [ ] Implement `ObsidianFileSystem implements IFileSystem` (all Obsidian vault calls live here)
-- [ ] Rename `VaultSyncService` → `VaultReconciler`, replace all direct `app.vault.*` with `IFileSystem` calls
-- [ ] Remove `App`, `Plugin`, `TFile` imports from `VaultReconciler`
-- [ ] Update `Bootstrapper` to construct `ObsidianFileSystem` and inject it
+- [x] Define `IFileSystem` interface (`read`, `write`, `delete`, `rename`, `list`, `watch`, `ensureFolder`)
+- [x] Implement `ObsidianFileSystem implements IFileSystem` (all Obsidian vault calls live here)
+- [x] Rename `VaultSyncService` → `VaultReconciler`, replace all direct `app.vault.*` with `IFileSystem` calls
+- [x] Remove `App`, `Plugin`, `TFile` imports from `VaultReconciler`
+- [x] Update `Bootstrapper` to construct `ObsidianFileSystem` and inject it
 
 ### Phase 2: Introduce IDocStorage (hierarchical)
 Reshape `IndexedDBBlobStorage` / `NoteBlobService` behind a single hierarchical interface.

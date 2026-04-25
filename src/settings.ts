@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
 import type P2PSyncPlugin from './main';
-import { logger } from './services/logger.service';
+import { logger } from './core/engine/logger.service';
 import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
 
 export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
@@ -514,7 +514,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     .onClick(async () => {
                         button.setButtonText('Testing...').setDisabled(true);
                         try {
-                            const { FirebaseSyncService } = await import('./services/backends/firebase-sync.service');
+                            const { FirebaseSyncService } = await import('./adapters/network/firebase-sync.service');
                             const tempService = new FirebaseSyncService(
                                 this.plugin.settings.firebaseProjectId,
                                 this.plugin.settings.firebaseApiKey,
@@ -569,8 +569,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     .onClick(async () => {
                         button.setButtonText('Testing...').setDisabled(true);
                         try {
-                            const { RedisSyncService } = await import('./services/backends/upstash-redis-sync.service');
-                            const { UpstashRestTransport } = await import('./services/backends/redis-transport');
+                            const { RedisSyncService } = await import('./adapters/network/upstash-redis-sync.service');
+                            const { UpstashRestTransport } = await import('./adapters/network/redis-transport');
                             const transport = new UpstashRestTransport(this.plugin.settings.redisUrl, this.plugin.settings.redisToken);
                             const tempService = new RedisSyncService(transport, this.plugin.settings.secretKey, this.plugin.security);
 

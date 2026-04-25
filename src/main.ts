@@ -1,24 +1,24 @@
 import { App, Plugin, TFile, Notice, debounce, Events } from 'obsidian';
 import { P2PSettings, DEFAULT_SETTINGS } from './settings-types';
 import { P2PSyncSettingTab } from './settings';
-import { LoroService } from './services/loro.service';
-import { logger, updateLoggerSettings } from './services/logger.service';
-import { S3SyncService } from './services/s3-sync.service';
-import { LeaderElectionService } from './services/leader-election.service';
+import { LoroService } from './core/engine/loro.service';
+import { logger, updateLoggerSettings } from './core/engine/logger.service';
+import { S3SyncService } from './adapters/storage/s3-sync.service';
+import { LeaderElectionService } from './core/engine/leader-election.service';
 import { SecurityService } from './security';
-import { ConfigSharingService } from './services/config-sharing.service';
+import { ConfigSharingService } from './core/engine/config-sharing.service';
 import { buildCursorExtension } from './cursor-extension';
-import { FileTransferService } from './services/file-transfer.service';
-import { LocalServerService } from './services/local-server.service';
-import { PeerInfo } from './services/p2p-types';
-import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/SidebarView';
+import { FileTransferService } from './core/engine/file-transfer.service';
+import { LocalServerService } from './adapters/network/local-server.service';
+import { PeerInfo } from './core/interfaces/p2p-types';
+import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
 import { docStore, updateLoroState } from './ui/loroStore';
 import { ENABLE_QR_FUNCTIONALITY } from './settings-types';
-import { NoteBlobService } from './services/note-blob.service';
-import { ProviderManager } from './services/provider-manager.service';
-import { SyncOrchestrator } from './services/sync-orchestrator';
+import { NoteBlobService } from './core/engine/note-blob.service';
+import { ProviderManager } from './core/engine/provider-manager.service';
+import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { P2PBootstrapper } from './bootstrapper';
-import { SystemState } from './services/interfaces';
+import { SystemState } from './core/interfaces';
 
 export default class P2PSyncPlugin extends Plugin {
     settings: P2PSettings;
@@ -241,40 +241,6 @@ export default class P2PSyncPlugin extends Plugin {
                 this.refreshHistory();
             }, 3000)
         );
-
-        // 2. Obsidian Vault Watchers (Main Loop)
-        this.registerEvent(this.app.vault.on('modify', (file) => {
-            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
-            if (file instanceof TFile) {
-                if (file.extension === 'md') {
-                    this.loroService?.handleLocalModify(file);
-                } else if (this.fileTransfer) {
-                    this.fileTransfer.handleLocalFile(file);
-                }
-            }
-        }));
-        
-        this.registerEvent(this.app.vault.on('delete', (file) => {
-            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
-            this.loroService?.handleLocalDelete(file.path);
-        }));
-        this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
-            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
-            this.loroService?.handleLocalRename(oldPath, file.path);
-        }));
-
-        this.registerEvent(this.app.vault.on('create', (file) => {
-            if (this.bootstrapper?.getStateTracker().getState() < SystemState.READY) return;
-            if (file instanceof TFile) {
-                if (file.extension === 'md') {
-                    this.loroService?.getOrCreateNode(file.path, false);
-                } else if (this.fileTransfer) {
-                    this.fileTransfer.handleLocalFile(file);
-                }
-            } else {
-                this.loroService?.getOrCreateNode(file.path, true);
-            }
-        }));
 
         // 3. Editor Extensions
         this.registerEditorExtension(buildCursorExtension(this));

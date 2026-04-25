@@ -1,5 +1,5 @@
 import { writable, type Writable } from 'svelte/store';
-import type { PeerInfo, ConnectionStatus, TransferProgress, ConflictItem } from '../services/p2p-types';
+import type { PeerInfo, ConnectionStatus, TransferProgress, ConflictItem } from '../core/interfaces/p2p-types';
 import type { LoroDoc } from 'loro-crdt';
 
 export interface HistoryItem {

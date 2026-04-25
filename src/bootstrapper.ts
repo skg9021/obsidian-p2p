@@ -1,32 +1,35 @@
 import { App, Plugin, Events, Notice } from 'obsidian';
 import { P2PSettings } from './settings';
-import { logger } from './services/logger.service';
+import { logger } from './core/engine/logger.service';
 import { SecurityService } from './security';
-import { LeaderElectionService } from './services/leader-election.service';
-import { SystemState } from './services/interfaces';
-import { SystemStateTracker } from './services/system-state-tracker';
-import { NoteBlobService } from './services/note-blob.service';
-import { IndexedDBBlobStorage } from './services/storage/indexed-db.storage';
-import { LoroCore } from './services/loro/loro-core';
-import { TreeIndexService } from './services/loro/tree-index.service';
-import { ConflictResolver } from './services/loro/conflict-resolver';
-import { VaultSyncService } from './services/loro/vault-sync.service';
-import { PresenceService } from './services/loro/presence.service';
-import { HistoryService } from './services/loro/history.service';
-import { LoroService } from './services/loro.service';
-import { ProviderManager } from './services/provider-manager.service';
-import { LocalStrategy } from './services/strategies/local-strategy';
-import { MqttStrategy } from './services/strategies/mqtt-strategy';
-import { SyncOrchestrator } from './services/sync-orchestrator';
-import { FileTransferService } from './services/file-transfer.service';
-import { VaultReconciler } from './services/transfer/vault-reconciler.service';
-import { AssetProber } from './services/transfer/asset-prober.service';
-import { ChunkEngine } from './services/transfer/chunk-engine.service';
-import { S3FallbackManager } from './services/transfer/s3-fallback.service';
-import { S3SyncService } from './services/s3-sync.service';
-import { ConfigSharingService } from './services/config-sharing.service';
-import { LocalServerService } from './services/local-server.service';
-import { LocalNetworkHostElectionService } from './services/local-network-host-election.service';
+import { LeaderElectionService } from './core/engine/leader-election.service';
+import { SystemState } from './core/interfaces';
+import { SystemStateTracker } from './core/engine/system-state-tracker';
+import { NoteBlobService } from './core/engine/note-blob.service';
+import { IndexedDBBlobStorage } from './adapters/storage/indexed-db.storage';
+import { LoroCore } from './core/engine/loro-core';
+import { ConflictResolver } from './core/engine/conflict-resolver';
+import { PresenceService } from './core/engine/presence.service';
+import { HistoryService } from './core/engine/history.service';
+import { LoroService } from './core/engine/loro.service';
+import { ProviderManager } from './core/engine/provider-manager.service';
+import { LocalStrategy } from './adapters/network/local-strategy';
+import { MqttStrategy } from './adapters/network/mqtt-strategy';
+import { SyncOrchestrator } from './core/engine/sync-orchestrator';
+import { FileTransferService } from './core/engine/file-transfer.service';
+import { VaultReconciler } from './core/reconciler/vault-reconciler.service';
+import { ReconciliationState } from './core/reconciler/reconciliation-state';
+import { VaultFilter } from './core/reconciler/vault-filter';
+import { ObsidianFileSystem } from './adapters/obsidian/obsidian-filesystem';
+import { LoroSyncableDocument } from './adapters/obsidian/loro-syncable-document';
+import { ObsidianVaultWatcher } from './adapters/obsidian/obsidian-vault-watcher';
+import { AssetProber } from './core/engine/asset-prober.service';
+import { ChunkEngine } from './core/engine/chunk-engine.service';
+import { S3FallbackManager } from './adapters/storage/s3-fallback.service';
+import { S3SyncService } from './adapters/storage/s3-sync.service';
+import { ConfigSharingService } from './core/engine/config-sharing.service';
+import { LocalServerService } from './adapters/network/local-server.service';
+import { LocalNetworkHostElectionService } from './adapters/network/local-network-host-election.service';
 
 /**
  * P2PBootstrapper: The Composition Root for the plugin.
@@ -91,20 +94,27 @@ export class P2PBootstrapper {
             this.noteBlob = new NoteBlobService(app, settings, events, blobStorage);
             
             this.loroCore = new LoroCore();
-            const index = new TreeIndexService(this.loroCore, settings);
-            const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob);
-            const sync = new VaultSyncService(app, plugin, settings, this.loroCore, index, this.noteBlob);
+            
+            // New Architecture Instantiation
+            const fs = new ObsidianFileSystem(app, true);
+            const doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
+            const watcher = new ObsidianVaultWatcher(app);
+            const state = new ReconciliationState();
+            const filter = new VaultFilter();
+            const reconciler = new VaultReconciler(fs, doc, state, filter, watcher);
+
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
+            const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob);
             
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, index, sync, conflict, presence, history);
+            // LoroService Facade (passing reconciler for legacy compat during transition)
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, reconciler, conflict, presence, history);
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, conflict);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
             
-            const reconciler = new VaultReconciler(app, this.noteBlob);
             const prober = new AssetProber(this.providerManager);
             const chunkEngine = new ChunkEngine();
             const s3Fallback = new S3FallbackManager(settings.enableS3Sync);
@@ -112,7 +122,7 @@ export class P2PBootstrapper {
             
             this.fileTransfer = new FileTransferService(
                 app, this.loroService, this.providerManager, this.noteBlob, settings, 
-                this.s3Sync
+                this.s3Sync, reconciler
             );
 
             this.configSharing = new ConfigSharingService(

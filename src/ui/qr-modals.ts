@@ -2,7 +2,7 @@ import { App, Modal, Notice, Setting } from 'obsidian';
 import * as QRCode from 'qrcode';
 import { Html5Qrcode } from 'html5-qrcode';
 import P2PSyncPlugin from '../main';
-import { logger } from '../services/logger.service';
+import { logger } from '../core/engine/logger.service';
 
 export class QRCodeModal extends Modal {
     plugin: P2PSyncPlugin;
