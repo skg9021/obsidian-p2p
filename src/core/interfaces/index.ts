@@ -1,8 +1,13 @@
 import { App, TFile, TAbstractFile, Events, Plugin } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
-import { PeerInfo, ConnectionStatus } from './p2p-types';
+import { PeerInfo, ConnectionStatus, SignalingStatus } from './p2p-types';
 import { P2PSettings } from '../../settings';
 import { NoteLocalMeta } from '../../adapters/storage/blob-storage';
+
+export { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode };
+export { PeerInfo, ConnectionStatus, SignalingStatus };
+export { P2PSettings };
+export { NoteLocalMeta };
 
 /**
  * INodeMetadata: Standard metadata for a node shared across the CRDT document.
@@ -90,36 +95,79 @@ export interface INoteBlobService {
     replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void>;
     /** Purges all blobs and metadata whose NodeIDs are not in the provided set. */
     garbageCollect(activeIds: Set<string>): Promise<void>;
+
+    /** Mapping Persistence */
+    getMapping(path: string): Promise<string | undefined>;
+    putMapping(path: string, nodeId: string): Promise<void>;
+    deleteMapping(path: string): Promise<void>;
+    /** 
+     * Retrieves all persisted path-to-NodeID mappings. 
+     * Used during boot to re-hydrate the reconciliation state.
+     */
+    getAllMappings(): Promise<Map<string, string>>;
 }
 
+/**
+ * IProviderManager: Orchestrates multiple P2P network strategies (e.g. Local, MQTT).
+ * Manages peer discovery, connection state, and broadcasting.
+ */
 export interface IProviderManager {
+    /** Connects the Loro CRDT core and ephemeral store to the provider system. */
     setupLoro(core: ILoroCore, ephemeral: EphemeralStore): void;
+    /** Returns all registered network strategies. */
     getStrategies(): any[];
+    /** Retrieves a specific strategy by ID. */
     getStrategy(id: string): any;
+    /** Broadcasts a root CRDT update to all connected peers across all strategies. */
     broadcast(data: Uint8Array): void;
+    /** Broadcasts a specific note's content update to all peers. */
     broadcastNoteUpdate(nodeId: string, update: Uint8Array): void;
+    /** Registers a callback for when the set of active peers changes. */
     onPeersUpdated(cb: (peers: PeerInfo[]) => void): void;
+    /** Returns the current list of discovered peers. */
     getPeers(): PeerInfo[];
+    /** Retrieves the network provider associated with a specific Loro PeerID. */
     getPeerProvider(loroId: string): any;
+    /** Connects all registered strategies to the specified room/network. */
     connectAll(roomName: string, settings: any): Promise<void>;
+    /** Disconnects all network strategies. */
     disconnectAll(): void;
+    /** Releases all networking resources. */
     destroy(): void;
+    /** Broadcasts the local note manifest to all peers during handshake. */
     broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>): void;
 }
 
+/**
+ * ILoroCore: The central WASM-backed Loro CRDT document manager.
+ * Handles structural tree state and ephemeral presence data.
+ */
 export interface ILoroCore {
+    /** Initializes the Loro engine with the loaded WASM module. */
     initialize(loro: any): Promise<void>;
+    /** The main LoroDoc instance for persistent vault state. */
     doc: LoroDoc;
+    /** The hierarchical tree manager within the root document. */
     tree: LoroTree;
+    /** A shared map for storing metadata and configuration. */
     vaultRegistry: LoroMap;
+    /** A shared map for real-time presence data (cursors, active files). */
     presenceMap: LoroMap;
+    /** The ephemeral store for high-frequency, non-persistent sync. */
     ephemeral: EphemeralStore;
+    /** The local PeerID represented as a string. */
     peerIdStr: string;
+    /** Exports a partial update since the last sync. */
     exportUpdate(): Uint8Array;
+    /** Imports a remote CRDT update. */
     importUpdate(update: Uint8Array): void;
+    /** Exports the entire document as a snapshot. */
     exportSnapshot(): Uint8Array;
+    /** Imports an entire document snapshot, replacing local state. */
     importSnapshot(data: Uint8Array): void;
+    /** Resets the local document to an empty state. */
     reset(): void;
+    /** Releases WASM resources. */
     destroy(): void;
 }
 
@@ -135,14 +183,26 @@ export interface IVaultSyncService {
     isRemoteUpdate: boolean;
 }
 
+/**
+ * ITreeIndexService: Provides fast bidirectional lookup between file paths and NodeIDs.
+ * Maintains an in-memory cache synchronized with the CRDT tree.
+ */
 export interface ITreeIndexService {
+    /** Computes the full file system path for a given Loro tree node. */
     getPath(node: LoroTreeNode): string;
+    /** Finds the NodeID associated with a specific file system path. */
     getIDByPath(path: string): string | undefined;
+    /** Updates the in-memory cache for a path/NodeID pair. */
     updateCache(path: string, nodeId: string): void;
+    /** Removes a path from the lookup cache. */
     deleteCache(path: string): void;
+    /** Completely clears the path index. */
     clearCache(): void;
+    /** Synchronizes the cache with a new bulk mapping. */
     syncCache(newCache: Map<string, string>): void;
+    /** Retrieves a Loro tree node by its unique ID. */
     getNodeById(nodeId: string): LoroTreeNode | undefined;
+    /** Retrieves a Loro tree node by its file system path. */
     getNodeByPath(path: string): LoroTreeNode | undefined;
 }
 
@@ -201,6 +261,11 @@ export interface ISyncableDocument {
     getText(nodeId: string): Promise<string>;
     /** Updates the text content of a node using CRDT-safe operations. */
     setText(nodeId: string, content: string): Promise<void>;
+
+    /** Retrieves the raw binary content of a node. */
+    getBinary(nodeId: string): Promise<Uint8Array>;
+    /** Updates the raw binary content of a node. */
+    setBinary(nodeId: string, data: Uint8Array): Promise<void>;
     
     /** Returns all root NodeIDs in the document. */
     getRoots(): string[];
@@ -217,6 +282,11 @@ export interface ISyncableDocument {
     transact(cb: () => Promise<void> | void): Promise<void>;
     /** Registers a callback to be notified whenever remote changes are reconciled. */
     onRemoteChange(cb: (nodeId: string) => void): void;
+
+    /** Returns the list of all NodeIDs currently present in the global vault registry. */
+    getAllRegistryNodeIds(): string[];
+    /** Searches the registry for a node with the specific filename and optional parent. */
+    findNodeByFilename(filename: string, parentId?: string): string | undefined;
 }
 
 /**
@@ -234,9 +304,16 @@ export interface IVaultWatcher {
     stop(): void;
 }
 
+/**
+ * VaultEvent: Represents a single atomic change in the Obsidian vault.
+ */
 export type VaultEvent = {
+    /** The type of operation performed. */
     type: 'create' | 'modify' | 'delete' | 'rename';
+    /** The target file or folder path. */
     path: string;
+    /** The previous path (only for 'rename' events). */
     oldPath?: string;
+    /** Whether the target is a directory. */
     isFolder: boolean;
 };

@@ -168,7 +168,7 @@ export class LoroCore implements ILoroCore {
 
             const status = node.isDeleted() ? ' [DELETED]' : '';
             let line = `${indent}${type === 'folder' ? '📁' : '📄'} ${name}${status}`;
-            if (hash) line += ` [hash: ${hash.substring(0, 8)}]`;
+            if (hash) line += ` [hash: ${hash.substring(0, 16)}]`;
             line += ` (id: ${nodeId})`;
 
             lines.push(line);

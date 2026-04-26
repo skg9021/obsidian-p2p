@@ -12,9 +12,13 @@ import { INoteBlobService } from '../interfaces';
  * Coordinates between RAM (LRU Cache) and Persistence (IBlobStorage).
  */
 export class NoteBlobService implements INoteBlobService {
+    /** RAM cache for open LoroDocs to avoid redundant IndexedDB reads. */
     private cache: LruCache<LoroDoc>;
+    /** The local Loro PeerID string. */
     private mainPeerId: string | null = null;
+    /** Whether the service has completed initialization. */
     private initialized = false;
+    /** Map of active debounced save functions per nodeId. */
     private saveDebouncers: Map<string, any> = new Map();
 
     constructor(
@@ -37,6 +41,9 @@ export class NoteBlobService implements INoteBlobService {
         });
     }
 
+    /**
+     * Bootstraps the service and underlying IndexedDB storage.
+     */
     async initialize() {
         if (this.initialized) return;
         await this.storage.initialize();
@@ -44,6 +51,9 @@ export class NoteBlobService implements INoteBlobService {
         logger.info('[NoteBlob] Initialized with storage backend');
     }
 
+    /**
+     * Sets the local PeerID used for new CRDT operations.
+     */
     setMainPeerId(peerId: string) {
         this.mainPeerId = peerId;
     }
@@ -265,6 +275,23 @@ export class NoteBlobService implements INoteBlobService {
         }
 
         logger.info(`[NoteBlob] GC Complete. Purged ${purgedCount} unreferenced blobs.`);
+    }
+
+    /** Mapping Persistence Delegation */
+    public async getMapping(path: string): Promise<string | undefined> {
+        return this.storage.getMapping(path);
+    }
+
+    public async putMapping(path: string, nodeId: string): Promise<void> {
+        return this.storage.putMapping(path, nodeId);
+    }
+
+    public async deleteMapping(path: string): Promise<void> {
+        return this.storage.deleteMapping(path);
+    }
+
+    public async getAllMappings(): Promise<Map<string, string>> {
+        return this.storage.getAllMappings();
     }
 
     /**

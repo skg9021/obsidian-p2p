@@ -40,17 +40,29 @@ export class P2PBootstrapper {
     private stateTracker: SystemStateTracker;
 
     // Service Instances
+    /** Service for managing individual Markdown note CRDTs. */
     public noteBlob!: NoteBlobService;
+    /** The core Loro document manager. */
     public loroCore!: LoroCore;
+    /** High-level facade for CRDT and reconciliation operations. */
     public loroService!: LoroService;
+    /** Manager for network strategies (Local, MQTT, etc.). */
     public providerManager!: ProviderManager;
+    /** Orchestrator for peer synchronization and handshakes. */
     public syncOrchestrator!: SyncOrchestrator;
+    /** Service for large binary asset transfers. */
     public fileTransfer!: FileTransferService;
+    /** Security and encryption service. */
     public security!: SecurityService;
+    /** Service for leader election in shared networks. */
     public leaderElection!: LeaderElectionService;
+    /** Service for S3-based fallback synchronization. */
     public s3Sync!: S3SyncService;
+    /** Service for sharing configuration between peers. */
     public configSharing!: ConfigSharingService;
+    /** Local HTTP/WebSocket server for peer discovery. */
     public localServer!: LocalServerService;
+    /** Election service for local network hosting. */
     public localHostElection!: LocalNetworkHostElectionService;
 
     /**
@@ -97,11 +109,11 @@ export class P2PBootstrapper {
             
             // New Architecture Instantiation
             const doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
-            const fs = new ObsidianFileSystem(app, true);
+            const fs = new ObsidianFileSystem(app);
             const watcher = new ObsidianVaultWatcher(app);
-            const state = new ReconciliationState();
+            const state = new ReconciliationState(this.noteBlob);
             const filter = new VaultFilter();
-            const reconciler = new VaultReconciler(fs, doc, state, filter, watcher);
+            const reconciler = new VaultReconciler(app, fs, doc, state, filter, watcher);
 
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
@@ -142,18 +154,33 @@ export class P2PBootstrapper {
 
             // PHASE 1: Infrastructure & Storage
             this.stateTracker.setState(SystemState.HYDRATING);
+            logger.info('[Bootstrapper] Initializing Blob Storage...');
             await blobStorage.initialize();
+            
+            logger.info('[Bootstrapper] Initializing Note Blob Service...');
             await this.noteBlob.initialize();
+            
+            logger.info('[Bootstrapper] Hydrating Reconciliation State...');
+            await state.initialize();
+            
+            logger.info('[Bootstrapper] Infrastructure hydration complete.');
             
             // PHASE 2: WASM & CRDT Loading
             try {
+                logger.info('[Bootstrapper] Loading Loro WASM engine...');
                 const loro = await import('loro-crdt') as any;
-                if (typeof loro.initLoro === 'function') await loro.initLoro();
+                if (typeof loro.initLoro === 'function') {
+                    logger.info('[Bootstrapper] Initializing Loro WASM runtime...');
+                    await loro.initLoro();
+                }
+                
+                logger.info('[Bootstrapper] Initializing Loro Core document...');
                 await this.loroCore.initialize(loro);
                 doc.initialize();
                 
-                // Missing Step: Re-hydrate from local .loro file before reconciliation
+                logger.info('[Bootstrapper] Loading local registry snapshot...');
                 await this.loroService.loadRegistrySnapshot();
+                logger.info('[Bootstrapper] CRDT initialization complete.');
 
                 this.loroService.initializeSubServices(loro);
                 this.providerManager.setupLoro(this.loroCore, this.loroCore.ephemeral);
@@ -164,7 +191,7 @@ export class P2PBootstrapper {
 
             // PHASE 3: Local Disk Reconciliation (Offline Mode)
             this.stateTracker.setState(SystemState.RECONCILING);
-            // We ensure we have an initial index before networking starts
+            logger.info('[Bootstrapper] Starting local file system audit...');
             await this.loroService.auditDisk();
             
             this.stateTracker.setState(SystemState.RECONCILED);

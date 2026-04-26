@@ -1,8 +1,12 @@
+import { App, Notice } from 'obsidian';
+import { logger } from '../engine/logger.service';
 import { IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata } from '../interfaces';
 import { NodeMetadata } from '../../utils/node-metadata';
 
 import { ReconciliationState } from './reconciliation-state';
 import { VaultFilter } from './vault-filter';
+
+const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 /**
  * VaultReconciler is the central orchestrator for bidirectional synchronization
@@ -15,10 +19,13 @@ import { VaultFilter } from './vault-filter';
  * 4. Ghost files (orphans) are adopted into the sync state.
  */
 export class VaultReconciler {
+    /** Internal stability flag. False when a reconciliation pass is in progress. */
     private isStableInternal: boolean = true;
+    /** Callbacks to be executed once the reconciler reaches a stable state. */
     private stabilityCallbacks: (() => void)[] = [];
 
     constructor(
+        private app: App,
         private fs: IFileSystem,
         private doc: ISyncableDocument,
         private state: ReconciliationState,
@@ -32,10 +39,17 @@ export class VaultReconciler {
         this.doc.onRemoteChange((nodeId) => this.applyToDisk(nodeId));
     }
 
+    /**
+     * Returns true if the reconciler is currently stable (no active disk/CRDT operations).
+     */
     public get isStable(): boolean {
         return this.isStableInternal;
     }
 
+    /**
+     * Registers a callback to be notified when the reconciler becomes stable.
+     * If already stable, the callback is executed immediately.
+     */
     public onStabilityChange(cb: () => void): void {
         if (this.isStableInternal) {
             cb();
@@ -143,15 +157,14 @@ export class VaultReconciler {
             let nodeId = this.state.getIdByPath(currentPath);
             
             if (!nodeId) {
-                // Search CRDT children for a node with this filename
-                const siblings = parentId ? this.doc.getChildren(parentId) : this.doc.getRoots();
-                nodeId = siblings.find(id => this.doc.getMetadata(id)?.filename === name);
+                // Search the global registry for a node with this filename and parent
+                // This ensures we adopt existing nodes even if the tree structure hasn't synced yet
+                nodeId = this.doc.findNodeByFilename(name, parentId);
                 
                 if (!nodeId) {
-                    // Create new node
+                    // Create new node only if no match found in registry
                     nodeId = this.doc.createNode(parentId);
                     this.doc.setMetadata(nodeId, NodeMetadata.create(name, isFolder ? 'folder' : 'file'));
-
                 }
                 this.state.setMapping(nodeId, currentPath);
             }
@@ -176,9 +189,17 @@ export class VaultReconciler {
                 case 'create':
                     await this.getOrCreateNode(event.path, event.isFolder);
                     if (!event.isFolder) {
-                        const content = await this.fs.read(event.path);
+                        const isMarkdown = event.path.toLowerCase().endsWith('.md');
                         const nodeId = this.state.getIdByPath(event.path);
-                        if (nodeId) await this.doc.setText(nodeId, content);
+                        if (nodeId) {
+                            if (isMarkdown) {
+                                const content = await this.fs.read(event.path);
+                                await this.doc.setText(nodeId, content);
+                            } else {
+                                const content = await this.fs.readBinary(event.path);
+                                await this.doc.setBinary(nodeId, content);
+                            }
+                        }
                     }
                     break;
 
@@ -186,8 +207,14 @@ export class VaultReconciler {
                     if (!event.isFolder) {
                         const nodeId = this.state.getIdByPath(event.path);
                         if (nodeId) {
-                            const content = await this.fs.read(event.path);
-                            await this.doc.setText(nodeId, content);
+                            const isMarkdown = event.path.toLowerCase().endsWith('.md');
+                            if (isMarkdown) {
+                                const content = await this.fs.read(event.path);
+                                await this.doc.setText(nodeId, content);
+                            } else {
+                                const content = await this.fs.readBinary(event.path);
+                                await this.doc.setBinary(nodeId, content);
+                            }
                         }
                     }
                     break;
@@ -238,46 +265,132 @@ export class VaultReconciler {
     public async applyToDisk(nodeId?: string): Promise<void> {
         this.setStable(false);
         try {
-            const allNodes = nodeId ? [nodeId] : this.getAllSyncableNodes();
+            const isFullScan = !nodeId || nodeId === 'root';
+            const allNodes = isFullScan ? this.getAllSyncableNodes() : [nodeId!];
+            const processedIds = new Set<string>();
 
-        for (const nodeId of allNodes) {
-            const expectedPath = this.getPath(nodeId);
-            const metadata = this.doc.getMetadata(nodeId);
-            if (!metadata) continue;
+            // Phase 1: Apply Updates/Creates for all active nodes
+            for (const id of allNodes) {
+                const metadata = this.doc.getMetadata(id);
+                if (!metadata) continue; // Skip deleted nodes in this pass
 
-            // 1. Check for Path Collisions
-            const actualPath = await this.resolveConflictPath(expectedPath, nodeId);
-            
-            // 2. Determine if update is needed
-            const stats = await this.fs.stat(actualPath);
-            const isFolder = metadata.type === 'folder';
-
-            if (!stats) {
-                // File/Folder doesn't exist - create it
-                if (isFolder) {
-                    await this.fs.mkdir(actualPath);
-                } else {
-                    const content = await this.doc.getText(nodeId);
-                    this.watcher.ignoreNext(actualPath);
-                    await this.fs.write(actualPath, content);
-                }
-            } else if (!isFolder) {
-                // File exists - check if content differs
-                // Using NoteBlob Frontiers logic (simplified here for brevity)
-                const remoteContent = await this.doc.getText(nodeId);
-                const localContent = await this.fs.read(actualPath);
+                processedIds.add(id);
+                const expectedPath = this.getPath(id);
                 
-                if (localContent !== remoteContent) {
-                    this.watcher.ignoreNext(actualPath);
-                    await this.fs.write(actualPath, remoteContent);
+                // 1. Check for Path Collisions
+                const actualPath = await this.resolveConflictPath(expectedPath, id);
+                
+                // 2. Determine if update is needed
+                const stats = await this.fs.stat(actualPath);
+                const isFolder = metadata.type === 'folder';
+                const isMarkdown = actualPath.toLowerCase().endsWith('.md');
+
+                // --- HASH GUARD & BINARY SUPPORT ---
+                if (!isFolder) {
+                    // Fetch content from CRDT
+                    const remoteContent = isMarkdown ? await this.doc.getText(id) : await this.doc.getBinary(id);
+                    const isEmptyContent = isMarkdown ? (remoteContent as string) === '' : (remoteContent as Uint8Array).length === 0;
+                    
+                    // Shadow Node Guard: If metadata expects a hash but CRDT is empty, wait for content sync
+                    if (metadata.hash && metadata.hash !== EMPTY_HASH && isEmptyContent) {
+                        logger.info(`[VaultReconciler] Skipping write for ${actualPath}: Shadow node detected (metadata has hash but content is empty). Waiting for n-upd.`);
+                        continue;
+                    }
+
+                    // Verify hash if present in metadata
+                    if (metadata.hash) {
+                        const actualHash = isMarkdown 
+                            ? await this.computeTextHash(remoteContent as string) 
+                            : await this.computeBinaryHash(remoteContent as Uint8Array);
+
+                        if (actualHash !== metadata.hash) {
+                            logger.warn(`[VaultReconciler] Skipping write for ${actualPath}: Content hash mismatch (Pending Sync). Expected: ${metadata.hash}, Got: ${actualHash}`);
+                            continue;
+                        }
+                    }
+
+                    if (!stats) {
+                        // File doesn't exist - create it
+                        this.watcher.ignoreNext(actualPath);
+                        if (isMarkdown) {
+                            await this.fs.write(actualPath, remoteContent as string);
+                        } else {
+                            await this.fs.writeBinary(actualPath, remoteContent as Uint8Array);
+                        }
+                    } else {
+                        // File exists - check if content differs
+                        const localContent = isMarkdown ? await this.fs.read(actualPath) : await this.fs.readBinary(actualPath);
+                        
+                        const contentsMatch = isMarkdown 
+                            ? localContent === remoteContent 
+                            : this.buffersEqual(localContent as Uint8Array, remoteContent as Uint8Array);
+
+                        if (!contentsMatch) {
+                            this.watcher.ignoreNext(actualPath);
+                            if (isMarkdown) {
+                                await this.fs.write(actualPath, remoteContent as string);
+                            } else {
+                                await this.fs.writeBinary(actualPath, remoteContent as Uint8Array);
+                            }
+                        }
+                    }
+                } else if (!stats) {
+                    // Folder doesn't exist - create it
+                    await this.fs.mkdir(actualPath);
                 }
+
+                // Update mapping state
+                this.state.setMapping(id, actualPath);
             }
 
-            // Update mapping state
-            this.state.setMapping(nodeId, actualPath);
-        }
+            // Phase 2: Cleanup Phase (Process Deletions)
+            if (isFullScan) {
+                // Bulk scan: Find all mappings in our memory that are no longer in the active CRDT tree
+                const allMappedIds = this.state.getAllMappedIds();
+                for (const id of allMappedIds) {
+                    if (!processedIds.has(id)) {
+                        await this.handleRemoteDelete(id);
+                    }
+                }
+            } else if (nodeId && nodeId !== 'root' && !this.doc.getMetadata(nodeId)) {
+                // Specific node was deleted
+                await this.handleRemoteDelete(nodeId);
+            }
         } finally {
             this.setStable(true);
+        }
+    }
+
+    /**
+     * Handles the removal of a file/folder from the local disk when it is deleted in the CRDT.
+     * Uses the Obsidian trash for safety.
+     */
+    private async handleRemoteDelete(nodeId: string): Promise<void> {
+        const path = this.state.getPath(nodeId);
+        if (!path) return;
+
+        try {
+            // Option C: Check if it's the active file and notify the user
+            const activeFile = this.app.workspace.getActiveFile();
+            if (activeFile && activeFile.path === path) {
+                new Notice(`Note "${activeFile.name}" was deleted by a peer and moved to trash.`);
+            }
+
+            // Check if it still exists on disk
+            if (await this.fs.exists(path)) {
+                // Echo suppression: Ignore the filesystem event we are about to trigger
+                this.watcher.ignoreNext(path);
+                await this.fs.delete(path);
+            }
+
+            // Success - clean up the mapping and any errors
+            this.state.deleteById(nodeId);
+            this.state.deleteCachedMetadata(path);
+            this.state.clearError(nodeId);
+        } catch (err) {
+            // Silent Retry Strategy: Mark as error and wait for the next safety scan
+            logger.error(`[VaultReconciler] Failed to trash file: ${path}. Marking for retry.`, err);
+            this.state.setError(nodeId);
         }
     }
 
@@ -327,9 +440,37 @@ export class VaultReconciler {
         return content1 === content2 || content1 === (await this.fs.read(path));
     }
 
-    private async deduplicateNode(newNodeId: string, existingNodeId: string): Promise<void> {
-        const winner = newNodeId < existingNodeId ? newNodeId : existingNodeId;
-        const loser = newNodeId < existingNodeId ? existingNodeId : newNodeId;
+    private async deduplicateNode(node1: string, node2: string): Promise<void> {
+        const meta1 = this.doc.getMetadata(node1);
+        const meta2 = this.doc.getMetadata(node2);
+
+        let winner: string;
+        let loser: string;
+
+        // --- Quality-Based Tie-Breaking ---
+        // 1. Preference: Node with a content hash (not a "Phantom")
+        if (meta1?.hash && !meta2?.hash) {
+            winner = node1;
+            loser = node2;
+        } else if (!meta1?.hash && meta2?.hash) {
+            winner = node2;
+            loser = node1;
+        } else if ((meta1?.mtime || 0) !== (meta2?.mtime || 0)) {
+            // 2. Preference: Most recent mtime
+            if ((meta1?.mtime || 0) > (meta2?.mtime || 0)) {
+                winner = node1;
+                loser = node2;
+            } else {
+                winner = node2;
+                loser = node1;
+            }
+        } else {
+            // 3. Fallback: Deterministic Lexicographical ID
+            winner = node1 < node2 ? node1 : node2;
+            loser = node1 < node2 ? node2 : node1;
+        }
+
+        logger.info(`[VaultReconciler] Deduplicating path collision. Winner: ${winner}, Loser: ${loser} (deleted)`);
 
         // Delete the loser from CRDT
         await this.doc.transact(() => {
@@ -340,10 +481,11 @@ export class VaultReconciler {
         // Update local mapping to the winner
         const path = this.state.getPath(loser);
         if (path) {
-            this.state.deleteByPath(path);
+            this.state.deleteById(loser);
             this.state.setMapping(winner, path);
         }
     }
+
 
     private getAllSyncableNodes(): string[] {
         const nodes: string[] = [];
@@ -354,6 +496,26 @@ export class VaultReconciler {
         };
         this.doc.getRoots().forEach(walk);
         return nodes;
+    }
+
+    private async computeTextHash(text: string): Promise<string> {
+        const encoder = new TextEncoder();
+        const data = encoder.encode(text);
+        return this.computeBinaryHash(data);
+    }
+
+    private async computeBinaryHash(data: Uint8Array): Promise<string> {
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data as any);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    private buffersEqual(a: Uint8Array, b: Uint8Array): boolean {
+        if (a.byteLength !== b.byteLength) return false;
+        for (let i = 0; i < a.byteLength; i++) {
+            if (a[i] !== b[i]) return false;
+        }
+        return true;
     }
 
     /**
@@ -374,10 +536,26 @@ export class VaultReconciler {
                     nodeId = await this.getOrCreateNode(item.path, item.isFolder);
                     
                     if (!item.isFolder) {
-                        const content = await this.fs.read(item.path);
+                        const isMarkdown = item.path.toLowerCase().endsWith('.md');
                         const hash = await this.fs.hash(item.path);
-                        await this.doc.setText(nodeId, content);
-                        this.doc.setMetadata(nodeId, NodeMetadata.create(item.path.split('/').pop()!, 'file', hash));
+                        const currentMeta = this.doc.getMetadata(nodeId);
+
+                        // Only adopt content if local is actually different or remote is empty
+                        // This prevents overwriting newer remote text with stale local text on first boot
+                        const remoteHash = currentMeta?.hash;
+
+                        if (!remoteHash || remoteHash === EMPTY_HASH || remoteHash === null) {
+                            if (isMarkdown) {
+                                const content = await this.fs.read(item.path);
+                                await this.doc.setText(nodeId, content);
+                            } else {
+                                const content = await this.fs.readBinary(item.path);
+                                await this.doc.setBinary(nodeId, content);
+                            }
+                            this.doc.setMetadata(nodeId, NodeMetadata.create(item.path.split('/').pop()!, 'file', hash));
+                        } else {
+                            logger.info(`[VaultReconciler] Adopting existing CRDT node ${nodeId} for disk path ${item.path}. Preserving remote hash: ${remoteHash}`);
+                        }
                     }
                 } else {
                     // Existing mapping - check for divergence
@@ -387,11 +565,29 @@ export class VaultReconciler {
                         
                         if (!cached || cached.mtime !== stats?.mtime || cached.size !== stats?.size) {
                             // Possible divergence - read and update CRDT if needed
-                            const content = await this.fs.read(item.path);
-                            const remoteContent = await this.doc.getText(nodeId);
-                            
-                            if (content !== remoteContent) {
-                                await this.doc.setText(nodeId, content);
+                            const isMarkdown = item.path.toLowerCase().endsWith('.md');
+                            const hash = await this.fs.hash(item.path);
+                            const currentMeta = this.doc.getMetadata(nodeId);
+
+                            if (hash !== currentMeta?.hash) {
+                                // Only update CRDT if the local file is actually newer or remote is null
+                                const remoteMtime = currentMeta?.mtime || 0;
+                                const localMtime = stats?.mtime || Date.now();
+
+                                if (localMtime >= remoteMtime || !currentMeta?.hash) {
+                                    if (isMarkdown) {
+                                        const content = await this.fs.read(item.path);
+                                        await this.doc.setText(nodeId, content);
+                                    } else {
+                                        const content = await this.fs.readBinary(item.path);
+                                        await this.doc.setBinary(nodeId, content);
+                                    }
+                                    // Use merge strategy for metadata update
+                                    this.doc.setMetadata(nodeId, {
+                                        ...NodeMetadata.create(item.path.split('/').pop()!, 'file', hash),
+                                        ctime: currentMeta?.ctime || Date.now()
+                                    });
+                                }
                             }
                             
                             // Update cache to avoid redundant reads
@@ -399,7 +595,7 @@ export class VaultReconciler {
                                 this.state.setCachedMetadata(item.path, {
                                     mtime: stats.mtime,
                                     size: stats.size,
-                                    hash: '' // Hash omitted for simplicity in this port
+                                    hash: hash
                                 });
                             }
                         }

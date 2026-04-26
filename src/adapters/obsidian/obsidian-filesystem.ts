@@ -7,8 +7,7 @@ import { IFileSystem } from '../../core/interfaces';
  */
 export class ObsidianFileSystem implements IFileSystem {
     constructor(
-        private app: App,
-        private useSystemTrash: boolean = true
+        private app: App
     ) {}
 
     public async read(path: string): Promise<string> {
@@ -44,7 +43,10 @@ export class ObsidianFileSystem implements IFileSystem {
     public async delete(path: string): Promise<void> {
         const file = this.app.vault.getAbstractFileByPath(path);
         if (file) {
-            await this.app.vault.trash(file, this.useSystemTrash);
+            // Dynamically detect Obsidian's trash setting (system vs local .trash)
+            // Note: app.vault.config is an internal property, using cast to access
+            const useSystemTrash = (this.app.vault as any).config?.trashOption === 'system';
+            await this.app.vault.trash(file, useSystemTrash);
         }
     }
 

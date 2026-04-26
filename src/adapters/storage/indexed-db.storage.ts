@@ -5,9 +5,14 @@ import { IBlobStorage, NoteLocalMeta } from './blob-storage';
  * Concrete implementation of IBlobStorage using the browser's IndexedDB.
  */
 export class IndexedDBBlobStorage implements IBlobStorage {
+    /** The underlying IndexedDB database instance. */
     private db: IDBDatabase | null = null;
+    /** Tracks whether the database connection is open and ready. */
     private initialized = false;
+    /** The object store name for note metadata (hashes/frontiers). */
     private readonly metaStoreName = 'note-meta';
+    /** The object store name for path-to-NodeID mappings. */
+    private readonly mappingStoreName = 'reconciliation-mapping';
 
     /**
      * Initializes a new instance of the IndexedDBBlobStorage.
@@ -27,8 +32,8 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         if (this.initialized) return;
 
         return new Promise<void>((resolve, reject) => {
-            // Version bumped to 2 to support note-meta store
-            const request = indexedDB.open(this.dbName, 2);
+            // Version bumped to 3 to support reconciliation-mapping store
+            const request = indexedDB.open(this.dbName, 3);
 
             request.onupgradeneeded = (e: any) => {
                 const db = e.target.result;
@@ -42,12 +47,17 @@ export class IndexedDBBlobStorage implements IBlobStorage {
                     db.createObjectStore(this.metaStoreName);
                     logger.info(`[Storage:IDB] Created store: ${this.metaStoreName}`);
                 }
+                // Store 3: Reconciliation mappings (path <-> nodeId)
+                if (!db.objectStoreNames.contains(this.mappingStoreName)) {
+                    db.createObjectStore(this.mappingStoreName);
+                    logger.info(`[Storage:IDB] Created store: ${this.mappingStoreName}`);
+                }
             };
 
             request.onsuccess = (e: any) => {
                 this.db = e.target.result;
                 this.initialized = true;
-                logger.info(`[Storage:IDB] ${this.dbName} initialized (v2)`);
+                logger.info(`[Storage:IDB] ${this.dbName} initialized (v3)`);
                 resolve();
             };
 
@@ -235,6 +245,82 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Retrieves the NodeID associated with a specific file system path.
+     * 
+     * @param path The full file system path.
+     * @returns The NodeID if found, otherwise undefined.
+     */
+    async getMapping(path: string): Promise<string | undefined> {
+        if (!this.db) throw new Error('Storage not initialized');
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.mappingStoreName, 'readonly');
+            const store = tx.objectStore(this.mappingStoreName);
+            const req = store.get(path);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Stores a mapping between a file system path and a NodeID.
+     * 
+     * @param path The full file system path.
+     * @param nodeId The Loro tree node ID.
+     */
+    async putMapping(path: string, nodeId: string): Promise<void> {
+        if (!this.db) throw new Error('Storage not initialized');
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.mappingStoreName, 'readwrite');
+            const store = tx.objectStore(this.mappingStoreName);
+            store.put(nodeId, path);
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Deletes a mapping for a specific path.
+     * 
+     * @param path The file system path to remove.
+     */
+    async deleteMapping(path: string): Promise<void> {
+        if (!this.db) throw new Error('Storage not initialized');
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.mappingStoreName, 'readwrite');
+            const store = tx.objectStore(this.mappingStoreName);
+            store.delete(path);
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Retrieves all path-to-NodeID mappings from storage.
+     * Used during boot to rehydrate the reconciliation state.
+     * 
+     * @returns A Map of path → nodeId.
+     */
+    async getAllMappings(): Promise<Map<string, string>> {
+        if (!this.db) throw new Error('Storage not initialized');
+        return new Promise((resolve, reject) => {
+            const tx = this.db!.transaction(this.mappingStoreName, 'readonly');
+            const store = tx.objectStore(this.mappingStoreName);
+            const req = store.openCursor();
+            const results = new Map<string, string>();
+            req.onsuccess = (e: any) => {
+                const cursor = e.target.result;
+                if (cursor) {
+                    results.set(cursor.key as string, cursor.value as string);
+                    cursor.continue();
+                } else {
+                    resolve(results);
+                }
+            };
+            req.onerror = (e) => reject(e);
         });
     }
 }
