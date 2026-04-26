@@ -104,6 +104,13 @@ export class ObsidianFileSystem implements IFileSystem {
         return undefined;
     }
 
+    public async hash(path: string): Promise<string> {
+        const data = await this.readBinary(path);
+        const hashBuffer = await crypto.subtle.digest('SHA-256', data as any);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
     // --- Helpers ---
 
     private getFile(path: string): TFile {

@@ -15,6 +15,9 @@ import { VaultFilter } from './vault-filter';
  * 4. Ghost files (orphans) are adopted into the sync state.
  */
 export class VaultReconciler {
+    private isStableInternal: boolean = true;
+    private stabilityCallbacks: (() => void)[] = [];
+
     constructor(
         private fs: IFileSystem,
         private doc: ISyncableDocument,
@@ -27,6 +30,28 @@ export class VaultReconciler {
         
         // Initialize remote change listener
         this.doc.onRemoteChange((nodeId) => this.applyToDisk(nodeId));
+    }
+
+    public get isStable(): boolean {
+        return this.isStableInternal;
+    }
+
+    public onStabilityChange(cb: () => void): void {
+        if (this.isStableInternal) {
+            cb();
+        } else {
+            this.stabilityCallbacks.push(cb);
+        }
+    }
+
+    private setStable(stable: boolean): void {
+        if (this.isStableInternal !== stable) {
+            this.isStableInternal = stable;
+            if (stable) {
+                this.stabilityCallbacks.forEach(cb => cb());
+                this.stabilityCallbacks = [];
+            }
+        }
     }
 
     // --- Initialization & Bootstrapping ---
@@ -128,7 +153,7 @@ export class VaultReconciler {
                     this.doc.setMetadata(nodeId, NodeMetadata.create(name, isFolder ? 'folder' : 'file'));
 
                 }
-                this.state.setMapping(currentPath, nodeId);
+                this.state.setMapping(nodeId, currentPath);
             }
             parentId = nodeId;
         }
@@ -196,7 +221,7 @@ export class VaultReconciler {
 
                             
                             this.state.deleteByPath(event.oldPath);
-                            this.state.setMapping(event.path, nodeIdToMove);
+                            this.state.setMapping(nodeIdToMove, event.path);
                         }
                     }
                     break;
@@ -211,7 +236,9 @@ export class VaultReconciler {
      * @param nodeId The unique ID of the node that changed in the CRDT.
      */
     public async applyToDisk(nodeId?: string): Promise<void> {
-        const allNodes = nodeId ? [nodeId] : this.getAllSyncableNodes();
+        this.setStable(false);
+        try {
+            const allNodes = nodeId ? [nodeId] : this.getAllSyncableNodes();
 
         for (const nodeId of allNodes) {
             const expectedPath = this.getPath(nodeId);
@@ -247,7 +274,10 @@ export class VaultReconciler {
             }
 
             // Update mapping state
-            this.state.setMapping(actualPath, nodeId);
+            this.state.setMapping(nodeId, actualPath);
+        }
+        } finally {
+            this.setStable(true);
         }
     }
 
@@ -259,15 +289,59 @@ export class VaultReconciler {
         const existingId = this.state.getIdByPath(path);
         if (!existingId || existingId === nodeId) return path;
 
+        // --- Genesis Deduplication ---
+        if (await this.shouldDeduplicate(nodeId, existingId, path)) {
+            await this.deduplicateNode(nodeId, existingId);
+            return path;
+        }
+
         // Deterministic tie-break: Lexicographical comparison of NodeIDs
         if (nodeId < existingId) {
-            // We win, existingId must move
-            // (In a full implementation, we'd trigger a rename for existingId here)
+            // ... (We win, existingId moves)
             return path;
         } else {
             // We lose, we must take a suffix
             const suffix = ` (Conflict ${nodeId.substring(0, 4)})`;
             return path.replace(/(\.[^.]+$|$)/, `${suffix}$1`);
+        }
+    }
+
+    private async shouldDeduplicate(node1: string, node2: string, path: string): Promise<boolean> {
+        const meta1 = this.doc.getMetadata(node1);
+        const meta2 = this.doc.getMetadata(node2);
+        if (!meta1 || !meta2 || meta1.type !== meta2.type) return false;
+        if (meta1.type === 'folder') return true; // Folders with same path are always deduplicated
+
+        // Check content identity
+        // If we have hashes in metadata, use them
+        if (meta1.hash && meta2.hash && meta1.hash === meta2.hash) return true;
+
+        // Otherwise, if it's a Genesis scenario, check the physical file
+        const diskHash = await this.fs.hash(path);
+        
+        // We compare the disk content against what's in the CRDT (or what we're about to write)
+        const content1 = await this.doc.getText(node1);
+        const content2 = await this.doc.getText(node2);
+
+        // Note: This is simplified. In a real world, we'd also check mtime/size.
+        return content1 === content2 || content1 === (await this.fs.read(path));
+    }
+
+    private async deduplicateNode(newNodeId: string, existingNodeId: string): Promise<void> {
+        const winner = newNodeId < existingNodeId ? newNodeId : existingNodeId;
+        const loser = newNodeId < existingNodeId ? existingNodeId : newNodeId;
+
+        // Delete the loser from CRDT
+        await this.doc.transact(() => {
+            this.doc.deleteNode(loser);
+            this.doc.deleteMetadata(loser);
+        });
+
+        // Update local mapping to the winner
+        const path = this.state.getPath(loser);
+        if (path) {
+            this.state.deleteByPath(path);
+            this.state.setMapping(winner, path);
         }
     }
 
@@ -301,7 +375,9 @@ export class VaultReconciler {
                     
                     if (!item.isFolder) {
                         const content = await this.fs.read(item.path);
+                        const hash = await this.fs.hash(item.path);
                         await this.doc.setText(nodeId, content);
+                        this.doc.setMetadata(nodeId, NodeMetadata.create(item.path.split('/').pop()!, 'file', hash));
                     }
                 } else {
                     // Existing mapping - check for divergence

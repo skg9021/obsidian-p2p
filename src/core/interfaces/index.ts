@@ -88,6 +88,8 @@ export interface INoteBlobService {
     deleteNoteMeta(nodeId: string): Promise<void>;
     /** Replaces a note's doc entirely with a snapshot (Adopt Frontiers). */
     replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void>;
+    /** Purges all blobs and metadata whose NodeIDs are not in the provided set. */
+    garbageCollect(activeIds: Set<string>): Promise<void>;
 }
 
 export interface IProviderManager {
@@ -170,6 +172,8 @@ export interface IFileSystem {
     listRecursive(path: string): Promise<{ path: string, isFolder: boolean, mtime: number, size: number }[]>;
     /** Gets metadata for a specific path. Returns undefined if path does not exist. */
     stat(path: string): Promise<{ mtime: number, size: number } | undefined>;
+    /** Computes a SHA-256 hash of a file's content. */
+    hash(path: string): Promise<string>;
 }
 
 /**
@@ -205,10 +209,12 @@ export interface ISyncableDocument {
     /** Returns the parent NodeID for a given child, or undefined if at root. */
     getParent(nodeId: string): string | undefined;
     
+    /** The local PeerID as a string. */
+    readonly peerId: string;
     /** Initializes the document connection (e.g. after WASM is loaded). */
     initialize(): void;
     /** Groups multiple CRDT operations into a single atomic update/transaction. */
-    transact(cb: () => void): void;
+    transact(cb: () => Promise<void> | void): Promise<void>;
     /** Registers a callback to be notified whenever remote changes are reconciled. */
     onRemoteChange(cb: (nodeId: string) => void): void;
 }

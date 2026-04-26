@@ -16,6 +16,10 @@ export class LoroSyncableDocument implements ISyncableDocument {
         private noteBlob: NoteBlobService
     ) {}
 
+    public get peerId(): string {
+        return this.core.peerIdStr;
+    }
+
     public initialize(): void {
         // Wire up remote change notifications
         if (!this.core.doc) {
@@ -97,8 +101,9 @@ export class LoroSyncableDocument implements ISyncableDocument {
         return parentId === '[NONE]' ? undefined : parentId;
     }
 
-    public transact(cb: () => void): void {
-        cb();
+    public async transact(cb: () => Promise<void> | void): Promise<void> {
+        const result = cb();
+        if (result instanceof Promise) await result;
         this.core.doc.commit();
     }
 

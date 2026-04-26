@@ -110,7 +110,7 @@ export class P2PBootstrapper {
             // LoroService Facade (passing reconciler for legacy compat during transition)
             this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, reconciler, conflict, presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, conflict);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, reconciler, conflict);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
@@ -175,6 +175,14 @@ export class P2PBootstrapper {
             this.loroService.startSyncSubscriptions();
             this.syncOrchestrator.initialize();
             this.fileTransfer.initialize();
+
+            // LAZY GC: After stability settles and system is ready, purge unreferenced blobs
+            reconciler.onStabilityChange(() => {
+                if (reconciler.isStable) {
+                    const activeIds = new Set(this.loroCore.getAllNodeIds());
+                    this.noteBlob.garbageCollect(activeIds);
+                }
+            });
             
             this.providerManager.onPeersUpdated(() => {
                 this.configSharing.setupProviderActions();

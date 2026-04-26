@@ -18,6 +18,7 @@ export class SyncOrchestrator {
         private noteBlob: INoteBlobService,
         private providerManager: IProviderManager,
         private stateTracker: ISystemStateTracker,
+        private reconciler: { isStable: boolean, onStabilityChange(cb: () => void): void },
         private conflictResolver: any // Will be ConflictResolver
     ) {
         // Lightweight constructor
@@ -69,6 +70,17 @@ export class SyncOrchestrator {
             strategyId: string
         ) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+
+            // --- PHASED SYNC GATE ---
+            // If the reconciler is busy with structural changes, wait for it to stabilize
+            // before we start pulling blobs for potentially duplicate nodes.
+            if (!this.reconciler.isStable) {
+                logger.info('[SyncOrchestrator] Deferring manifest processing: Reconciler is unstable');
+                this.reconciler.onStabilityChange(() => {
+                    this.events.trigger('note:manifest-received', manifest, peerId, strategyId);
+                });
+                return;
+            }
 
             logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${manifest.size} entries)`);
 

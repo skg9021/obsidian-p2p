@@ -251,6 +251,22 @@ export class NoteBlobService implements INoteBlobService {
         await this.storage.deleteNoteMeta(nodeId);
     }
 
+    public async garbageCollect(activeIds: Set<string>): Promise<void> {
+        logger.info('[NoteBlob] Starting Garbage Collection...');
+        const allMeta = await this.storage.getAllNoteMeta();
+        let purgedCount = 0;
+
+        for (const [nodeId, _] of allMeta) {
+            if (!activeIds.has(nodeId)) {
+                await this.storage.delete(nodeId);
+                await this.storage.deleteNoteMeta(nodeId);
+                purgedCount++;
+            }
+        }
+
+        logger.info(`[NoteBlob] GC Complete. Purged ${purgedCount} unreferenced blobs.`);
+    }
+
     /**
      * Replaces a note's LoroDoc entirely with a canonical snapshot.
      * Used during "Adopt Frontiers" to converge divergent histories

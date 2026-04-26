@@ -198,4 +198,16 @@ export class LoroCore implements ILoroCore {
         }
         return lines.join('\n');
     }
+
+    /**
+     * Returns a list of all non-deleted node IDs currently in the tree.
+     * Used for Garbage Collection of orphaned note blobs.
+     */
+    public getAllNodeIds(): string[] {
+        if (!this.tree) return [];
+        const allNodes = (this.tree as any).nodes ? ((this.tree as any).nodes() || []) : [];
+        return allNodes
+            .filter((n: any) => n && n.id && !n.isDeleted() && LoroCore.stringifyID(n.id) !== '[NONE]')
+            .map((n: any) => LoroCore.stringifyID(n.id));
+    }
 }
