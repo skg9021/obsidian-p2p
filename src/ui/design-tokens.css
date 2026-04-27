@@ -2,51 +2,56 @@
 
 :root {
     /* Core Accents */
-    --p2p-accent-primary: #7C3AED;
-    --p2p-accent-hover: #6D28D9;
+    --p2p-accent-primary: #8b5cf6;
+    --p2p-accent-hover: #7c3aed;
     
     /* Backgrounds */
-    --p2p-bg-base: #F5F5F7;
-    --p2p-bg-surface: #FFFFFF;
-    --p2p-bg-muted: #E8E8E8;
+    --p2p-bg-base: #ffffff;
+    --p2p-bg-surface: #f9fafb;
+    --p2p-bg-muted: #f3f4f6;
     
     /* Typography */
-    --p2p-text-primary: #1D1D1F;
-    --p2p-text-secondary: #6E6E73;
-    --p2p-text-muted: #86868B;
+    --p2p-text-primary: #111827;
+    --p2p-text-secondary: #4b5563;
+    --p2p-text-muted: #9ca3af;
     
     /* Borders */
-    --p2p-border-subtle: #D1D1D6;
-    --p2p-border-strong: #8E8E93;
+    --p2p-border-subtle: #e5e7eb;
     
     /* Semantic */
-    --p2p-success: #10B981;
-    --p2p-error: #EF4444;
-    --p2p-warning: #F59E0B;
+    --p2p-success: #10b981;
+    --p2p-warning: #f59e0b;
+    --p2p-error: #ef4444;
 
     /* Spacing & Radius (Standardized) */
     --p2p-radius-sm: 4px;
     --p2p-radius-md: 6px;
     --p2p-radius-lg: 12px;
     --p2p-spacing-base: 16px;
+    --p2p-spacing-sm: 8px;
+    --p2p-spacing-lg: 24px;
 }
 
 .theme-dark {
-    --p2p-accent-primary: #A78BFA;
-    --p2p-accent-hover: #C4B5FD;
+    /* Core Accents */
+    --p2p-accent-primary: #a78bfa;
+    --p2p-accent-hover: #c4b5fd;
     
-    --p2p-bg-base: #1A1B1E;
-    --p2p-bg-surface: #2A2B2E;
-    --p2p-bg-muted: #343438;
+    /* Backgrounds */
+    --p2p-bg-base: #1e1e1e;
+    --p2p-bg-surface: #252525;
+    --p2p-bg-muted: #2a2a2a;
     
-    --p2p-text-primary: #E1E1E6;
-    --p2p-text-secondary: #9A9A9E;
-    --p2p-text-muted: #666666;
+    /* Typography */
+    --p2p-text-primary: #e3e3e3;
+    --p2p-text-secondary: #a3a3a3;
+    --p2p-text-muted: #737373;
     
-    --p2p-border-subtle: #3F3F46;
-    --p2p-border-strong: #52525B;
+    /* Borders */
+    --p2p-border-subtle: #3a3a3a;
     
-    --p2p-success: #34D399;
-    --p2p-error: #F87171;
-    --p2p-warning: #FBBF24;
+    /* Semantic */
+    --p2p-success: #34d399;
+    --p2p-warning: #fbbf24;
+    --p2p-error: #f87171;
 }

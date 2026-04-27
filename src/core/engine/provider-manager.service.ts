@@ -3,7 +3,7 @@ import { logger } from './logger.service';
 import { PeerInfo, ConnectionStatus } from '../interfaces/p2p-types';
 import type { EphemeralStore } from 'loro-crdt';
 import { debounce, Events } from 'obsidian';
-import { IProviderManager, ILoroCore } from '../interfaces';
+import { IProviderManager, ILoroCore, NoteLocalMeta } from '../interfaces';
 
 export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -122,8 +122,26 @@ export class ProviderManager implements IProviderManager {
         // Setup reset callback
         if (strategy.provider && typeof strategy.provider.setNoteResetCallback === 'function') {
             strategy.provider.setNoteResetCallback(
-                (nodeId, resetHash, snapshot) => {
-                    this.events.trigger('note:reset-received', nodeId, resetHash, snapshot);
+                (nodeId, resetHash, snapshot, peerId) => {
+                    this.events.trigger('note:reset-received', nodeId, resetHash, snapshot, peerId);
+                }
+            );
+        }
+
+        // Setup VV request callback
+        if (strategy.provider && typeof strategy.provider.setNoteVVRequestCallback === 'function') {
+            strategy.provider.setNoteVVRequestCallback(
+                (nodeId, vv, peerId) => {
+                    this.events.trigger('note:vv-req-received', nodeId, vv, peerId, strategy.id);
+                }
+            );
+        }
+
+        // Setup VV response callback
+        if (strategy.provider && typeof strategy.provider.setNoteVVResponseCallback === 'function') {
+            strategy.provider.setNoteVVResponseCallback(
+                (nodeId, update, peerId) => {
+                    this.events.trigger('note:vv-res-received', nodeId, update, peerId, strategy.id);
                 }
             );
         }
@@ -133,13 +151,75 @@ export class ProviderManager implements IProviderManager {
      * Broadcasts the local note manifest to all connected peers.
      * Called after the root doc handshake completes.
      * @param manifest - Map of nodeId → { hash, frontiers }.
+     * @param targetPeerId - Optional. If provided, sends only to this peer.
      */
-    public broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>) {
+    public broadcastNoteManifest(manifest: Record<string, NoteLocalMeta>, targetPeerId?: string) {
         this.strategies.forEach(strategy => {
             if (strategy.isConnected() && strategy.provider?.broadcastNoteManifest) {
-                strategy.provider.broadcastNoteManifest(manifest);
+                strategy.provider.broadcastNoteManifest(manifest, targetPeerId);
             }
         });
+    }
+
+    public sendNoteRequest(nodeId: string, peerId: string): void {
+        const strategy = this.findStrategyForPeer(peerId);
+        if (strategy) {
+            strategy.provider.sendNoteRequest(nodeId, peerId);
+        }
+    }
+
+    public sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void {
+        const strategy = this.findStrategyForPeer(peerId);
+        if (strategy) {
+            strategy.provider.sendNoteSnapshot(nodeId, snapshot, peerId);
+        }
+    }
+
+    public sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string) {
+        const strategy = this.findStrategyForPeer(peerId);
+        if (strategy?.provider?.sendNoteVVReq) {
+            strategy.provider.sendNoteVVReq(nodeId, vv, peerId);
+        }
+    }
+
+    public sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string) {
+        const strategy = this.findStrategyForPeer(peerId);
+        if (strategy?.provider?.sendNoteVVRes) {
+            strategy.provider.sendNoteVVRes(nodeId, update, peerId);
+        }
+    }
+
+    private findStrategyForPeer(peerId: string): ConnectionStrategy | undefined {
+        for (const strategy of this.strategies.values()) {
+            if (strategy.getPeers().some(p => p.id === peerId)) {
+                return strategy;
+            }
+        }
+        return undefined;
+    }
+
+    public sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider?.sendNoteReset) {
+                strategy.provider.sendNoteReset({ nodeId, resetHash, snapshot }, peerId);
+            }
+        });
+    }
+
+    public setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void) {
+        this.events.on('note:vv-requested', cb);
+    }
+
+    public setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void) {
+        this.events.on('note:vv-received', cb);
+    }
+
+    public setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void) {
+        this.events.on('note:reset-received', cb);
+    }
+
+    public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
+        this.events.on('note:snapshot-requested', cb);
     }
 
     getStrategy(id: StrategyId): ConnectionStrategy | undefined {

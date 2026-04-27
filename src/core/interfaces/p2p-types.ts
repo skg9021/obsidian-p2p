@@ -59,7 +59,15 @@ export interface NoteUpdatePayload {
 export interface NoteResetPayload {
     nodeId: string;
     resetHash: string;
-    snapshot: number[]; // Array for JSON-safe transport
+    snapshot: Uint8Array;
+}
+
+/**
+ * Payload for note-specific Version Vector request/response.
+ */
+export interface NoteVVPayload {
+    nodeId: string;
+    vv: Uint8Array;
 }
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';

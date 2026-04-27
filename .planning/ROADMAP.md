@@ -102,11 +102,32 @@ Make `Bootstrapper` the only file that imports both Obsidian and the concrete im
 - [ ] Add layer-boundary integration tests (mock INetworkAdapter, mock IDocStorage)
 
 ## Future Milestones
-- **Milestone 4**: Folder-Scoped Sync & Room ACLs (see `.planning/seeds/folder-scoped-sync.md`)
-- **Milestone 5**: Canvas Collaboration — Miro-like board sync (see `.planning/notes/architecture-canvas-crdt.md`)
-- **Milestone 6**: Mobile App Porting.
-- **Milestone 7**: Alternative Transports (Bluetooth, server hub-and-spoke).
-- **Milestone 8**: Hybrid Transport & S3 Durability (see `.planning/seeds/hybrid-transport-and-s3.md`)
+## Milestone 5: Sync Visibility & Sidebar Command Center (ACTIVE)
+**Goal**: Provide full transparency and control over the P2P sync lifecycle through UI enhancements.
+
+### Phase 1: Sidebar Dashboard & Status Hero
+- [ ] Implement `SyncStatusHero` for global connectivity health.
+- [ ] Implement `PendingSyncList` for active transfer tracking.
+- [ ] Add "Force Re-scan" manual recovery trigger.
+
+### Phase 2: File Explorer Status Badges
+- [ ] Implement `FileExplorerStatus` service for DOM injection.
+- [ ] Add "Amber" (Pending) and "Green" (Safe) sync indicators to file tree.
+
+### Phase 3: Discovery Channel & Peer Transparency
+- [ ] Show real-time transport reporting (LAN vs. MQTT) per peer.
+- [ ] Enhance `RoomView` with active signaling channel status.
+
+### Phase 4: Actionable History & Time Travel
+- [ ] Implement commit grouping in the history feed.
+- [ ] Add "Restore Version" functionality to history entries.
+
+## Future Milestones
+- **Milestone 6**: Hybrid Transport & S3 Durability (see `.planning/seeds/hybrid-transport-and-s3.md`)
+- **Milestone 7**: Mobile App Porting.
+- **Milestone 8**: Folder-Scoped Sync & Room ACLs (see `.planning/seeds/folder-scoped-sync.md`)
+- **Milestone 9**: Canvas Collaboration — Miro-like board sync (see `.planning/notes/architecture-canvas-crdt.md`)
+- **Milestone 10**: Alternative Transports (Bluetooth, server hub-and-spoke).
 
 ---
 

@@ -25,12 +25,23 @@ export class LoroCore implements ILoroCore {
      * Expects the global loro-crdt module for access to LoroDoc and EphemeralStore classes.
      * 
      * @param loro The loaded loro-crdt library.
+     * @param peerId Optional stable Peer ID (u64 as string).
      */
-    async initialize(loro: any) {
+    async initialize(loro: any, peerId?: string) {
         this.LoroDocClass = loro.LoroDoc;
         this.EphemeralStoreClass = loro.EphemeralStore;
 
         this.doc = new this.LoroDocClass();
+        
+        if (peerId) {
+            try {
+                this.doc.setPeerId(BigInt(peerId));
+                logger.info(`[LoroCore] Document Peer ID set to stable value: ${peerId}`);
+            } catch (e) {
+                logger.error(`[LoroCore] Failed to set Peer ID: ${e.message}`);
+            }
+        }
+
         this.tree = this.doc.getTree('vault_structure');
         this.vaultRegistry = this.doc.getMap('vault_registry');
         this.presenceMap = this.doc.getMap('peer-metadata');

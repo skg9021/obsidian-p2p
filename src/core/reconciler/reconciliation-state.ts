@@ -25,6 +25,11 @@ export class ReconciliationState {
     private hashToIds: Map<string, Set<string>> = new Map();
 
     /**
+     * Reverse mapping from NodeID to content hash.
+     */
+    private idToHash: Map<string, string> = new Map();
+
+    /**
      * Tracking for nodes currently in an error state (e.g. permission denied, disk full).
      */
     private inError: Set<string> = new Set();
@@ -155,6 +160,15 @@ export class ReconciliationState {
     }
 
     /**
+     * Returns the content hash associated with a NodeID.
+     * 
+     * @param nodeId The Loro tree node ID.
+     */
+    public getHash(nodeId: string): string | undefined {
+        return this.idToHash.get(nodeId);
+    }
+
+    /**
      * Tracks that a specific NodeID currently holds content with the given hash.
      * 
      * @param hash The content SHA-256 hash.
@@ -165,6 +179,7 @@ export class ReconciliationState {
             this.hashToIds.set(hash, new Set());
         }
         this.hashToIds.get(hash)!.add(nodeId);
+        this.idToHash.set(nodeId, hash);
     }
 
     /**
@@ -175,6 +190,9 @@ export class ReconciliationState {
      */
     public untrackHash(hash: string, nodeId: string): void {
         this.hashToIds.get(hash)?.delete(nodeId);
+        if (this.idToHash.get(nodeId) === hash) {
+            this.idToHash.delete(nodeId);
+        }
     }
 
     /**
@@ -230,6 +248,7 @@ export class ReconciliationState {
         this.idToPath.clear();
         this.fileCache.clear();
         this.hashToIds.clear();
+        this.idToHash.clear();
         this.inError.clear();
     }
 }
