@@ -99,8 +99,44 @@ export class LoroProvider {
 
     /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
-    /** Timestamp of the last processed throughput log. */
-    private lastLogTime = Date.now();
+    /** Last timestamp statistics were logged. */
+    private lastLogTime = 0;
+
+    /** Map of peer IDs to active handshake timeout handles. */
+    private handshakeWatchdogs: Map<string, any> = new Map();
+
+    private startHandshakeWatchdog(peerId: string) {
+        if (this.handshakeWatchdogs.has(peerId)) {
+            clearTimeout(this.handshakeWatchdogs.get(peerId));
+        }
+        
+        const timeout = setTimeout(() => {
+            this.log(`Handshake watchdog triggered for ${peerId} (10s timeout). Falling back to VV sync...`);
+            this.triggerVVFallback(peerId);
+        }, 10000);
+        
+        this.handshakeWatchdogs.set(peerId, timeout);
+    }
+
+    private stopHandshakeWatchdog(peerId: string) {
+        const timeout = this.handshakeWatchdogs.get(peerId);
+        if (timeout) {
+            clearTimeout(timeout);
+            this.handshakeWatchdogs.delete(peerId);
+            this.log(`Handshake finalized for ${peerId}, watchdog cleared.`);
+        }
+    }
+
+    private triggerVVFallback(peerId: string) {
+        if (this.isDestroyed) return;
+        try {
+            this.log(`Initiating VV Fallback Request to ${peerId}`);
+            const myVV = this.doc.version().encode();
+            this.sendVVReq(myVV, peerId);
+        } catch (e) {
+            logger.error(`[LoroProvider] Failed to trigger VV fallback for ${peerId}`, e);
+        }
+    }
 
     /** List of unsubscription functions to call during destruction. */
     private unsubs: (() => void)[] = [];
@@ -186,10 +222,12 @@ export class LoroProvider {
                 this.log(`Peer ${peerId} is already up to date or ahead.`);
             }
 
+            // Handshake successful, clear watchdog
+            this.stopHandshakeWatchdog(peerId);
             this.notifySyncComplete();
         } catch (e) {
-            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}`, e);
-            this.sendVVReq(this.doc.peerIdStr, peerId);
+            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}. Falling back to VV.`, e);
+            this.triggerVVFallback(peerId);
         }
     }
 
@@ -206,6 +244,9 @@ export class LoroProvider {
             if (deltaBuffer.byteLength > 0) {
                 this.sendUpdate(deltaBuffer, peerId);
             }
+            
+            // Fallback sync finalized, clear watchdog
+            this.stopHandshakeWatchdog(peerId);
             this.notifySyncComplete();
         } catch (e) {
             logger.error(`[LoroProvider] handleVVRes calculation failed for ${peerId}`, e);
@@ -326,11 +367,32 @@ export class LoroProvider {
         }
     }
 
-    private async handleVVReq(_: any, peerId: string) {
+    private async handleVVReq(receivedBytes: any, peerId: string) {
         if (this.isDestroyed) return;
-        this.log(`Received VV Request Fallback from ${peerId}. Sending our VersionVector...`);
-        const vv = this.doc.version().encode();
-        this.sendVVRes(vv, peerId);
+        this.log(`Received VV Request Fallback from ${peerId}. Calculating delta and responding...`);
+        
+        try {
+            // 1. Send our delta to them based on their Version Vector
+            if (receivedBytes) {
+                const bytes = new Uint8Array(receivedBytes);
+                const loroWasm = await import('loro-crdt') as any;
+                const remoteVV = loroWasm.VersionVector.decode(bytes);
+                const delta = this.doc.export({ mode: 'update', from: remoteVV });
+                if (delta.byteLength > 0) {
+                    this.log(`[VV-Req] Sending catch-up delta to ${peerId} (${delta.byteLength} bytes)`);
+                    this.sendUpdate(delta, peerId);
+                }
+            }
+
+            // 2. Send our Version Vector back so they can send us what we're missing
+            const myVV = this.doc.version().encode();
+            this.sendVVRes(myVV, peerId);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleVVReq failed for ${peerId}`, e);
+            // Fallback: at least send our VV
+            const myVV = this.doc.version().encode();
+            this.sendVVRes(myVV, peerId);
+        }
     }
 
     /**
@@ -459,6 +521,9 @@ export class LoroProvider {
         this.room.onPeerJoin(async (peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Incoming Peer Join: ${peerId}. Preparing handshake...`);
+
+            // Start watchdog to ensure sync happens
+            this.startHandshakeWatchdog(peerId);
 
             try {
                 // 1. Calculate our current state

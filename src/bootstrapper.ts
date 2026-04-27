@@ -117,12 +117,12 @@ export class P2PBootstrapper {
 
             const presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, presence);
-            const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob);
+            const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob, state);
             
             // LoroService Facade (passing reconciler for legacy compat during transition)
             this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, reconciler, conflict, presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, reconciler, conflict);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, reconciler, conflict, state);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
@@ -174,15 +174,15 @@ export class P2PBootstrapper {
                     await loro.initLoro();
                 }
                 
-                logger.info('[Bootstrapper] Initializing Loro Core document...');
-                await this.loroCore.initialize(loro);
+                logger.info('[Bootstrapper] Initializing Loro Core & Sub-services...');
+                await this.loroService.initializeSubServices(loro);
+                
+                logger.info('[Bootstrapper] Initializing Syncable Document wiring...');
                 doc.initialize();
                 
                 logger.info('[Bootstrapper] Loading local registry snapshot...');
                 await this.loroService.loadRegistrySnapshot();
                 logger.info('[Bootstrapper] CRDT initialization complete.');
-
-                this.loroService.initializeSubServices(loro);
                 this.providerManager.setupLoro(this.loroCore, this.loroCore.ephemeral);
             } catch (err) {
                 logger.error('[Bootstrapper] WASM Load Failed', err);

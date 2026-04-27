@@ -11,6 +11,7 @@ import { PresenceService } from './presence.service';
 import { HistoryService } from './history.service';
 import { ConflictResolver } from './conflict-resolver';
 import { DEV_CONFIG } from '../../dev-config';
+import { LoroIdentityManager } from './loro-identity-manager';
 
 export class LoroService {
     // Core Components (Proxied from LoroCore)
@@ -56,20 +57,24 @@ export class LoroService {
         if (this.initialized) return;
 
         try {
-            logger.info('[LoroService] Initializing modular sync engine...');
+            logger.info('[LoroService] Initializing modular sync engine with stable identity...');
             
-            // 1. Initialize Core CRDTs
-            await this.core.initialize(loro);
+            // 0. Fetch or generate stable identity from localStorage
+            const peerId = LoroIdentityManager.getOrCreatePeerId();
+            const stableDeviceName = LoroIdentityManager.getOrCreateDeviceName(this.settings.deviceName);
 
-            // 2. Ensure presence is set as early as possible
+            // 1. Initialize Core CRDTs with stable Peer ID
+            await this.core.initialize(loro, peerId);
+
+            // 2. Ensure presence is set as early as possible using stable device name
             this.presence.updatePresence({
-                name: this.settings.deviceName || 'Unknown Device',
+                name: stableDeviceName,
                 color: this.settings.userColor,
             });
 
             this.initialized = true;
 
-            logger.info('[LoroService] Modular engine ready');
+            logger.info(`[LoroService] Modular engine ready (Peer ID: ${peerId}, Name: ${stableDeviceName})`);
         } catch (err) {
             logger.error('Failed to initialize LoroService', err);
             throw err;

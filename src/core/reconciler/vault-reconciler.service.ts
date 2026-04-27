@@ -222,6 +222,9 @@ export class VaultReconciler {
                 case 'delete':
                     const nodeIdToDelete = this.state.getIdByPath(event.path);
                     if (nodeIdToDelete) {
+                        // RECURSIVE PRUNING: Cleanup all descendants from registries
+                        this.recursivelyCleanupMapping(nodeIdToDelete);
+                        
                         this.doc.deleteNode(nodeIdToDelete);
                         this.doc.deleteMetadata(nodeIdToDelete);
                         this.state.deleteByPath(event.path);
@@ -384,6 +387,9 @@ export class VaultReconciler {
             }
 
             // Success - clean up the mapping and any errors
+            // RECURSIVE PRUNING: Cleanup descendants if this is a folder
+            this.recursivelyCleanupMapping(nodeId);
+            
             this.state.deleteById(nodeId);
             this.state.deleteCachedMetadata(path);
             this.state.clearError(nodeId);
@@ -474,6 +480,9 @@ export class VaultReconciler {
 
         // Delete the loser from CRDT
         await this.doc.transact(() => {
+            // RECURSIVE PRUNING: Cleanup descendants if the loser is a folder
+            this.recursivelyCleanupMapping(loser);
+            
             this.doc.deleteNode(loser);
             this.doc.deleteMetadata(loser);
         });
@@ -484,6 +493,35 @@ export class VaultReconciler {
             this.state.deleteById(loser);
             this.state.setMapping(winner, path);
         }
+    }
+
+    /**
+     * Recursively removes NodeID <-> Path mappings and VaultRegistry entries
+     * for a node and all of its descendants. Essential for deterministic pruning
+     * of deleted folders.
+     */
+    private recursivelyCleanupMapping(nodeId: string): void {
+        const children = this.doc.getChildren(nodeId);
+        for (const childId of children) {
+            this.recursivelyCleanupMapping(childId);
+        }
+
+        // 1. Remove mapping from memory (id -> path, path -> id)
+        const path = this.state.getPath(nodeId);
+        if (path) {
+            this.state.deleteByPath(path);
+            this.state.deleteCachedMetadata(path);
+        }
+        this.state.deleteById(nodeId);
+
+        // 2. Remove hash-to-node mapping if applicable
+        const meta = this.doc.getMetadata(nodeId);
+        if (meta?.hash) {
+            (this.state as any).untrackHash?.(meta.hash, nodeId);
+        }
+
+        // 3. Remove metadata from Loro (VaultRegistry Map)
+        this.doc.deleteMetadata(nodeId);
     }
 
 

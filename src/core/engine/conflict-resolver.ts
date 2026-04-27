@@ -3,6 +3,7 @@ import { LoroCore } from './loro-core';
 import { NoteBlobService } from './note-blob.service';
 import { logger } from './logger.service';
 import { P2PSettings } from '../../settings';
+import { ReconciliationState } from '../reconciler/reconciliation-state';
 
 /**
  * ConflictResolver: Implements deterministic reconciliation for tree name collisions.
@@ -11,7 +12,8 @@ export class ConflictResolver {
     constructor(
         private core: LoroCore, 
         private settings: P2PSettings,
-        private noteBlob: NoteBlobService
+        private noteBlob: NoteBlobService,
+        private state: ReconciliationState
     ) {}
 
     /**
@@ -102,11 +104,19 @@ export class ConflictResolver {
                         const isMarkdown = (originalName || '').toLowerCase().endsWith('.md');
 
                         if (isMarkdown) {
-                            // Markdown notes carry hash in IndexedDB (NoteBlobService)
-                            const winLocalMeta = await this.noteBlob.getNoteMeta(winnerId);
-                            const losLocalMeta = await this.noteBlob.getNoteMeta(loserId);
-                            if (winLocalMeta?.hash && losLocalMeta?.hash && winLocalMeta.hash === losLocalMeta.hash) {
+                            // Priority 1: Check global hash registry (populated via manifests)
+                            const winHash = this.state.getHash(winnerId);
+                            const losHash = this.state.getHash(loserId);
+
+                            if (winHash && losHash && winHash === losHash) {
                                 hashesMatch = true;
+                            } else {
+                                // Priority 2: Fallback to local IndexedDB metadata (if already synced)
+                                const winLocalMeta = await this.noteBlob.getNoteMeta(winnerId);
+                                const losLocalMeta = await this.noteBlob.getNoteMeta(loserId);
+                                if (winLocalMeta?.hash && losLocalMeta?.hash && winLocalMeta.hash === losLocalMeta.hash) {
+                                    hashesMatch = true;
+                                }
                             }
                         } else {
                             // Binary files carry hash in the Root LoroDoc (VaultRegistry)
