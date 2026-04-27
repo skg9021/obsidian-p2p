@@ -80,7 +80,7 @@
         display: flex;
         flex-direction: column;
         height: 100%;
-        gap: var(--da-spacing-6);
+        gap: 24px;
     }
 
     .p2p-section-header {
@@ -90,22 +90,22 @@
     }
 
     .p2p-room-card {
-        padding: var(--da-spacing-4);
-        border: 1px solid var(--da-outline-ghost);
+        padding: 16px;
+        border: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-card-header {
         display: flex;
         justify-content: space-between;
         align-items: flex-start;
-        margin-bottom: var(--da-spacing-4);
+        margin-bottom: 16px;
     }
 
     .p2p-room-name {
         font-size: 1rem;
         font-weight: 600;
         margin: 0 0 4px 0;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
     }
 
     .p2p-room-status {
@@ -117,15 +117,15 @@
     .p2p-status-dot {
         width: 6px;
         height: 6px;
-        background-color: var(--da-secondary);
+        background-color: var(--p2p-success);
         border-radius: 50%;
-        box-shadow: 0 0 8px var(--da-secondary);
+        box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
     }
 
     .p2p-action-link {
         background: transparent;
         border: none;
-        color: var(--da-error);
+        color: var(--p2p-error);
         font-size: 0.7rem;
         font-weight: 700;
         letter-spacing: 0.05em;
@@ -142,25 +142,27 @@
         width: 24px;
         height: 24px;
         border-radius: 50%;
-        border: 2px solid var(--da-surface-container);
+        border: 2px solid var(--p2p-bg-surface);
         margin-left: -4px;
         display: flex;
         align-items: center;
         justify-content: center;
         font-size: 0.6rem;
         font-weight: 700;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-secondary);
+        background-color: var(--p2p-bg-muted);
     }
 
     .p2p-mini-avatar.more {
-        background-color: var(--da-surface-high);
+        background-color: var(--p2p-bg-muted);
+        color: var(--p2p-text-muted);
     }
 
     .p2p-group-title {
         font-size: 0.65rem;
         text-transform: uppercase;
         letter-spacing: 0.1em;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
         margin: 0 0 12px 0;
         font-weight: 700;
     }
@@ -176,24 +178,25 @@
         align-items: center;
         gap: 10px;
         padding: 8px;
-        border-radius: var(--da-radius-sm);
+        border-radius: var(--p2p-radius-sm);
         transition: background-color 0.2s;
     }
 
     .p2p-peer-item:hover {
-        background-color: var(--da-surface-low);
+        background-color: var(--p2p-bg-muted);
     }
 
     .p2p-avatar-sm {
         width: 24px;
         height: 24px;
         border-radius: 50%;
-        background-color: var(--da-surface-container);
+        background-color: var(--p2p-bg-muted);
         display: flex;
         align-items: center;
         justify-content: center;
         font-size: 0.6rem;
         font-weight: 700;
+        color: var(--p2p-text-secondary);
     }
 
     .p2p-peer-details {
@@ -204,12 +207,13 @@
 
     .p2p-peer-name {
         font-size: 0.85rem;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
     }
 
     .p2p-mono.xs {
         font-size: 0.6rem;
-        opacity: 0.6;
+        color: var(--p2p-text-muted);
+        opacity: 0.8;
     }
 
     .p2p-add-room-btn {
@@ -218,11 +222,30 @@
         display: flex;
         align-items: center;
         justify-content: center;
+        background-color: var(--p2p-bg-surface);
+        border: 1px solid var(--p2p-border-subtle);
+        color: var(--p2p-text-primary);
+        padding: 12px;
+        border-radius: var(--p2p-radius-md);
+        font-weight: 500;
+        cursor: pointer;
+        transition: all 0.2s;
+    }
+
+    .p2p-add-room-btn:hover {
+        background-color: var(--p2p-bg-muted);
+        border-color: var(--p2p-accent-primary);
     }
 
     .p2p-empty-state-mini {
         font-size: 0.75rem;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
         font-style: italic;
     }
+
+    .p2p-badge.success {
+        background-color: rgba(16, 185, 129, 0.1);
+        color: var(--p2p-success);
+    }
 </style>
+

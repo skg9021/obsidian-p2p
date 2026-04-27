@@ -8,11 +8,21 @@
     $: isSyncing = $loroState.isSyncing;
     $: roomName = $loroState.roomName || 'Offline';
 
+<script lang="ts">
+    import { loroState } from '../loroStore';
+
+    // Explicitly reference to prevent 'loroState is not defined' warnings during build
+    loroState;
+
+    $: status = $loroState.status;
+    $: isSyncing = $loroState.isSyncing;
+    $: roomName = $loroState.roomName || 'Offline';
+
     const statusColors = {
-        'connected': 'var(--da-secondary)',
-        'connecting': 'var(--da-tertiary)',
-        'disconnected': 'var(--da-outline)',
-        'error': 'var(--da-error)'
+        'connected': 'var(--p2p-success)',
+        'connecting': 'var(--p2p-warning)',
+        'disconnected': 'var(--p2p-text-muted)',
+        'error': 'var(--p2p-error)'
     };
 </script>
 
@@ -31,7 +41,7 @@
         </div>
         <div class="p2p-status-divider"></div>
         <div class="p2p-status-item">
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--da-secondary)" stroke-width="3" style="margin-right: 4px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--p2p-success)" stroke-width="3" style="margin-right: 4px;"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
             <span class="p2p-label-xs">E2EE ACTIVE</span>
         </div>
     </div>
@@ -68,7 +78,7 @@
     .p2p-status-divider {
         width: 1px;
         height: 10px;
-        background-color: var(--da-outline-ghost);
+        background-color: var(--p2p-border-subtle);
     }
 
     .p2p-indicator-dot {
@@ -92,16 +102,16 @@
         font-weight: 700;
         letter-spacing: 0.05em;
         text-transform: uppercase;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
     }
 
     .p2p-label-xs.muted {
-        color: var(--da-on-surface-variant);
-        opacity: 0.6;
+        color: var(--p2p-text-muted);
     }
 
     .p2p-mono.xs {
         font-size: 0.6rem;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
     }
 </style>
+

@@ -134,7 +134,7 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: var(--da-spacing-4);
+        margin-bottom: 12px;
     }
 
     .p2p-timeline {
@@ -145,7 +145,7 @@
     }
 
     .p2p-history-card {
-        padding: var(--da-spacing-3);
+        padding: 12px;
         position: relative;
         overflow: hidden;
     }
@@ -156,7 +156,7 @@
         bottom: 0;
         left: 0;
         width: 3px;
-        background-color: var(--da-secondary);
+        background-color: var(--p2p-accent-primary);
     }
 
     .p2p-card-header {
@@ -174,7 +174,8 @@
         justify-content: center;
         font-size: 0.75rem;
         font-weight: 700;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-secondary);
+        background-color: var(--p2p-bg-muted);
         flex-shrink: 0;
     }
 
@@ -192,7 +193,7 @@
     .p2p-peer-name {
         font-size: 0.9rem;
         font-weight: 600;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
         display: flex;
         align-items: center;
         gap: 6px;
@@ -202,18 +203,18 @@
         font-family: var(--font-monospace);
         font-size: 0.6rem;
         font-weight: 400;
-        color: var(--da-on-surface-variant);
-        opacity: 0.6;
+        color: var(--p2p-text-muted);
+        opacity: 0.8;
     }
 
     .p2p-time-ago {
         font-size: 0.7rem;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
     }
 
     .p2p-commit-msg {
         font-size: 0.85rem;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-secondary);
         margin: 0;
         line-height: 1.4;
     }
@@ -221,7 +222,7 @@
     .p2p-diff-section {
         margin-top: 12px;
         padding-top: 12px;
-        border-top: 1px solid var(--da-outline-ghost);
+        border-top: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-diff-meta {
@@ -229,15 +230,16 @@
     }
 
     .p2p-diff-code {
-        background-color: var(--da-surface-lowest);
+        background-color: var(--p2p-bg-base);
         padding: 10px;
-        border-radius: var(--da-radius-sm);
+        border-radius: var(--p2p-radius-sm);
         font-size: 0.7rem;
         max-height: 200px;
         overflow: auto;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
         margin: 0 0 12px 0;
         white-space: pre-wrap;
+        border: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-card-actions {
@@ -248,26 +250,37 @@
     .p2p-btn-tertiary.sm {
         padding: 4px 10px;
         font-size: 0.75rem;
+        background-color: var(--p2p-bg-muted);
+        border: 1px solid var(--p2p-border-subtle);
+        border-radius: var(--p2p-radius-sm);
+        color: var(--p2p-text-primary);
+        cursor: pointer;
     }
 
     .p2p-view-full-btn {
-        margin-top: var(--da-spacing-4);
-        padding: 12px;
-        border: 1px solid var(--da-outline-ghost);
-        color: var(--da-on-surface);
-        background-color: var(--da-surface-low);
-        border-radius: var(--da-radius-md);
+        margin-top: 16px;
+        padding: 10px;
+        border: 1px solid var(--p2p-border-subtle);
+        color: var(--p2p-text-primary);
+        background-color: var(--p2p-bg-surface);
+        border-radius: var(--p2p-radius-md);
         display: flex;
         align-items: center;
         justify-content: center;
         font-size: 0.85rem;
         font-weight: 500;
         cursor: pointer;
-        transition: background-color 0.2s;
+        transition: all 0.2s;
     }
 
     .p2p-view-full-btn:hover {
-        background-color: var(--da-surface-high);
+        background-color: var(--p2p-bg-muted);
+        border-color: var(--p2p-accent-primary);
+    }
+
+    .p2p-badge.success {
+        background-color: rgba(16, 185, 129, 0.1);
+        color: var(--p2p-success);
     }
 
     .p2p-badge.clickable {
@@ -277,9 +290,11 @@
     .p2p-empty-state {
         text-align: center;
         padding: 2rem;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
         font-size: 0.85rem;
-        border: 1px dashed var(--da-outline-ghost);
-        border-radius: var(--da-radius-md);
+        border: 1px dashed var(--p2p-border-subtle);
+        border-radius: var(--p2p-radius-md);
+        background-color: var(--p2p-bg-surface);
     }
 </style>
+

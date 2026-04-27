@@ -16,7 +16,7 @@ export class QRCodeModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
 
-        contentEl.createEl('h2', { text: 'Local Network Connection' });
+        contentEl.createEl('h2', { text: 'Local Network Connection', cls: 'p2p-modal-title' });
 
         // Ensure host is running or promote to host
         if (!this.plugin.localHostElection.isLocalHost) {
@@ -33,13 +33,11 @@ export class QRCodeModal extends Modal {
             key: this.plugin.settings.secretKey
         });
 
-        contentEl.createEl('p', { text: 'Scan this QR code with your mobile device to connect instantly.' });
-        contentEl.createEl('p', { text: `Address: ${this.plugin.settings.discoveredLocalAddress}`, cls: 'mod-muted' });
+        contentEl.createEl('p', { text: 'Scan this QR code with your mobile device to connect instantly.', cls: 'p2p-modal-desc' });
+        contentEl.createEl('p', { text: `Address: ${this.plugin.settings.discoveredLocalAddress}`, cls: 'p2p-qr-meta' });
 
-        const img = contentEl.createEl('img');
-        img.style.display = 'block';
-        img.style.margin = '0 auto';
-        img.style.maxWidth = '300px';
+        const qrContainer = contentEl.createDiv({ cls: 'p2p-qr-wrap' });
+        const img = qrContainer.createEl('img');
 
         try {
             const dataUrl = await QRCode.toDataURL(payload, { width: 300, margin: 2 });
@@ -70,27 +68,26 @@ export class QRScannerModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
 
-        contentEl.createEl('h2', { text: 'Scan Connection QR Code' });
-        contentEl.createEl('p', { text: 'Point your camera at the Desktop QR code.' });
+        contentEl.createEl('h2', { text: 'Scan Connection QR Code', cls: 'p2p-modal-title' });
+        contentEl.createEl('p', { text: 'Point your camera at the Desktop QR code.', cls: 'p2p-modal-desc' });
 
-        const readerDiv = contentEl.createEl('div', { attr: { id: this.scannerId } });
-        readerDiv.style.width = '100%';
-        readerDiv.style.minHeight = '300px';
+        const readerDiv = contentEl.createEl('div', { 
+            attr: { id: this.scannerId },
+            cls: 'p2p-scanner-wrap'
+        });
 
-        const fallbackContainer = contentEl.createDiv({ cls: 'qr-fallback-container' });
-        fallbackContainer.style.marginTop = '20px';
-        fallbackContainer.style.textAlign = 'center';
+        const fallbackContainer = contentEl.createDiv({ cls: 'p2p-fallback-wrap' });
 
-        fallbackContainer.createEl('p', { text: 'Camera permission denied? Take a picture instead:', cls: 'mod-muted' });
+        fallbackContainer.createEl('p', { text: 'Camera permission denied? Take a picture instead:', cls: 'p2p-qr-meta' });
 
         const fileInput = fallbackContainer.createEl('input', {
             type: 'file',
+            cls: 'p2p-file-input',
             attr: {
                 accept: 'image/*',
                 capture: 'environment'
             }
         });
-        fileInput.style.maxWidth = '100%';
 
         fileInput.addEventListener('change', async (e: Event) => {
             const target = e.target as HTMLInputElement;
@@ -187,7 +184,7 @@ export class ManualConnectModal extends Modal {
         const { contentEl } = this;
         contentEl.empty();
 
-        contentEl.createEl('h2', { text: 'Connect Manually (Overrides Auto-Discovery)' });
+        contentEl.createEl('h2', { text: 'Connect Manually', cls: 'p2p-modal-title' });
 
         const noteEl = contentEl.createEl('p', { cls: 'mod-warning' });
         noteEl.innerHTML = '<strong>Note:</strong> Using this option will bypass the default LAN auto-discovery. Only this manual connection to the specified Host will be active.';

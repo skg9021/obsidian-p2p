@@ -1,0 +1,52 @@
+/* Obsidian Harmony Design Tokens */
+
+:root {
+    /* Core Accents */
+    --p2p-accent-primary: #7C3AED;
+    --p2p-accent-hover: #6D28D9;
+    
+    /* Backgrounds */
+    --p2p-bg-base: #F5F5F7;
+    --p2p-bg-surface: #FFFFFF;
+    --p2p-bg-muted: #E8E8E8;
+    
+    /* Typography */
+    --p2p-text-primary: #1D1D1F;
+    --p2p-text-secondary: #6E6E73;
+    --p2p-text-muted: #86868B;
+    
+    /* Borders */
+    --p2p-border-subtle: #D1D1D6;
+    --p2p-border-strong: #8E8E93;
+    
+    /* Semantic */
+    --p2p-success: #10B981;
+    --p2p-error: #EF4444;
+    --p2p-warning: #F59E0B;
+
+    /* Spacing & Radius (Standardized) */
+    --p2p-radius-sm: 4px;
+    --p2p-radius-md: 6px;
+    --p2p-radius-lg: 12px;
+    --p2p-spacing-base: 16px;
+}
+
+.theme-dark {
+    --p2p-accent-primary: #A78BFA;
+    --p2p-accent-hover: #C4B5FD;
+    
+    --p2p-bg-base: #1A1B1E;
+    --p2p-bg-surface: #2A2B2E;
+    --p2p-bg-muted: #343438;
+    
+    --p2p-text-primary: #E1E1E6;
+    --p2p-text-secondary: #9A9A9E;
+    --p2p-text-muted: #666666;
+    
+    --p2p-border-subtle: #3F3F46;
+    --p2p-border-strong: #52525B;
+    
+    --p2p-success: #34D399;
+    --p2p-error: #F87171;
+    --p2p-warning: #FBBF24;
+}

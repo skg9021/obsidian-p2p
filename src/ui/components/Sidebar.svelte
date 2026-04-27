@@ -84,7 +84,7 @@
 
 <style>
     .p2p-sidebar-container {
-        background-color: var(--da-surface);
+        background-color: var(--p2p-bg-base);
         display: flex;
         flex-direction: column;
         height: 100%;
@@ -92,19 +92,20 @@
     }
 
     .p2p-header {
-        padding: var(--da-spacing-6) var(--da-spacing-4) var(--da-spacing-2);
-        background-color: var(--da-surface);
+        padding: var(--p2p-spacing-base) var(--p2p-spacing-base) 8px;
+        background-color: var(--p2p-bg-surface);
+        border-bottom: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-header-top {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: var(--da-spacing-6);
+        margin-bottom: 16px;
     }
 
     .p2p-brand {
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
         margin: 0;
     }
 
@@ -116,22 +117,23 @@
     .p2p-icon-btn {
         background: transparent;
         border: none;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-secondary);
         padding: 4px;
         cursor: pointer;
-        opacity: 0.7;
-        transition: opacity 0.2s;
+        opacity: 0.8;
+        transition: all 0.2s;
+        border-radius: var(--p2p-radius-sm);
     }
 
     .p2p-icon-btn:hover {
         opacity: 1;
-        color: var(--da-primary);
+        color: var(--p2p-accent-primary);
+        background-color: var(--p2p-bg-muted);
     }
 
     .p2p-tabs-container {
         display: flex;
-        gap: 8px;
-        border-bottom: 2px solid var(--da-surface-container);
+        gap: 4px;
     }
 
     .p2p-tab-pill {
@@ -139,46 +141,49 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        padding: 12px;
+        padding: 10px;
         background: transparent;
         border: none;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-secondary);
         font-size: 0.85rem;
         font-weight: 500;
         cursor: pointer;
         position: relative;
-        transition: color 0.2s;
+        transition: all 0.2s;
+        border-radius: var(--p2p-radius-md);
     }
 
     .p2p-tab-pill:hover {
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
+        background-color: var(--p2p-bg-muted);
     }
 
     .p2p-tab-pill.active {
-        color: var(--da-on-surface);
-        background-color: var(--da-surface-low);
-        border-radius: var(--da-radius-md) var(--da-radius-md) 0 0;
+        color: var(--p2p-accent-primary);
+        background-color: var(--p2p-bg-muted);
     }
 
     .p2p-active-indicator {
         position: absolute;
-        bottom: -2px;
-        left: 0;
-        right: 0;
+        bottom: 4px;
+        left: 25%;
+        right: 25%;
         height: 2px;
-        background-color: var(--da-secondary);
-        z-index: 1;
+        background-color: var(--p2p-accent-primary);
+        border-radius: 2px;
     }
 
     .p2p-main {
         flex: 1;
         overflow-y: auto;
-        padding: var(--da-spacing-4);
-        background-color: var(--da-surface);
+        padding: var(--p2p-spacing-base);
+        background-color: var(--p2p-bg-base);
     }
 
     .p2p-footer {
-        padding: var(--da-spacing-3) var(--da-spacing-4);
-        border-top: 1px solid var(--da-outline-ghost);
+        padding: 12px var(--p2p-spacing-base);
+        border-top: 1px solid var(--p2p-border-subtle);
+        background-color: var(--p2p-bg-surface);
     }
 </style>
+

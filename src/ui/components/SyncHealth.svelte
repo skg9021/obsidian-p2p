@@ -149,54 +149,55 @@
     .p2p-dashboard {
         display: flex;
         flex-direction: column;
-        gap: var(--da-spacing-6);
-        padding: var(--da-spacing-2);
+        gap: 16px;
+        padding: 4px;
     }
 
     .p2p-section {
-        background: var(--da-surface-overlay);
-        border: 1px solid var(--da-outline-ghost);
-        border-radius: var(--da-radius-lg);
-        padding: var(--da-spacing-4);
+        background: var(--p2p-bg-surface);
+        border: 1px solid var(--p2p-border-subtle);
+        border-radius: var(--p2p-radius-lg);
+        padding: 16px;
     }
 
     .p2p-section.warn {
-        border-color: var(--da-warning);
-        background: rgba(var(--da-warning-rgb), 0.05);
+        border-color: var(--p2p-warning);
+        background: rgba(245, 158, 11, 0.05);
     }
 
     .p2p-section-header {
         display: flex;
         justify-content: space-between;
         align-items: center;
-        margin-bottom: var(--da-spacing-4);
+        margin-bottom: 12px;
     }
 
     .p2p-section-title {
-        font-family: var(--da-font-mono);
         font-size: 0.65rem;
-        font-weight: 800;
-        letter-spacing: 0.15em;
+        font-weight: 700;
+        letter-spacing: 0.1em;
         text-transform: uppercase;
-        color: var(--da-on-surface-variant);
+        color: var(--p2p-text-muted);
     }
 
     .p2p-section-title.warn {
-        color: var(--da-warning);
+        color: var(--p2p-warning);
     }
 
     .p2p-count-pill {
-        background: var(--da-secondary-container);
-        color: var(--da-on-secondary-container);
+        background: var(--p2p-bg-muted);
+        color: var(--p2p-text-primary);
         font-size: 0.6rem;
         font-weight: 700;
         padding: 2px 8px;
         border-radius: 10px;
+        border: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-count-pill.warn {
-        background: var(--da-warning);
-        color: var(--da-on-warning);
+        background: var(--p2p-warning);
+        color: #000000;
+        border: none;
     }
 
     .p2p-health-grid {
@@ -215,27 +216,28 @@
         font-size: 0.55rem;
         font-weight: 600;
         text-transform: uppercase;
-        color: var(--da-on-surface-variant);
-        opacity: 0.6;
+        color: var(--p2p-text-muted);
     }
 
     .p2p-value {
-        font-family: var(--da-font-mono);
+        font-family: var(--font-monospace);
         font-size: 0.8rem;
         font-weight: 600;
-        color: var(--da-on-surface);
+        color: var(--p2p-text-primary);
     }
 
     .p2p-status-dot {
         width: 8px;
         height: 8px;
         border-radius: 50%;
-        background-color: var(--da-outline);
+        background-color: var(--p2p-text-muted);
+        opacity: 0.5;
     }
 
     .p2p-status-dot.online {
-        background-color: var(--da-success);
-        box-shadow: 0 0 8px var(--da-success);
+        background-color: var(--p2p-success);
+        box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
+        opacity: 1;
     }
 
     /* Transfers */
@@ -255,6 +257,7 @@
         display: flex;
         justify-content: space-between;
         font-size: 0.7rem;
+        color: var(--p2p-text-secondary);
     }
 
     .truncated {
@@ -266,14 +269,14 @@
 
     .p2p-progress-bg {
         height: 4px;
-        background: var(--da-outline-ghost);
+        background: var(--p2p-bg-muted);
         border-radius: 2px;
         overflow: hidden;
     }
 
     .p2p-progress-fill {
         height: 100%;
-        background: var(--da-primary);
+        background: var(--p2p-accent-primary);
         transition: width 0.3s ease;
     }
 
@@ -288,15 +291,17 @@
         display: flex;
         justify-content: space-between;
         align-items: center;
-        padding: 6px 10px;
-        background: rgba(var(--da-warning-rgb), 0.1);
-        border-radius: var(--da-radius-md);
+        padding: 8px 12px;
+        background: rgba(245, 158, 11, 0.1);
+        border-radius: var(--p2p-radius-md);
         font-size: 0.7rem;
         cursor: pointer;
+        color: var(--p2p-text-primary);
+        border: 1px solid rgba(245, 158, 11, 0.2);
     }
 
     .p2p-conflict-item:hover {
-        background: rgba(var(--da-warning-rgb), 0.2);
+        background: rgba(245, 158, 11, 0.2);
     }
 
     /* Peers */
@@ -311,7 +316,9 @@
         align-items: center;
         gap: 10px;
         padding: 8px;
-        border-radius: var(--da-radius-md);
+        border-radius: var(--p2p-radius-md);
+        background-color: var(--p2p-bg-muted);
+        border: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-peer-icon {
@@ -320,9 +327,10 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: var(--da-surface-variant);
+        background: var(--p2p-bg-surface);
         border-radius: 50%;
-        color: var(--da-primary);
+        color: var(--p2p-accent-primary);
+        border: 1px solid var(--p2p-border-subtle);
     }
 
     .p2p-peer-info {
@@ -334,28 +342,29 @@
     .p2p-peer-name {
         font-size: 0.8rem;
         font-weight: 600;
+        color: var(--p2p-text-primary);
     }
 
     .p2p-peer-meta {
         font-size: 0.6rem;
-        color: var(--da-on-surface-variant);
-        opacity: 0.7;
+        color: var(--p2p-text-muted);
     }
 
     .p2p-host-badge {
         font-size: 0.5rem;
         font-weight: 800;
-        background: var(--da-tertiary);
-        color: var(--da-on-tertiary);
-        padding: 1px 4px;
+        background: var(--p2p-accent-primary);
+        color: #FFFFFF;
+        padding: 2px 4px;
         border-radius: 3px;
     }
 
     .p2p-empty-state {
         font-size: 0.7rem;
-        color: var(--da-on-surface-variant);
-        opacity: 0.5;
+        color: var(--p2p-text-muted);
         text-align: center;
-        padding: 20px 0;
+        padding: 16px 0;
+        font-style: italic;
     }
 </style>
+
