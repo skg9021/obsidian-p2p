@@ -2,12 +2,12 @@ import { App, TFile, TAbstractFile, Events, Plugin } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
 import { PeerInfo, ConnectionStatus, SignalingStatus } from './p2p-types';
 import { P2PSettings } from '../../settings';
-import { NoteLocalMeta } from '../../adapters/storage/blob-storage';
+import { NoteLocalMeta, IDocStorage, IMetadataStorage, IMappingStorage } from './storage';
 
 export { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode };
 export { PeerInfo, ConnectionStatus, SignalingStatus };
 export { P2PSettings };
-export { NoteLocalMeta };
+export { NoteLocalMeta, IDocStorage, IMetadataStorage, IMappingStorage };
 
 /**
  * INodeMetadata: Standard metadata for a node shared across the CRDT document.

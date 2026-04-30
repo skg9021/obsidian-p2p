@@ -1,28 +1,31 @@
 import { logger } from '../../core/engine/logger.service';
-import { IBlobStorage, NoteLocalMeta } from './blob-storage';
+import { IBlobStorage } from './blob-storage';
+import { IDocStorage, IMetadataStorage, IMappingStorage, NoteLocalMeta } from '../../core/interfaces/storage';
 
 /**
- * Concrete implementation of IBlobStorage using the browser's IndexedDB.
+ * Concrete implementation of IDocStorage, IMetadataStorage, and IMappingStorage
+ * using the browser's IndexedDB.
  */
-export class IndexedDBBlobStorage implements IBlobStorage {
+export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, IMappingStorage, IBlobStorage {
     /** The underlying IndexedDB database instance. */
     private db: IDBDatabase | null = null;
     /** Underlying initialization promise to prevent race conditions. */
     private initPromise: Promise<void> | null = null;
     /** Flag indicating if the storage has been initialized. */
     private initialized: boolean = false;
+    /** Store name for note snapshots. */
+    private snapshotStoreName: string = 'snapshots';
     /** Store name for note metadata. */
     private metaStoreName: string = 'metadata';
     /** Store name for reconciliation mappings. */
     private mappingStoreName: string = 'mappings';
 
     /**
-     * Initializes a new instance of the IndexedDBBlobStorage.
+     * Initializes a new instance of the IndexedDBStorageProvider.
      * 
      * @param dbName The name of the IndexedDB database to use.
-     * @param storeName The name of the object store within the database for snapshots.
      */
-    constructor(private dbName: string = 'p2p-note-blobs', private storeName: string = 'snapshots') { }
+    constructor(private dbName: string = 'p2p-note-blobs') { }
 
     /**
      * Bootstraps the IndexedDB database and ensures the required object stores are created.
@@ -41,11 +44,11 @@ export class IndexedDBBlobStorage implements IBlobStorage {
             request.onupgradeneeded = (e: any) => {
                 const db = e.target.result;
                 // Store 1: Note snapshots (binary)
-                if (!db.objectStoreNames.contains(this.storeName)) {
-                    db.createObjectStore(this.storeName);
-                    logger.info(`[Storage:IDB] Created store: ${this.storeName}`);
+                if (!db.objectStoreNames.contains(this.snapshotStoreName)) {
+                    db.createObjectStore(this.snapshotStoreName);
+                    logger.info(`[Storage:IDB] Created store: ${this.snapshotStoreName}`);
                 }
-                // Store 2: Note metadata (hash, frontiers, lastModified)
+                // Store 2: Note metadata (hash, frontiers, lastModified, versionVector)
                 if (!db.objectStoreNames.contains(this.metaStoreName)) {
                     db.createObjectStore(this.metaStoreName);
                     logger.info(`[Storage:IDB] Created store: ${this.metaStoreName}`);
@@ -86,20 +89,18 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         throw new Error('Storage not initialized');
     }
 
+    // --- IDocStorage / IBlobStorage snapshot methods ---
+
     /**
      * Retrieves a binary blob from the storage by its unique ID.
-     * 
-     * @param id The unique identifier (usually a content hash) of the blob.
-     * @returns The raw binary data (Uint8Array) if found, otherwise undefined.
-     * @throws {Error} if the storage is not yet initialized.
      */
-    async get(id: string): Promise<Uint8Array | undefined> {
+    async load(docId: string): Promise<Uint8Array | undefined> {
         const db = await this.ensureReady();
 
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.storeName, 'readonly');
-            const store = tx.objectStore(this.storeName);
-            const req = store.get(id);
+            const tx = db.transaction(this.snapshotStoreName, 'readonly');
+            const store = tx.objectStore(this.snapshotStoreName);
+            const req = store.get(docId);
 
             req.onsuccess = () => resolve(req.result);
             req.onerror = (e) => reject(e);
@@ -107,21 +108,45 @@ export class IndexedDBBlobStorage implements IBlobStorage {
     }
 
     /**
+     * Alias for load() to support legacy IBlobStorage.
+     */
+    async get(id: string): Promise<Uint8Array | undefined> {
+        return this.load(id);
+    }
+
+    /**
      * Stores a binary blob in the storage under a specific ID.
-     * This is a content-addressable storage (CAS) operation.
-     * 
-     * @param id The unique identifier for the blob.
-     * @param data The raw binary data to store.
-     * @returns A promise that resolves when the data is written.
-     * @throws {Error} if the storage is not yet initialized.
+     */
+    async save(docId: string, data: Uint8Array): Promise<void> {
+        const db = await this.ensureReady();
+
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction(this.snapshotStoreName, 'readwrite');
+            const store = tx.objectStore(this.snapshotStoreName);
+            store.put(data, docId);
+
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => reject(e);
+        });
+    }
+
+    /**
+     * Alias for save() to support legacy IBlobStorage.
      */
     async put(id: string, data: Uint8Array): Promise<void> {
+        return this.save(id, data);
+    }
+
+    /**
+     * Removes a document snapshot from the storage.
+     */
+    async remove(docId: string): Promise<void> {
         const db = await this.ensureReady();
 
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.storeName, 'readwrite');
-            const store = tx.objectStore(this.storeName);
-            store.put(data, id);
+            const tx = db.transaction(this.snapshotStoreName, 'readwrite');
+            const store = tx.objectStore(this.snapshotStoreName);
+            store.delete(docId);
 
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
@@ -129,37 +154,29 @@ export class IndexedDBBlobStorage implements IBlobStorage {
     }
 
     /**
-     * Removes a blob from the storage by its ID.
-     * 
-     * @param id The unique identifier of the blob to delete.
-     * @returns A promise that resolves when the deletion is confirmed.
-     * @throws {Error} if the storage is not yet initialized.
+     * Alias for remove() to support legacy IBlobStorage.
      */
     async delete(id: string): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.storeName, 'readwrite');
-            const store = tx.objectStore(this.storeName);
-            store.delete(id);
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
+        return this.remove(id);
     }
 
     /**
-     * Clears all blobs from the primary object store.
-     * Use with caution as this action is irreversible.
-     * 
-     * @returns A promise that resolves when the clear operation completes.
+     * Placeholder for sub-document loading. 
+     * To be implemented in future phases.
+     */
+    async loadSubdocs(_parentDocId: string): Promise<string[]> {
+        return [];
+    }
+
+    /**
+     * Clears all blobs from all object stores.
      */
     async clear(): Promise<void> {
         const db = await this.ensureReady();
 
         return new Promise((resolve, reject) => {
-            const tx = db.transaction([this.storeName, this.metaStoreName, this.mappingStoreName], 'readwrite');
-            tx.objectStore(this.storeName).clear();
+            const tx = db.transaction([this.snapshotStoreName, this.metaStoreName, this.mappingStoreName], 'readwrite');
+            tx.objectStore(this.snapshotStoreName).clear();
             tx.objectStore(this.metaStoreName).clear();
             tx.objectStore(this.mappingStoreName).clear();
 
@@ -170,9 +187,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Gracefully closes the connection to the IndexedDB database.
-     * Frees underlying browser resources.
-     * 
-     * @returns A promise that resolves when the connection is closed.
      */
     async destroy(): Promise<void> {
         if (this.db) {
@@ -183,11 +197,10 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         }
     }
 
-    // --- Metadata Methods ---
+    // --- IMetadataStorage / IBlobStorage metadata methods ---
 
     /**
-     * Retrieves local metadata for a note (hash, frontiers, lastModified).
-     * @param nodeId - The Loro tree node ID string.
+     * Retrieves local metadata for a note.
      */
     async getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined> {
         const db = await this.ensureReady();
@@ -204,8 +217,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Stores or updates local metadata for a note.
-     * @param nodeId - The Loro tree node ID string.
-     * @param meta - The metadata to store.
      */
     async putNoteMeta(nodeId: string, meta: NoteLocalMeta): Promise<void> {
         const db = await this.ensureReady();
@@ -222,8 +233,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Retrieves all note metadata entries.
-     * Used to build the manifest during peer handshake.
-     * @returns A Map of nodeId → NoteLocalMeta.
      */
     async getAllNoteMeta(): Promise<Map<string, NoteLocalMeta>> {
         const db = await this.ensureReady();
@@ -251,7 +260,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Deletes note metadata for a specific node.
-     * @param nodeId - The Loro tree node ID string.
      */
     async deleteNoteMeta(nodeId: string): Promise<void> {
         const db = await this.ensureReady();
@@ -266,11 +274,10 @@ export class IndexedDBBlobStorage implements IBlobStorage {
         });
     }
 
+    // --- IMappingStorage Methods ---
+
     /**
      * Retrieves the NodeID associated with a specific file system path.
-     * 
-     * @param path The full file system path.
-     * @returns The NodeID if found, otherwise undefined.
      */
     async getMapping(path: string): Promise<string | undefined> {
         const db = await this.ensureReady();
@@ -285,9 +292,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Stores a mapping between a file system path and a NodeID.
-     * 
-     * @param path The full file system path.
-     * @param nodeId The Loro tree node ID.
      */
     async putMapping(path: string, nodeId: string): Promise<void> {
         const db = await this.ensureReady();
@@ -302,8 +306,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Deletes a mapping for a specific path.
-     * 
-     * @param path The file system path to remove.
      */
     async deleteMapping(path: string): Promise<void> {
         const db = await this.ensureReady();
@@ -318,9 +320,6 @@ export class IndexedDBBlobStorage implements IBlobStorage {
 
     /**
      * Retrieves all path-to-NodeID mappings from storage.
-     * Used during boot to rehydrate the reconciliation state.
-     * 
-     * @returns A Map of path → nodeId.
      */
     async getAllMappings(): Promise<Map<string, string>> {
         const db = await this.ensureReady();

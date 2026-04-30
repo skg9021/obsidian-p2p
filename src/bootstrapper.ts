@@ -6,7 +6,7 @@ import { LeaderElectionService } from './core/engine/leader-election.service';
 import { SystemState } from './core/interfaces';
 import { SystemStateTracker } from './core/engine/system-state-tracker';
 import { NoteBlobService } from './core/engine/note-blob.service';
-import { IndexedDBBlobStorage } from './adapters/storage/indexed-db.storage';
+import { IndexedDBStorageProvider } from './adapters/storage/indexed-db.provider';
 import { LoroCore } from './core/engine/loro-core';
 import { ConflictResolver } from './core/engine/conflict-resolver';
 import { PresenceService } from './core/engine/presence.service';
@@ -114,7 +114,7 @@ export class P2PBootstrapper {
             // PHASE 0: Pure Instantiation (Synchronous, Lightweight)
             // No side effects allowed in constructors.
             
-            const blobStorage = new IndexedDBBlobStorage();
+            const blobStorage = new IndexedDBStorageProvider();
             this.noteBlob = new NoteBlobService(app, settings, events, blobStorage);
             
             this.loroCore = new LoroCore();

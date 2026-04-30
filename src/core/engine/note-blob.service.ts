@@ -1,11 +1,10 @@
 import { App, Events, debounce } from 'obsidian';
 import { LoroDoc, encodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
-import { NoteLocalMeta } from '../../adapters/storage/blob-storage';
 import { P2PSettings } from '../../settings';
 import { logger } from './logger.service';
 import { IBlobStorage } from '../../adapters/storage/blob-storage';
 import { LruCache } from '../../utils/lru-cache';
-import { INoteBlobService } from '../interfaces';
+import { INoteBlobService, NoteLocalMeta } from '../interfaces';
 
 /**
  * Manages the lifecycle of individual Markdown note Loro Documents.
@@ -350,10 +349,13 @@ export class NoteBlobService implements INoteBlobService {
 
             // Encode frontiers for divergence detection
             const frontiers = encodeFrontiers(doc.frontiers());
+            // Encode version vector for fast delta sync
+            const versionVector = doc.version().encode();
 
             await this.storage.putNoteMeta(nodeId, {
                 hash,
                 frontiers,
+                versionVector,
                 lastModified: Date.now()
             });
         } catch (err) {

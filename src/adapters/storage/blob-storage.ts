@@ -1,16 +1,4 @@
-/**
- * Local-only metadata for a note stored in IndexedDB.
- * This data is NEVER placed in the root LoroDoc — it exists purely for
- * local divergence detection and manifest-based handshake.
- */
-export interface NoteLocalMeta {
-    /** SHA-256 hex string of the note's current getText() content. */
-    hash: string;
-    /** Binary-encoded Loro Frontiers of the note's LoroDoc. */
-    frontiers: Uint8Array;
-    /** Unix timestamp (ms) of the last modification. */
-    lastModified: number;
-}
+import { NoteLocalMeta } from '../../core/interfaces/storage';
 
 /**
  * Strategic interface for binary content-addressable storage (CAS).
@@ -57,19 +45,35 @@ export interface IBlobStorage {
     deleteNoteMeta(nodeId: string): Promise<void>;
 
     /**
-     * Retrieves the NodeID associated with a specific file system path from persistent storage.
+     * Retrieves the NodeID associated with a specific file system path.
+     * 
+     * @param path The full file system path.
+     * @returns The NodeID if found, otherwise undefined.
      */
     getMapping(path: string): Promise<string | undefined>;
+
     /**
-     * Stores a path-to-NodeID mapping in persistent storage.
+     * Stores a mapping between a file system path and a NodeID.
+     * 
+     * @param path The full file system path.
+     * @param nodeId The Loro tree node ID.
      */
     putMapping(path: string, nodeId: string): Promise<void>;
+
     /**
-     * Deletes a mapping from persistent storage.
+     * Deletes a mapping for a specific path.
+     * 
+     * @param path The file system path to remove.
      */
     deleteMapping(path: string): Promise<void>;
+
     /**
-     * Retrieves all persisted path-to-NodeID mappings.
+     * Retrieves all path-to-NodeID mappings from storage.
+     * Used during boot to rehydrate the reconciliation state.
+     * 
+     * @returns A Map of path → nodeId.
      */
     getAllMappings(): Promise<Map<string, string>>;
 }
+
+export { NoteLocalMeta };

@@ -38,7 +38,7 @@ Triggered on `app.workspace.onLayoutReady`.
 
 | Class | Status |
 | :--- | :--- |
-| `IndexedDBBlobStorage` | **Constructor** called. |
+| `IndexedDBStorageProvider` | **Constructor** called. |
 | `NoteBlobService` | **Constructor** called. |
 | `LoroCore` | **Constructor** called. |
 | `TreeIndexService` | **Constructor** called. |
@@ -65,7 +65,7 @@ Triggered on `app.workspace.onLayoutReady`.
 
 | Class | Method | Event |
 | :--- | :--- | :--- |
-| `IndexedDBBlobStorage` | `.initialize()` | Opens the database. |
+| `IndexedDBStorageProvider` | `.initialize()` | Opens the database. |
 | `NoteBlobService` | `.initialize()` | Connects to storage. |
 
 ### Phase 2: WASM & CRDT Loading

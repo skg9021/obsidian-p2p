@@ -112,7 +112,7 @@ export interface NoteLocalMeta {
 
 ---
 
-#### [MODIFY] [indexed-db.storage.ts](file:///home/void/projects/obsidian_plugin_p2p/src/services/storage/indexed-db.storage.ts)
+#### [MODIFY] [indexed-db.provider.ts](file:///home/void/projects/obsidian_plugin_p2p/src/services/storage/indexed-db.provider.ts)
 
 1. **Bump the IndexedDB version from `1` to `2`** in the `indexedDB.open()` call.
 2. In the `onupgradeneeded` handler, add a migration that creates the new `note-meta` object store if it doesn't exist:
@@ -1080,7 +1080,7 @@ replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void>;
 
 ### Automated Tests
 
-1. **Unit test: `IndexedDBBlobStorage` note-meta methods** — Test `putNoteMeta`, `getNoteMeta`, `getAllNoteMeta`, `deleteNoteMeta` using a mock IndexedDB (e.g. `fake-indexeddb`).
+1. **Unit test: `IndexedDBStorageProvider` note-meta methods** — Test `putNoteMeta`, `getNoteMeta`, `getAllNoteMeta`, `deleteNoteMeta` using a mock IndexedDB (e.g. `fake-indexeddb`).
 2. **Unit test: Manifest diff logic** — Test all four cases in the `note:manifest-received` handler: (a) unknown note, (b) frontiers equal, (c) hash equal but frontiers differ, (d) both differ.
 3. **Unit test: `ConflictResolver` without hash** — Verify silent merge works by comparing text content instead of hash.
 4. **Regression test: `applyToDisk`** — Verify that markdown files are correctly written to disk using `noteDoc.getText()` instead of hash-based CAS lookup.

@@ -6,11 +6,11 @@
 Define the new segregated storage interfaces (`IDocStorage`, `IMetadataStorage`, `IMappingStorage`) and the updated `NoteLocalMeta` type (including `versionVector`) in a new file `src/core/interfaces/storage.ts`. Rename `IndexedDBBlobStorage` to `IndexedDBStorageProvider`. Ensure the `Bootstrapper` uses the new class name and the plugin successfully compiles. This creates the compile-time foundation for the subsequent migrations.
 
 ### Acceptance criteria
-- [ ] `src/core/interfaces/storage.ts` is created with `IDocStorage`, `IMetadataStorage`, and `IMappingStorage` definitions.
-- [ ] `NoteLocalMeta` includes the `versionVector: Uint8Array` property.
-- [ ] `IndexedDBBlobStorage` is renamed to `IndexedDBStorageProvider` in `src/adapters/storage/indexed-db.provider.ts`.
-- [ ] `P2PBootstrapper` is updated to instantiate `IndexedDBStorageProvider`.
-- [ ] The plugin builds without TypeScript errors.
+- [x] `src/core/interfaces/storage.ts` is created with `IDocStorage`, `IMetadataStorage`, and `IMappingStorage` definitions.
+- [x] `NoteLocalMeta` includes the `versionVector: Uint8Array` property.
+- [x] `IndexedDBBlobStorage` is renamed to `IndexedDBStorageProvider` in `src/adapters/storage/indexed-db.provider.ts`.
+- [x] `P2PBootstrapper` is updated to instantiate `IndexedDBStorageProvider`.
+- [x] The plugin builds without TypeScript errors.
 
 ### User Stories Covered
 - User Story 1: As a System Architect, I want `IDocStorage` to deal purely in binary `Uint8Array`s, so that I can trivially swap the IndexedDB backend for a pure file-system or remote S3 storage backend in the future without changing sync logic.

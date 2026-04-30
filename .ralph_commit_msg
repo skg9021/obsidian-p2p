@@ -1,0 +1,8 @@
+refactor: rename IndexedDBBlobStorage to IndexedDBStorageProvider and define segregated storage interfaces
+
+- Created `src/core/interfaces/storage.ts` with `IDocStorage`, `IMetadataStorage`, and `IMappingStorage`.
+- Updated `NoteLocalMeta` to include `versionVector: Uint8Array`.
+- Renamed `IndexedDBBlobStorage` to `IndexedDBStorageProvider` in `src/adapters/storage/indexed-db.provider.ts`.
+- Updated `P2PBootstrapper` to use the new class name.
+- Updated documentation (`docs/booting-phases.md`, `docs/implementation_plan.md`) to reflect the renaming.
+- Verified that the plugin builds successfully.
