@@ -11,12 +11,18 @@ if [ -z "$PHASE_DIR" ]; then
 fi
 
 TASKS_FILE="$PHASE_DIR/tasks.md"
+PROGRESS_FILE="$PHASE_DIR/progress.md"
 PRD_FILE="$PHASE_DIR/PRD.md"
 AGENTS_FILE="AGENTS.md"
 
 if [ ! -f "$TASKS_FILE" ]; then
     echo "Error: $TASKS_FILE not found"
     exit 1
+fi
+
+if [ ! -f "$PROGRESS_FILE" ]; then
+    echo "Creating $PROGRESS_FILE from $TASKS_FILE..."
+    node ralph-helper.mjs init-progress "$TASKS_FILE" "$PROGRESS_FILE"
 fi
 
 # Capture the current branch at start
@@ -26,7 +32,7 @@ echo "📍 Current Branch (All commits will be direct): $CURRENT_BRANCH"
 
 while [ $ITERATION -lt $MAX_TASKS ]; do
     # Get the next task (honors dependencies)
-    TASK_JSON=$(node ralph-helper.mjs get-next "$TASKS_FILE")
+    TASK_JSON=$(node ralph-helper.mjs get-next "$TASKS_FILE" "$PROGRESS_FILE")
     if [ $? -ne 0 ]; then
         echo "✅ All non-blocked tasks complete or no tasks found."
         break
@@ -62,8 +68,8 @@ Available Tools Context:
 Instructions:
 1. First, summarize your plan and reasoning for this task. ALWAYS do this before calling any tools.
 2. Follow the Test-Driven Development (TDD) process defined in .agents/skills/tdd/SKILL.md.
-3. Mark the task as [/] in $TASKS_FILE before you start work.
-4. Once implementation is finished and tests pass, mark the task as [x] in $TASKS_FILE.
+3. Mark the task (and its subtasks as you complete them) as [/] or [x] in $PROGRESS_FILE.
+4. Once implementation is finished and tests pass, make sure the main task and all subtasks are marked as [x] in $PROGRESS_FILE.
 5. Write a detailed, meaningful git commit message (following Conventional Commits) to a file named .ralph_commit_msg. Include a brief summary of changes in the body if the task was complex.
 6. IMPORTANT: DO NOT attempt multiple tasks in one session. EXIT immediately after marking the current task as [x] and writing the commit message.
 7. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
@@ -97,7 +103,7 @@ Instructions:
     done
 
     # Verify success
-    node ralph-helper.mjs verify "$TASKS_FILE" "$TASK_ID"
+    node ralph-helper.mjs verify "$TASKS_FILE" "$PROGRESS_FILE" "$TASK_ID"
     if [ $? -eq 0 ]; then
         echo "✅ Task #$TASK_ID completed and verified."
         

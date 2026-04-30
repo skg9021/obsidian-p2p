@@ -4,12 +4,13 @@ import path from 'path';
 const args = process.argv.slice(2);
 const cmd = args[0];
 const tasksPath = args[1];
+const progressPath = args[2];
 
 function getDoneTaskIds(content) {
   const lines = content.split('\n');
   const doneIds = new Set();
   for (const line of lines) {
-    const match = line.match(/^\s*-\s*\[x\]\s*.*\s*\(#(\d+)\)/);
+    const match = line.match(/^\s*-\s*\[x\]\s*.*\s*\(#(\d+)\)/i);
     if (match) {
       doneIds.add(match[1]);
     }
@@ -44,14 +45,43 @@ function getTaskSpecs(content) {
   return specs;
 }
 
-if (cmd === 'get-next') {
+if (cmd === 'init-progress') {
   const content = fs.readFileSync(tasksPath, 'utf-8');
   const lines = content.split('\n');
-  const doneIds = getDoneTaskIds(content);
-  const specs = getTaskSpecs(content);
+  const out = ['# Progress\n'];
+  let currentId = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const headerMatch = line.match(/^(?:##|- \[\s*[x\/\s]\s*\]) (?:Issue #|Slice )(\d+)/i);
+    
+    if (headerMatch) {
+      currentId = headerMatch[1];
+      const title = line.replace(/^(?:##|- \[\s*[x\/\s]\s*\])\s*/, '');
+      out.push(`- [ ] ${title} (#${currentId})`);
+    } else if (currentId && line.match(/^\s{0,3}-\s*\[\s*[x\/\s]\s*\]/)) {
+      const subtask = line.replace(/^\s{0,3}-\s*\[\s*[x\/\s]\s*\]\s*/, '');
+      out.push(`  - [ ] ${subtask}`);
+    } else if (currentId && line.startsWith('---')) {
+      currentId = null;
+      out.push('');
+    }
+  }
+
+  fs.writeFileSync(progressPath, out.join('\n'));
+  process.exit(0);
+}
+
+if (cmd === 'get-next') {
+  const progressContent = fs.readFileSync(progressPath, 'utf-8');
+  const tasksContent = fs.readFileSync(tasksPath, 'utf-8');
+  const lines = progressContent.split('\n');
+  const doneIds = getDoneTaskIds(progressContent);
+  const specs = getTaskSpecs(tasksContent);
   
   let nextTask = null;
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
     const match = line.match(/^\s*-\s*\[\s*[ \/]\s*\]\s*(.*)\s*\(#(\d+)\)/);
     if (match) {
       const id = match[2];
@@ -73,7 +103,21 @@ if (cmd === 'get-next') {
       }
 
       if (!blocked) {
-        nextTask = { name, id, spec };
+        let subtasks = [];
+        for (let j = i + 1; j < lines.length; j++) {
+           const subLine = lines[j];
+           if (subLine.match(/^\s*-\s*\[/)) {
+               if (subLine.match(/^\s{2,}-\s*\[/)) {
+                   subtasks.push(subLine);
+               } else {
+                   break;
+               }
+           } else if (subLine.trim() !== '') {
+               if (!subLine.match(/^\s*$/)) break;
+           }
+        }
+        
+        nextTask = { name, id, spec, subtasks: subtasks.join('\n') };
         break;
       }
     }
@@ -87,11 +131,11 @@ if (cmd === 'get-next') {
 }
 
 if (cmd === 'verify') {
-  const taskId = args[2];
-  const content = fs.readFileSync(tasksPath, 'utf-8');
+  const taskId = args[3];
+  const content = fs.readFileSync(progressPath, 'utf-8');
   const lines = content.split('\n');
   
-  const isDone = lines.some(line => line.includes(`[x]`) && line.includes(`(#${taskId})`));
+  const isDone = lines.some(line => line.match(/^\s*-\s*\[x\]/i) && line.includes(`(#${taskId})`));
   if (isDone) {
     process.exit(0);
   } else {
