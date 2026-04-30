@@ -65,17 +65,18 @@ Your current specific mission is to implement this vertical slice:
 $TASK_SPEC
 
 Instructions:
-1. Follow the Test-Driven Development (TDD) process defined in /home/void/.agents/skills/tdd/SKILL.md.
-2. Mark the task as [/] in $TASKS_FILE before you start work.
-3. You are currently on branch $BRANCH_NAME.
-4. Once implementation is finished and tests pass, commit your changes and mark the task as [x] in $TASKS_FILE.
-5. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
+1. First, summarize your plan and reasoning for this task.
+2. Follow the Test-Driven Development (TDD) process defined in .agents/skills/tdd/SKILL.md.
+3. Mark the task as [/] in $TASKS_FILE before you start work.
+4. You are currently on branch $BRANCH_NAME.
+5. Once implementation is finished and tests pass, commit your changes and mark the task as [x] in $TASKS_FILE.
+6. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
 
     # Run the agent via gemini-cli with logging
     LOG_FILE=".ralph_logs/task_$TASK_ID.log"
     mkdir -p .ralph_logs
     echo ">>> Capturing trace in $LOG_FILE"
-    gemini --model "$MODEL" --prompt "$PROMPT" --approval-mode auto_edit 2>&1 | tee "$LOG_FILE"
+    gemini --model "$MODEL" --prompt "$PROMPT" --approval-mode auto_edit --raw-output 2>&1 | tee "$LOG_FILE"
 
     # Verify success
     node ralph-helper.mjs verify "$TASKS_FILE" "$TASK_ID"
