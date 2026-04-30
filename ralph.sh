@@ -63,8 +63,13 @@ Instructions:
 1. First, summarize your plan and reasoning for this task. ALWAYS do this before calling any tools.
 2. Follow the Test-Driven Development (TDD) process defined in .agents/skills/tdd/SKILL.md.
 3. Mark the task as [/] in $TASKS_FILE before you start work.
-4. Once implementation is finished and tests pass, commit your changes directly to the current branch and mark the task as [x] in $TASKS_FILE.
-5. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
+4. Once implementation is finished and tests pass, mark the task as [x] in $TASKS_FILE.
+5. Write a detailed, meaningful git commit message (following Conventional Commits) to a file named .ralph_commit_msg. Include a brief summary of changes in the body if the task was complex.
+6. IMPORTANT: DO NOT attempt multiple tasks in one session. EXIT immediately after marking the current task as [x] and writing the commit message.
+7. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
+
+    # Clean up any old commit message
+    rm -f .ralph_commit_msg
 
     # Run the agent via gemini-cli with logging and retry logic
     LOG_FILE=".ralph_logs/task_$TASK_ID.log"
@@ -95,6 +100,16 @@ Instructions:
     node ralph-helper.mjs verify "$TASKS_FILE" "$TASK_ID"
     if [ $? -eq 0 ]; then
         echo "✅ Task #$TASK_ID completed and verified."
+        
+        # Automated Git Commit
+        echo "💾 Committing changes for Task #$TASK_ID..."
+        git add .
+        if [ -f .ralph_commit_msg ]; then
+            git commit -F .ralph_commit_msg
+            rm .ralph_commit_msg
+        else
+            git commit -m "feat: complete task #$TASK_ID - $TASK_NAME"
+        fi
         
         # Push changes
         echo "🔄 Pushing changes to origin $CURRENT_BRANCH..."
