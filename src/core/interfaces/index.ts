@@ -48,7 +48,7 @@ export enum SystemState {
 /**
  * ISystemStateTracker: Interface for the service that tracks and broadcasts system state changes.
  */
-export interface ISystemStateTracker {
+export interface ISystemStateTracker extends IDestroyable {
     /** Gets the current SystemState. */
     getState(): SystemState;
     /** Transitions to a new SystemState and notifies listeners. */
@@ -88,7 +88,7 @@ export interface INoteBlobService {
     /** Retrieves the local metadata for a note from IndexedDB. */
     getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined>;
     /** Builds a compact manifest of all known notes for the handshake protocol. */
-    buildManifest(): Promise<Map<string, NoteLocalMeta>>;
+    buildManifest(): Promise<Record<string, NoteLocalMeta>>;
     /** Removes local metadata for a deleted note. */
     deleteNoteMeta(nodeId: string): Promise<void>;
     /** Replaces a note's doc entirely with a snapshot (Adopt Frontiers). */
@@ -135,7 +135,25 @@ export interface IProviderManager {
     /** Releases all networking resources. */
     destroy(): void;
     /** Broadcasts the local note manifest to all peers during handshake. */
-    broadcastNoteManifest(manifest: Map<string, { hash: string, frontiers: Uint8Array }>): void;
+    broadcastNoteManifest(manifest: Record<string, NoteLocalMeta>, targetPeerId?: string): void;
+    /** Requests a full snapshot for a specific note from a peer. */
+    sendNoteRequest(nodeId: string, peerId: string): void;
+    /** Sends a full note snapshot to a specific peer. */
+    sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void;
+    /** Sends a VersionVector request for a specific note to a peer. */
+    sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string): void;
+    /** Responds with a VersionVector-based delta for a specific note. */
+    sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string): void;
+    /** Sends a full note reset (snapshot) to a specific peer. */
+    sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string): void;
+    /** Registers a callback for incoming note-specific VV requests. */
+    setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void): void;
+    /** Registers a callback for incoming note-specific VV responses. */
+    setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void): void;
+    /** Registers a callback for incoming note resets. */
+    setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void): void;
+    /** Registers a callback for incoming note data requests. */
+    setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void): void;
 }
 
 /**
@@ -237,11 +255,20 @@ export interface IFileSystem {
 }
 
 /**
- * ISyncableDocument: Bridge to the CRDT document state.
- * Decoupled from specific CRDT implementations (like Loro or Automerge).
- * Manages the hierarchical tree structure and associated metadata.
+ * Interface for services that require explicit cleanup to prevent memory leaks or zombie event listeners.
  */
-export interface ISyncableDocument {
+export interface IDestroyable {
+    /**
+     * Performs cleanup of the service.
+     * Should be idempotent and safe to call multiple times.
+     */
+    destroy(): Promise<void> | void;
+}
+
+/**
+ * Represents a document that can be synchronized across peers using CRDTs.
+ */
+export interface ISyncableDocument extends IDestroyable {
     /** Creates a new node in the tree. Returns the unique NodeID string. */
     createNode(parentId?: string): string;
     /** Moves a node to a new parent in the hierarchical tree. */
@@ -267,6 +294,12 @@ export interface ISyncableDocument {
     /** Updates the raw binary content of a node. */
     setBinary(nodeId: string, data: Uint8Array): Promise<void>;
     
+    /** 
+     * Re-calculates the content hash from the current CRDT state and updates the registry.
+     * Use this after a remote merge to ensure the metadata reflects the converged state.
+     */
+    refreshMetadataHash(nodeId: string): Promise<void>;
+    
     /** Returns all root NodeIDs in the document. */
     getRoots(): string[];
     /** Returns all child NodeIDs for a given parent. */
@@ -282,6 +315,8 @@ export interface ISyncableDocument {
     transact(cb: () => Promise<void> | void): Promise<void>;
     /** Registers a callback to be notified whenever remote changes are reconciled. */
     onRemoteChange(cb: (nodeId: string) => void): void;
+    /** Removes a remote change callback. */
+    offRemoteChange(cb: (nodeId: string) => void): void;
 
     /** Returns the list of all NodeIDs currently present in the global vault registry. */
     getAllRegistryNodeIds(): string[];
@@ -293,7 +328,7 @@ export interface ISyncableDocument {
  * IVaultWatcher: Platform-specific file system observer.
  * Responsible for detecting local changes and notifying the Reconciler.
  */
-export interface IVaultWatcher {
+export interface IVaultWatcher extends IDestroyable {
     /** Registers a callback for file system events. */
     onEvent(cb: (event: VaultEvent) => void): void;
     /** Prevents the next event for a specific path from being emitted (Echo Suppression). */

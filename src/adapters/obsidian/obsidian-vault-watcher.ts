@@ -33,6 +33,11 @@ export class ObsidianVaultWatcher implements IVaultWatcher {
         this.app.vault.off('rename', this.handleRename);
     }
 
+    public destroy(): void {
+        this.stop();
+        this.callback = null;
+    }
+
     private handleCreate = (file: TAbstractFile) => {
         if (this.shouldIgnore(file.path)) return;
         this.callback?.({

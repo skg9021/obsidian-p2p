@@ -3,6 +3,7 @@ import { ISyncableDocument, INodeMetadata } from '../../core/interfaces';
 
 import { LoroTreeNode } from 'loro-crdt';
 import { NoteBlobService } from '../../core/engine/note-blob.service';
+import { logger } from '../../core/engine/logger.service';
 
 /**
  * LoroSyncableDocument: ISyncableDocument implementation using the Loro CRDT library.
@@ -11,6 +12,7 @@ import { NoteBlobService } from '../../core/engine/note-blob.service';
 export class LoroSyncableDocument implements ISyncableDocument {
     /** List of subscribers waiting for remote CRDT change notifications. */
     private changeCallbacks: ((nodeId: string) => void)[] = [];
+    private unsubscribeFn: (() => void) | null = null;
 
     constructor(
         private core: LoroCore,
@@ -34,7 +36,7 @@ export class LoroSyncableDocument implements ISyncableDocument {
             throw new Error('[LoroSyncableDocument] Cannot initialize: LoroCore.doc is undefined. Ensure LoroCore is initialized first.');
         }
 
-        this.core.doc.subscribe((event) => {
+        this.unsubscribeFn = this.core.doc.subscribe((event) => {
             if (event.by === 'local') return;
             // For now, we notify the reconciler of structural changes
             // In a more granular impl, we could filter by path/id
@@ -86,15 +88,43 @@ export class LoroSyncableDocument implements ISyncableDocument {
         if (text.toString() !== content) {
             text.update(content);
             noteDoc.commit();
-
-            // Update metadata hash in the registry so peers know content has changed
-            const encoder = new TextEncoder();
-            const hash = await this.noteBlob.computeHash(encoder.encode(content));
+            
+            // In the Pure Structural Root architecture, we NO LONGER update the 
+            // structural metadata hash on every text change to avoid network churn.
+            // The note-meta (IndexedDB) and manifest handshake handle divergence.
             const meta = this.getMetadata(nodeId);
             if (meta) {
-                this.setMetadata(nodeId, { ...meta, hash, mtime: Date.now() });
+                // We still update mtime so the root document knows the file was touched,
+                // but we DO NOT update the hash.
+                this.setMetadata(nodeId, { ...meta, mtime: Date.now() });
             }
         }
+    }
+
+    public async refreshMetadataHash(nodeId: string): Promise<void> {
+        const meta = this.getMetadata(nodeId);
+        if (!meta) return;
+
+        let hash: string | undefined = undefined;
+        if (meta.type === 'file' && !this.isMarkdown(nodeId)) {
+            // For binary, we still fetch the current snapshot hash since they aren't CRDTs
+            const data = await this.getBinary(nodeId);
+            hash = await this.noteBlob.computeHash(data);
+        } else {
+            // For markdown, we NO LONGER update the structural root hash.
+            // The hash is managed purely in NoteBlobService via n-manifest.
+            return; 
+        }
+
+        if (hash && meta.hash !== hash) {
+            logger.info(`[LoroSyncableDocument] Updating registry hash for ${nodeId.substring(0, 8)}: ${meta.hash?.substring(0, 8) || 'none'} -> ${hash.substring(0, 8)}`);
+            this.setMetadata(nodeId, { ...meta, hash, mtime: Date.now() });
+        }
+    }
+
+    private isMarkdown(nodeId: string): boolean {
+        const meta = this.getMetadata(nodeId);
+        return meta?.path?.toLowerCase().endsWith('.md') ?? true;
     }
 
     public async getBinary(nodeId: string): Promise<Uint8Array> {
@@ -140,6 +170,22 @@ export class LoroSyncableDocument implements ISyncableDocument {
 
     public onRemoteChange(cb: (nodeId: string) => void): void {
         this.changeCallbacks.push(cb);
+    }
+
+    public offRemoteChange(cb: (nodeId: string) => void): void {
+        this.changeCallbacks = this.changeCallbacks.filter(c => c !== cb);
+    }
+
+    public destroy(): void {
+        if (this.unsubscribeFn) {
+            try {
+                this.unsubscribeFn();
+            } catch (err) {
+                logger.error('[LoroSyncableDocument] Error during unsubscription', err);
+            }
+            this.unsubscribeFn = null;
+        }
+        this.changeCallbacks = [];
     }
 
     public getAllRegistryNodeIds(): string[] {

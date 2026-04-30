@@ -248,8 +248,9 @@ export class NoteBlobService implements INoteBlobService {
      *
      * @returns A Map of nodeId → NoteLocalMeta.
      */
-    public async buildManifest(): Promise<Map<string, NoteLocalMeta>> {
-        return this.storage.getAllNoteMeta();
+    public async buildManifest(): Promise<Record<string, NoteLocalMeta>> {
+        const all = await this.storage.getAllNoteMeta();
+        return Object.fromEntries(all);
     }
 
     /**
@@ -382,7 +383,10 @@ export class NoteBlobService implements INoteBlobService {
         for (const nodeId of Array.from(this.saveDebouncers.keys())) {
             const doc = this.cache.get(nodeId);
             if (doc) {
-                promises.push(this.flushSnapshot(nodeId, doc, true));
+                promises.push((async () => {
+                    await this.flushSnapshot(nodeId, doc, true);
+                    await this.persistNoteMeta(nodeId, doc);
+                })());
             }
         }
 

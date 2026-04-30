@@ -3,6 +3,7 @@ import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-c
 import { logger } from './logger.service';
 import { P2PSettings } from '../../settings';
 import { PeerInfo } from '../interfaces/p2p-types';
+import { ISyncableDocument } from '../interfaces';
 
 // Sub-services
 import { LoroCore } from './loro-core';
@@ -11,10 +12,20 @@ import { PresenceService } from './presence.service';
 import { HistoryService } from './history.service';
 import { ConflictResolver } from './conflict-resolver';
 import { DEV_CONFIG } from '../../dev-config';
+import { LoroIdentityManager } from './loro-identity-manager';
 
 export class LoroService {
     // Core Components (Proxied from LoroCore)
+    public get syncableDoc(): ISyncableDocument { return this.reconciler.doc; }
     public get doc(): LoroDoc { return this.core?.doc; }
+
+    /**
+     * Triggers a metadata hash refresh for a specific node.
+     * This ensures the root registry hash matches the current merged CRDT content.
+     */
+    public async refreshMetadataHash(nodeId: string): Promise<void> {
+        await this.reconciler.doc.refreshMetadataHash(nodeId);
+    }
     public get tree(): LoroTree { return this.core?.tree; }
     public get presenceMap(): LoroMap { return this.core?.presenceMap; }
     public get vaultRegistry(): LoroMap { return this.core?.vaultRegistry; }
@@ -31,6 +42,8 @@ export class LoroService {
     private pendingReconcile: Promise<void> | null = null;
     /** Flag: when true, a trailing reconciliation pass will run after the current one finishes. */
     private reconcileQueued: boolean = false;
+    /** Function handle to unsubscribe from Loro document changes. */
+    private unsubscribe?: () => void;
 
     constructor(
         private app: App,
@@ -56,20 +69,24 @@ export class LoroService {
         if (this.initialized) return;
 
         try {
-            logger.info('[LoroService] Initializing modular sync engine...');
+            logger.info('[LoroService] Initializing modular sync engine with stable identity...');
             
-            // 1. Initialize Core CRDTs
-            await this.core.initialize(loro);
+            // 0. Fetch or generate stable identity from localStorage
+            const peerId = LoroIdentityManager.getOrCreatePeerId();
+            const stableDeviceName = LoroIdentityManager.getOrCreateDeviceName(this.settings.deviceName);
 
-            // 2. Ensure presence is set as early as possible
+            // 1. Initialize Core CRDTs with stable Peer ID
+            await this.core.initialize(loro, peerId);
+
+            // 2. Ensure presence is set as early as possible using stable device name
             this.presence.updatePresence({
-                name: this.settings.deviceName || 'Unknown Device',
+                name: stableDeviceName,
                 color: this.settings.userColor,
             });
 
             this.initialized = true;
 
-            logger.info('[LoroService] Modular engine ready');
+            logger.info(`[LoroService] Modular engine ready (Peer ID: ${peerId}, Name: ${stableDeviceName})`);
         } catch (err) {
             logger.error('Failed to initialize LoroService', err);
             throw err;
@@ -82,7 +99,9 @@ export class LoroService {
      * When remote changes arrive, it triggers disk reconciliation (applyToDisk).
      */
     public startSyncSubscriptions() {
-        this.doc.subscribe(event => {
+        if (this.unsubscribe) this.unsubscribe();
+        
+        this.unsubscribe = this.doc.subscribe(event => {
             if (event.by === 'local') {
                 logger.debug('[LoroService] CRDT local event -> broadcasting + scheduling reconcile');
                 this.events.trigger('loro:local-update', this.exportUpdate());
@@ -249,6 +268,10 @@ export class LoroService {
      * Performs a clean shutdown of all internal Loro handles.
      */
     destroy() {
+        if (this.unsubscribe) {
+            this.unsubscribe();
+            this.unsubscribe = undefined;
+        }
         this.pendingReconcile = null;
         this.reconcileQueued = false;
         this.flushRegistry();

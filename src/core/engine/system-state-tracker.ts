@@ -73,4 +73,11 @@ export class SystemStateTracker implements ISystemStateTracker {
         if (this.state === SystemState.READY) return Promise.resolve(true);
         return this.readyPromise;
     }
+
+    public destroy(): void {
+        this.callbacks.clear();
+        if (this.resolveReady) {
+            this.resolveReady(false);
+        }
+    }
 }

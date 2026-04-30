@@ -1,6 +1,6 @@
 import { App, Notice } from 'obsidian';
 import { logger } from '../engine/logger.service';
-import { IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata } from '../interfaces';
+import { IDestroyable, IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata } from '../interfaces';
 import { NodeMetadata } from '../../utils/node-metadata';
 
 import { ReconciliationState } from './reconciliation-state';
@@ -24,10 +24,24 @@ export class VaultReconciler {
     /** Callbacks to be executed once the reconciler reaches a stable state. */
     private stabilityCallbacks: (() => void)[] = [];
 
+    /** IDs of nodes that should bypass the hash guard for the next reconciliation pass. */
+    private forceApplyNodes: Set<string> = new Set();
+
+    /**
+     * Authorizes a one-time bypass of the content hash guard for a specific node.
+     * Useful for unblocking synchronization after a confirmed merge or canonical override.
+     */
+    public forceApply(nodeId: string): void {
+        this.forceApplyNodes.add(nodeId);
+        logger.debug(`[VaultReconciler] Authorized force apply for node: ${nodeId}`);
+    }
+
+    private remoteChangeHandler = (nodeId: string) => this.applyToDisk(nodeId);
+
     constructor(
         private app: App,
         private fs: IFileSystem,
-        private doc: ISyncableDocument,
+        public doc: ISyncableDocument,
         private state: ReconciliationState,
         private filter: VaultFilter,
         private watcher: IVaultWatcher
@@ -36,7 +50,13 @@ export class VaultReconciler {
         this.watcher.onEvent((e) => this.handleLocalEvent(e));
         
         // Initialize remote change listener
-        this.doc.onRemoteChange((nodeId) => this.applyToDisk(nodeId));
+        this.doc.onRemoteChange(this.remoteChangeHandler);
+    }
+
+    public destroy(): void {
+        this.watcher.stop();
+        this.doc.offRemoteChange(this.remoteChangeHandler);
+        this.stabilityCallbacks = [];
     }
 
     /**
@@ -222,6 +242,9 @@ export class VaultReconciler {
                 case 'delete':
                     const nodeIdToDelete = this.state.getIdByPath(event.path);
                     if (nodeIdToDelete) {
+                        // RECURSIVE PRUNING: Cleanup all descendants from registries
+                        this.recursivelyCleanupMapping(nodeIdToDelete);
+                        
                         this.doc.deleteNode(nodeIdToDelete);
                         this.doc.deleteMetadata(nodeIdToDelete);
                         this.state.deleteByPath(event.path);
@@ -297,17 +320,10 @@ export class VaultReconciler {
                         continue;
                     }
 
-                    // Verify hash if present in metadata
-                    if (metadata.hash) {
-                        const actualHash = isMarkdown 
-                            ? await this.computeTextHash(remoteContent as string) 
-                            : await this.computeBinaryHash(remoteContent as Uint8Array);
-
-                        if (actualHash !== metadata.hash) {
-                            logger.warn(`[VaultReconciler] Skipping write for ${actualPath}: Content hash mismatch (Pending Sync). Expected: ${metadata.hash}, Got: ${actualHash}`);
-                            continue;
-                        }
-                    }
+                    // We no longer strictly verify actualHash === metadata.hash here.
+                    // In the Pure Structural Root architecture, the CRDT NoteBlob handles text merging.
+                    // A CRDT merge produces a new actualHash that will inherently not match the stale metadata.hash.
+                    // The NoteBlob is the source of truth, so we proceed to write to disk.
 
                     if (!stats) {
                         // File doesn't exist - create it
@@ -341,6 +357,9 @@ export class VaultReconciler {
 
                 // Update mapping state
                 this.state.setMapping(id, actualPath);
+
+                // 5. Cleanup Force Apply
+                this.forceApplyNodes.delete(id);
             }
 
             // Phase 2: Cleanup Phase (Process Deletions)
@@ -384,6 +403,9 @@ export class VaultReconciler {
             }
 
             // Success - clean up the mapping and any errors
+            // RECURSIVE PRUNING: Cleanup descendants if this is a folder
+            this.recursivelyCleanupMapping(nodeId);
+            
             this.state.deleteById(nodeId);
             this.state.deleteCachedMetadata(path);
             this.state.clearError(nodeId);
@@ -474,6 +496,9 @@ export class VaultReconciler {
 
         // Delete the loser from CRDT
         await this.doc.transact(() => {
+            // RECURSIVE PRUNING: Cleanup descendants if the loser is a folder
+            this.recursivelyCleanupMapping(loser);
+            
             this.doc.deleteNode(loser);
             this.doc.deleteMetadata(loser);
         });
@@ -484,6 +509,35 @@ export class VaultReconciler {
             this.state.deleteById(loser);
             this.state.setMapping(winner, path);
         }
+    }
+
+    /**
+     * Recursively removes NodeID <-> Path mappings and VaultRegistry entries
+     * for a node and all of its descendants. Essential for deterministic pruning
+     * of deleted folders.
+     */
+    private recursivelyCleanupMapping(nodeId: string): void {
+        const children = this.doc.getChildren(nodeId);
+        for (const childId of children) {
+            this.recursivelyCleanupMapping(childId);
+        }
+
+        // 1. Remove mapping from memory (id -> path, path -> id)
+        const path = this.state.getPath(nodeId);
+        if (path) {
+            this.state.deleteByPath(path);
+            this.state.deleteCachedMetadata(path);
+        }
+        this.state.deleteById(nodeId);
+
+        // 2. Remove hash-to-node mapping if applicable
+        const meta = this.doc.getMetadata(nodeId);
+        if (meta?.hash) {
+            (this.state as any).untrackHash?.(meta.hash, nodeId);
+        }
+
+        // 3. Remove metadata from Loro (VaultRegistry Map)
+        this.doc.deleteMetadata(nodeId);
     }
 
 

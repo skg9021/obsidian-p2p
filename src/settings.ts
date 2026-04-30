@@ -2,6 +2,7 @@ import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
 import type P2PSyncPlugin from './main';
 import { logger } from './core/engine/logger.service';
 import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
+import { LoroIdentityManager } from './core/engine/loro-identity-manager';
 
 export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
 
@@ -114,7 +115,12 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         selfDetails.style.fontSize = '0.9em';
         selfDetails.style.color = 'var(--text-muted)';
 
-        selfDetails.createEl('div', { text: `Name: ${this.plugin.settings.deviceName}` });
+        const peerId = LoroIdentityManager.getOrCreatePeerId();
+        const stableName = LoroIdentityManager.getOrCreateDeviceName(this.plugin.settings.deviceName);
+
+        selfDetails.createEl('div', { text: `Stable Peer ID: ${peerId}` });
+        selfDetails.createEl('div', { text: `Network Name: ${stableName}` });
+
         if (myAwareness?.ip) {
             const portStr = myAwareness.isHost && myAwareness.port ? `:${myAwareness.port}` : '';
             selfDetails.createEl('div', { text: `IP: ${myAwareness.ip}${portStr}` });
@@ -189,6 +195,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         containerEl.createEl('div', { text: `Version: ${this.plugin.manifest.version}`, cls: 'setting-item-description' })
             .style.marginBottom = '2em';
 
+        // ─── Local Peer Identity ─────────────────────────────────
+        containerEl.createEl('h3', { text: 'Local Peer Identity' });
+
+        new Setting(containerEl)
+            .setName('Stable Peer ID')
+            .setDesc('Globally unique identifier for this device (tied to this device/browser)')
+            .addText(text => text
+                .setValue(LoroIdentityManager.getOrCreatePeerId())
+                .setDisabled(true)
+            );
+
         new Setting(containerEl)
             .setName('Device Name')
             .setDesc('Unique name for this device in the P2P network')
@@ -197,6 +214,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 .setValue(this.plugin.settings.deviceName)
                 .onChange(async (value) => {
                     this.plugin.settings.deviceName = value;
+                    LoroIdentityManager.setDeviceName(value);
                     await this.plugin.saveSettingsDebounced();
                     if (this.plugin.loroService && this.plugin.loroService.doc) {
                         try {

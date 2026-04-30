@@ -64,6 +64,18 @@ export class P2PBootstrapper {
     public localServer!: LocalServerService;
     /** Election service for local network hosting. */
     public localHostElection!: LocalNetworkHostElectionService;
+    /** The syncable document instance. */
+    public doc!: LoroSyncableDocument;
+    /** Service for real-time presence data. */
+    public presence!: PresenceService;
+    /** Service for conflict resolution. */
+    public conflict!: ConflictResolver;
+    /** State tracking for reconciliation. */
+    public reconciliationState!: ReconciliationState;
+    /** Service for local vault reconciliation. */
+    public reconciler!: VaultReconciler;
+    /** Filter for vault operations. */
+    public filter!: VaultFilter;
 
     /**
      * Creates a new instance of the P2PBootstrapper.
@@ -108,21 +120,21 @@ export class P2PBootstrapper {
             this.loroCore = new LoroCore();
             
             // New Architecture Instantiation
-            const doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
+            this.doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
             const fs = new ObsidianFileSystem(app);
             const watcher = new ObsidianVaultWatcher(app);
-            const state = new ReconciliationState(this.noteBlob);
-            const filter = new VaultFilter();
-            const reconciler = new VaultReconciler(app, fs, doc, state, filter, watcher);
+            this.reconciliationState = new ReconciliationState(this.noteBlob);
+            this.filter = new VaultFilter();
+            this.reconciler = new VaultReconciler(app, fs, this.doc, this.reconciliationState, this.filter, watcher);
 
-            const presence = new PresenceService(this.loroCore);
-            const history = new HistoryService(this.loroCore, presence);
-            const conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob);
+            this.presence = new PresenceService(this.loroCore);
+            const history = new HistoryService(this.loroCore, this.presence);
+            this.conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob, this.reconciliationState);
             
             // LoroService Facade (passing reconciler for legacy compat during transition)
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, reconciler, conflict, presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.conflict, this.presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, reconciler, conflict);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
@@ -134,7 +146,7 @@ export class P2PBootstrapper {
             
             this.fileTransfer = new FileTransferService(
                 app, this.loroService, this.providerManager, this.noteBlob, settings, 
-                this.s3Sync, reconciler
+                this.s3Sync, this.reconciler
             );
 
             this.configSharing = new ConfigSharingService(
@@ -161,7 +173,7 @@ export class P2PBootstrapper {
             await this.noteBlob.initialize();
             
             logger.info('[Bootstrapper] Hydrating Reconciliation State...');
-            await state.initialize();
+            await this.reconciliationState.initialize();
             
             logger.info('[Bootstrapper] Infrastructure hydration complete.');
             
@@ -174,16 +186,21 @@ export class P2PBootstrapper {
                     await loro.initLoro();
                 }
                 
-                logger.info('[Bootstrapper] Initializing Loro Core document...');
-                await this.loroCore.initialize(loro);
-                doc.initialize();
+                logger.info('[Bootstrapper] Initializing Loro Core & Sub-services...');
+                await this.loroService.initializeSubServices(loro);
+                
+                logger.info('[Bootstrapper] Initializing Syncable Document wiring...');
+
                 
                 logger.info('[Bootstrapper] Loading local registry snapshot...');
                 await this.loroService.loadRegistrySnapshot();
                 logger.info('[Bootstrapper] CRDT initialization complete.');
-
-                this.loroService.initializeSubServices(loro);
                 this.providerManager.setupLoro(this.loroCore, this.loroCore.ephemeral);
+
+                // Initialize sync subscriptions and orchestrator listeners EARLY
+                // to avoid missing loro:sync-session-complete events from fast connections.
+                this.loroService.startSyncSubscriptions();
+                this.syncOrchestrator.initialize();
             } catch (err) {
                 logger.error('[Bootstrapper] WASM Load Failed', err);
                 throw new Error('Loro WASM engine could not be loaded.');
@@ -199,13 +216,12 @@ export class P2PBootstrapper {
 
             // PHASE 4: Network READY
             this.stateTracker.setState(SystemState.READY);
-            this.loroService.startSyncSubscriptions();
-            this.syncOrchestrator.initialize();
+            this.doc.initialize();
             this.fileTransfer.initialize();
 
             // LAZY GC: After stability settles and system is ready, purge unreferenced blobs
-            reconciler.onStabilityChange(() => {
-                if (reconciler.isStable) {
+            this.reconciler.onStabilityChange(() => {
+                if (this.reconciler.isStable) {
                     const activeIds = new Set(this.loroCore.getAllNodeIds());
                     this.noteBlob.garbageCollect(activeIds);
                 }
@@ -254,11 +270,45 @@ export class P2PBootstrapper {
      * Performs a clean shutdown of all core services.
      * Disconnects network providers and releases Loro resources.
      */
+    /**
+     * Orchestrates a clean shutdown of all P2P services.
+     * Crucial for Obsidian plugin unloading to prevent memory leaks and ghost listeners.
+     */
     public async destroy() {
-        this.providerManager?.destroy();
-        this.syncOrchestrator?.destroy();
-        this.loroCore?.destroy();
-        if (this.noteBlob) await this.noteBlob.destroy();
-        this.loroService?.destroy();
+        logger.info('[Bootstrapper] Destroying all P2P engine services...');
+        
+        try {
+            // High-level services first
+            this.localHostElection?.destroy();
+            this.localServer?.stopServer();
+            this.s3Sync?.destroy();
+            this.fileTransfer?.destroy();
+            this.syncOrchestrator?.destroy();
+            this.leaderElection?.destroy();
+            this.loroService?.destroy();
+            // Reconciliation components
+            if (this.reconciler) this.reconciler.destroy();
+            if (this.reconciliationState) this.reconciliationState.clear();
+            if (this.presence) this.presence.destroy();
+
+            // Core Loro and Storage
+            if (this.doc) this.doc.destroy();
+            
+            // Network layer
+            this.providerManager?.destroy();
+            
+            // Storage flush (critical)
+            if (this.noteBlob) {
+                logger.info('[Bootstrapper] Flushing storage blobs...');
+                await this.noteBlob.destroy();
+            }
+            
+            // Loro core shutdown (LoroService.destroy calls core.destroy)
+            this.loroService?.destroy();
+            
+            logger.info('[Bootstrapper] P2P Engine successfully destroyed.');
+        } catch (e) {
+            logger.error('[Bootstrapper] Error during destruction', e);
+        }
     }
 }

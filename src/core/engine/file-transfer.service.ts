@@ -69,7 +69,8 @@ export class FileTransferService {
             this.debouncedReconcile(true);
         };
 
-        this.loro.doc.subscribe(() => this.debouncedReconcile());
+        // Track unsubs for cleanup
+        this.unsubs.push(this.loro.doc.subscribe(() => this.debouncedReconcile()));
 
         this.providerManager.onPeersUpdated(() => {
             this.setupProviderActions();
@@ -77,6 +78,19 @@ export class FileTransferService {
         });
 
         this.setupProviderActions();
+    }
+
+    private unsubs: (() => void)[] = [];
+
+    /**
+     * Releases all internal resources and listeners.
+     */
+    public destroy() {
+        logger.info('[FileSync] Destroying FileTransferService...');
+        this.unsubs.forEach(unsub => unsub());
+        this.unsubs = [];
+        this.debouncedReconcile.cancel();
+        this.fullReset();
     }
 
     /**

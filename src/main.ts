@@ -18,6 +18,7 @@ import { NoteBlobService } from './core/engine/note-blob.service';
 import { ProviderManager } from './core/engine/provider-manager.service';
 import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { P2PBootstrapper } from './bootstrapper';
+import { LoroIdentityManager } from './core/engine/loro-identity-manager';
 import { SystemState } from './core/interfaces';
 
 export default class P2PSyncPlugin extends Plugin {
@@ -45,6 +46,10 @@ export default class P2PSyncPlugin extends Plugin {
     async onload() {
         performance.mark('p2p-onload-start');
         logger.info(`[Main] Booting P2P Sync Plugin v${this.manifest.version}`);
+
+        // Initialize Identity with Vault-specific context
+        const vaultId = this.generateVaultId();
+        LoroIdentityManager.setVaultId(vaultId);
         
         await this.loadSettings();
         performance.mark('p2p-settings-loaded');
@@ -366,6 +371,14 @@ export default class P2PSyncPlugin extends Plugin {
 
     async loadSettings() {
         this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+        
+        // Sync with LoroIdentityManager (Device Specific Identity)
+        const stableName = LoroIdentityManager.getOrCreateDeviceName();
+        // If settings name is default or empty, use the stable one
+        if (!this.settings.deviceName || this.settings.deviceName.startsWith('Obsidian-Device-')) {
+            this.settings.deviceName = stableName;
+            await this.saveData(this.settings);
+        }
     }
 
     async saveSettings(patch?: Partial<P2PSettings>) {
@@ -378,5 +391,25 @@ export default class P2PSyncPlugin extends Plugin {
 
     async confirmReset(): Promise<boolean> {
         return window.confirm("DANGER: WIPE SYNC STATE?\n\nThis will clear all CRDT metadata and IndexedDB caches. Physical files will NOT be deleted, but sync history will be LOST and the vault will be re-indexed.\n\nContinue?");
+    }
+
+    /**
+     * Generates a stable, unique ID for the current vault to ensure 
+     * identity isolation when running multiple instances on one device.
+     */
+    private generateVaultId(): string {
+        // Use appId if available (standard in modern Obsidian), fallback to path hash
+        if ((this.app as any).appId) {
+            return (this.app as any).appId;
+        }
+
+        const path = (this.app.vault.adapter as any).getBasePath?.() || this.app.vault.getName();
+        let hash = 0;
+        for (let i = 0; i < path.length; i++) {
+            const char = path.charCodeAt(i);
+            hash = ((hash << 5) - hash) + char;
+            hash = hash & hash; // Convert to 32bit integer
+        }
+        return 'v' + Math.abs(hash).toString(36);
     }
 }
