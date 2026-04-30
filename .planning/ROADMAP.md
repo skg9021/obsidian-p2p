@@ -103,9 +103,9 @@ Make `Bootstrapper` the only file that imports both Obsidian and the concrete im
 
 ### Phase 6: Real-time Collaborative Sync Protocol
 Implement high-frequency "Push Everything" transport with Greedy Batching.
-- [ ] Implement `GreedyBatcher` utility for unified transport.
-- [ ] Wire `note:local-update` to `GreedyBatcher` in `SyncOrchestrator`.
-- [ ] Implement `n-push` action in `TrysteroAdapter`.
+- [x] Implement `GreedyBatcher` utility for unified transport.
+- [x] Wire `note:local-update` to `GreedyBatcher` in `SyncOrchestrator`.
+- [x] Implement `n-push` action in `TrysteroAdapter`.
 - [ ] Add Active Note Guard (Idle + Heartbeat) to `SyncOrchestrator`.
 - [ ] Refactor Manifest Handshake to run as a background "Healer".
 
