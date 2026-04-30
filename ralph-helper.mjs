@@ -25,7 +25,7 @@ function getTaskSpecs(content) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const headerMatch = line.match(/^## Issue #(\d+)/);
+    const headerMatch = line.match(/^## (?:Issue #|Slice )(\d+)/i);
     if (headerMatch) {
       if (currentId) specs[currentId] = currentBlock.join('\n');
       currentId = headerMatch[1];
@@ -63,7 +63,7 @@ if (cmd === 'get-next') {
       let blocked = false;
       if (depMatch) {
         const depsText = depMatch[1];
-        const deps = [...depsText.matchAll(/#(\d+)/g)].map(m => m[1]);
+        const deps = [...depsText.matchAll(/(?:#|Slice\s+)(\d+)/gi)].map(m => m[1]);
         for (const depId of deps) {
           if (!doneIds.has(depId)) {
             blocked = true;
