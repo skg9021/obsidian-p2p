@@ -53,11 +53,6 @@ export class VaultReconciler {
         this.doc.onRemoteChange(this.remoteChangeHandler);
     }
 
-    public destroy(): void {
-        this.watcher.stop();
-        this.doc.offRemoteChange(this.remoteChangeHandler);
-        this.stabilityCallbacks = [];
-    }
 
     /**
      * Returns true if the reconciler is currently stable (no active disk/CRDT operations).
@@ -657,5 +652,18 @@ export class VaultReconciler {
                 }
             }
         });
+    }
+    /**
+     * Releases reconciliation resources.
+     */
+    public async destroy(): Promise<void> {
+        this.watcher.stop();
+        this.doc.offRemoteChange(this.remoteChangeHandler);
+        this.stabilityCallbacks = [];
+        
+        // Also call destroy on sub-services if they support it
+        if (typeof (this.watcher as any).destroy === 'function') {
+            (this.watcher as any).destroy();
+        }
     }
 }

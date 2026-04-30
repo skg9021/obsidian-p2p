@@ -79,6 +79,8 @@ export class LoroProvider {
     public sendNoteVVReq!: (nodeId: string, vv: Uint8Array, peerId: string) => void;
     /** Trystero action to respond with a note-specific VersionVector-based delta. */
     public sendNoteVVRes!: (nodeId: string, update: Uint8Array, peerId: string) => void;
+    /** Trystero action to send batched note updates. */
+    private sendNotePush: any;
 
     /** Tracks the latest known VersionVector of each peer to optimize outgoing updates. */
     private peerFrontiers: Map<string, Uint8Array> = new Map();
@@ -94,12 +96,18 @@ export class LoroProvider {
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    /** Callback for when a batch of note updates is received via n-push. */
+    private onNotePushCallback: ((batches: Array<{nodeId: string, update: Uint8Array}>) => void) | null = null;
     /** Callback for when a remote peer requests a missing note snapshot. */
     private onNoteRequestCallback: ((nodeId: string, peerId: string) => void) | null = null;
     /** Callback for when a remote manifest is received. */
-    private onNoteManifestCallback: ((manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
+    private onNoteManifestCallback: ((manifest: Record<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
     /** Callback for when a remote note reset is received. */
     private onNoteResetCallback: ((nodeId: string, resetHash: string, snapshot: Uint8Array) => void) | null = null;
+    /** Callback for when a note-specific VersionVector request is received. */
+    private onNoteVVRequestCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
+    /** Callback for when a note-specific VersionVector response is received. */
+    private onNoteVVResponseCallback: ((nodeId: string, update: Uint8Array, peerId: string) => void) | null = null;
 
     /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
@@ -270,6 +278,19 @@ export class LoroProvider {
         }
     }
 
+    private handleNotePush(data: Uint8Array, peerId: string) {
+        if (this.isDestroyed || !this.onNotePushCallback) return;
+        try {
+            const payload = decode(data) as any;
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-push] RECEIVED from ${peerId} with ${payload.batches?.length} updates`);
+            }
+            this.onNotePushCallback(payload.batches);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNotePush failed for ${peerId}`, e);
+        }
+    }
+
     private handleNoteRequest(nodeId: string, peerId: string) {
         if (this.isDestroyed || !this.onNoteRequestCallback) return;
         this.onNoteRequestCallback(nodeId, peerId);
@@ -300,12 +321,12 @@ export class LoroProvider {
                 logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof payload);
                 return;
             }
-            const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
+            const manifest: Record<string, { hash: string, frontiers: Uint8Array }> = {};
             for (const entry of entries) {
-                manifest.set(entry.nodeId, {
+                manifest[entry.nodeId] = {
                     hash: entry.hash,
                     frontiers: entry.frontiers,
-                });
+                };
             }
             this.onNoteManifestCallback(manifest, peerId);
         } catch (e) {
@@ -327,6 +348,28 @@ export class LoroProvider {
             this.onNoteResetCallback(payload.nodeId, payload.resetHash, payload.snapshot);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteReset failed for ${peerId}`, e);
+        }
+    }
+
+    private handleNoteVVReq(data: Uint8Array, peerId: string) {
+        if (this.isDestroyed || !this.onNoteVVRequestCallback) return;
+        try {
+            const payload = decode(data) as any;
+            this.log(`Received VV request for note ${payload.nodeId.substring(0, 8)} from ${peerId}`);
+            this.onNoteVVRequestCallback(payload.nodeId, payload.vv, peerId);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteVVReq failed for ${peerId}`, e);
+        }
+    }
+
+    private handleNoteVVRes(data: Uint8Array, peerId: string) {
+        if (this.isDestroyed || !this.onNoteVVResponseCallback) return;
+        try {
+            const payload = decode(data) as any;
+            this.log(`Received VV response (delta) for note ${payload.nodeId.substring(0, 8)} from ${peerId}`);
+            this.onNoteVVResponseCallback(payload.nodeId, payload.update, peerId);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNoteVVRes failed for ${peerId}`, e);
         }
     }
 
@@ -354,6 +397,7 @@ export class LoroProvider {
         const [sendProbeRes, getProbeRes] = this.room.makeAction('f-probe-res');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
         const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
+        const [sendNotePush, getNotePush] = this.room.makeAction('n-push');
         const [sendNoteRequest, getNoteRequest] = this.room.makeAction('n-req');
         const [sendNoteSnapshot, getNoteSnapshot] = this.room.makeAction('n-snap');
         const [sendNoteManifest, getNoteManifest] = this.room.makeAction('n-manifest');
@@ -388,6 +432,10 @@ export class LoroProvider {
             const encoded = encode(payload);
             sendNoteUpdate(encoded, peerId);
         };
+        this.sendNotePush = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
+            sendNotePush(encoded, peerId);
+        };
         this.sendNoteRequest = (nodeId: string, peerId: string) => {
             this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
             sendNoteRequest(encode(nodeId), peerId);
@@ -407,6 +455,16 @@ export class LoroProvider {
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
 
+        this.sendNoteVVReq = (nodeId: string, vv: Uint8Array, peerId: string) => {
+            this.log(`Sending VV request for note ${nodeId.substring(0, 8)} to ${peerId}`);
+            sendNoteVVReq(encode({ nodeId, vv }), peerId);
+        };
+
+        this.sendNoteVVRes = (nodeId: string, update: Uint8Array, peerId: string) => {
+            this.log(`Sending VV response (delta) for note ${nodeId.substring(0, 8)} to ${peerId}`);
+            sendNoteVVRes(encode({ nodeId, update }), peerId);
+        };
+
         // --- Register ALL Listeners immediately ---
         
         getUpdate((data: any, peerId: string) => this.handleUpdate(data, peerId));
@@ -419,6 +477,7 @@ export class LoroProvider {
             try { this.handlePresence(decode(data), peerId); } catch(e) { logger.error('Loro: Presence decode fail', e); }
         });
         getNoteUpdate((data: any, peerId: string) => this.handleNoteUpdate(data, peerId));
+        getNotePush((data: any, peerId: string) => this.handleNotePush(data, peerId));
         getNoteRequest((data: any, peerId: string) => {
             try { this.handleNoteRequest(decode(data) as string, peerId); } catch(e) { logger.error('Loro: NoteReq decode fail', e); }
         });
@@ -427,6 +486,8 @@ export class LoroProvider {
         getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
         getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
         getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
+        getNoteVVReq((data: any, peerId: string) => this.handleNoteVVReq(data, peerId));
+        getNoteVVRes((data: any, peerId: string) => this.handleNoteVVRes(data, peerId));
         getProbe((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             try {
@@ -716,9 +777,11 @@ export class LoroProvider {
      * Note sync is bypassed through the main document for granular control over large vaults.
      */
     public setNoteSyncCallbacks(
-        onUpdate: (nodeId: string, update: Uint8Array) => void
+        onUpdate: (nodeId: string, update: Uint8Array) => void,
+        onPush?: (batches: Array<{nodeId: string, update: Uint8Array}>) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
+        if (onPush) this.onNotePushCallback = onPush;
     }
 
     public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
@@ -729,9 +792,7 @@ export class LoroProvider {
      * Registers a callback for incoming note manifests from remote peers.
      * @param cb - Callback receiving the parsed manifest and the sender's peerId.
      */
-    public setNoteManifestCallback(
-        cb: (manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void
-    ) {
+    public setNoteManifestCallback(cb: (manifest: Record<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) {
         this.onNoteManifestCallback = cb;
     }
 
@@ -762,6 +823,14 @@ export class LoroProvider {
     }
 
     /**
+     * Broadcasts a batch of note updates to all peers.
+     */
+    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {
+        if (this.isDestroyed || batches.length === 0) return;
+        this.sendNotePush({ batches });
+    }
+
+    /**
      * Broadcasts the local note manifest to a specific peer or all peers.
      * The manifest contains { nodeId, hash, frontiers } for each note,
      * enabling the receiver to determine which notes need delta sync.
@@ -770,12 +839,12 @@ export class LoroProvider {
      * @param targetPeerId - Optional. If provided, sends only to this peer.
      */
     public broadcastNoteManifest(
-        manifest: Map<string, { hash: string, frontiers: Uint8Array }>,
+        manifest: Record<string, { hash: string, frontiers: Uint8Array }>,
         targetPeerId?: string
     ) {
         if (this.isDestroyed) return;
         
-        const entries = Array.from(manifest.entries()).map(([nodeId, meta]) => ({
+        const entries = Object.entries(manifest).map(([nodeId, meta]) => ({
             nodeId,
             hash: meta.hash,
             frontiers: meta.frontiers,

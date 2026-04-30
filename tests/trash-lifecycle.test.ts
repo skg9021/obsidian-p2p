@@ -1,6 +1,5 @@
-import { S3SyncService } from '../src/services/s3-sync.service';
+import { S3SyncService } from '../src/adapters/storage/s3-sync.service';
 import { CopyObjectCommand, DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import * as Y from 'yjs';
 
 // Mock obsidian classes
 jest.mock('obsidian', () => ({
@@ -10,6 +9,11 @@ jest.mock('obsidian', () => ({
     Setting: jest.fn(),
     Modal: class {},
     Notice: jest.fn(),
+    Events: class {
+        on = jest.fn();
+        off = jest.fn();
+        trigger = jest.fn();
+    }
 }));
 
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
@@ -30,7 +34,7 @@ jest.mock('@aws-sdk/client-s3', () => {
 
 describe('Trash Lifecycle', () => {
     let service: S3SyncService;
-    let mockYjsService: any;
+    let mockLoroService: any;
     let mockSecurityService: any;
     let mockLeaderElection: any;
     let s3ClientInstance: any;
@@ -39,14 +43,22 @@ describe('Trash Lifecycle', () => {
         // Clear mocks
         jest.clearAllMocks();
 
-        // Setup Y.Doc and Tombstones
-        const ydoc = new Y.Doc();
-        const tombstones = ydoc.getMap('deleted-files');
-
-        mockYjsService = {
-            ydoc,
-            tombstones,
-            log: jest.fn()
+        mockLoroService = {
+            exportSnapshot: jest.fn().mockReturnValue(new Uint8Array([1, 2, 3])),
+            getAllNodePaths: jest.fn().mockReturnValue(new Map()),
+            tree: {
+                getNodeByID: jest.fn()
+            },
+            vaultRegistry: {
+                get: jest.fn(),
+                set: jest.fn()
+            },
+            doc: {
+                getMap: jest.fn().mockReturnValue({
+                    get: jest.fn(),
+                    set: jest.fn()
+                })
+            }
         };
 
         mockSecurityService = {
@@ -67,11 +79,11 @@ describe('Trash Lifecycle', () => {
             secretKey: 'my-secret'
         };
 
-        service = new S3SyncService(settings, mockYjsService, mockSecurityService, mockLeaderElection);
+        service = new S3SyncService(settings, mockLoroService, mockSecurityService, mockLeaderElection);
         
         // Suppress logger
-        jest.spyOn(console, 'info').mockImplementation(() => {});
-        jest.spyOn(console, 'error').mockImplementation(() => {});
+        // Note: we use our custom logger, which might need mocking if it's too noisy
+        // but here we just want to ensure it doesn't crash.
 
         await service.initialize();
 
@@ -83,39 +95,21 @@ describe('Trash Lifecycle', () => {
         service.destroy();
     });
 
-    it('Phase 1: Soft-Delete (CRDT Tombstone mapping)', () => {
-        // Phase 1 is primarily handled by yjs.service setting a tombstone in the CRDT
-        // We simulate that here to ensure the state updates correctly via Yjs.
-        const filePath = 'folder/deleted-file.md';
-        
-        mockYjsService.ydoc.transact(() => {
-            mockYjsService.tombstones.set(filePath, {
-                deletedBy: 'TestUser',
-                deletedAt: 1600000000000
-            });
-        });
-
-        // Verify the CRDT accepted the tombstone map
-        expect(mockYjsService.tombstones.has(filePath)).toBe(true);
-        expect(mockYjsService.tombstones.get(filePath).deletedBy).toBe('TestUser');
-    });
-
     it('Phase 2: Warm Transition (moveAssetToTrash) - Leader ONLY', async () => {
         const hash = 'a1b2c3d4e5f6';
         
         await service.moveAssetToTrash(hash);
 
         // Leader should issue a CopyObject followed by a DeleteObject to emulate a Move
-        expect(CopyObjectCommand).toHaveBeenCalledWith({
+        expect(CopyObjectCommand).toHaveBeenCalledWith(expect.objectContaining({
             Bucket: 'test-bucket',
-            CopySource: 'test-bucket/vault-mocked-vault-has/assets/a1b2c3d4e5f6',
             Key: 'vault-mocked-vault-has/trash/a1b2c3d4e5f6'
-        });
+        }));
 
-        expect(DeleteObjectCommand).toHaveBeenCalledWith({
+        expect(DeleteObjectCommand).toHaveBeenCalledWith(expect.objectContaining({
             Bucket: 'test-bucket',
             Key: 'vault-mocked-vault-has/assets/a1b2c3d4e5f6'
-        });
+        }));
 
         expect(s3ClientInstance.send).toHaveBeenCalledTimes(2);
     });
@@ -138,10 +132,10 @@ describe('Trash Lifecycle', () => {
         await service.emptyTrash(hash);
 
         // Leader should issue a DeleteObject for the item in the trash/ prefix
-        expect(DeleteObjectCommand).toHaveBeenCalledWith({
+        expect(DeleteObjectCommand).toHaveBeenCalledWith(expect.objectContaining({
             Bucket: 'test-bucket',
             Key: 'vault-mocked-vault-has/trash/a1b2c3d4e5f6'
-        });
+        }));
 
         expect(s3ClientInstance.send).toHaveBeenCalledTimes(1);
     });

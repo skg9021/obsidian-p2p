@@ -1,5 +1,5 @@
 // Mock strategy files entirely to avoid trystero dependency issues in Jest
-jest.mock('../src/services/strategies/local-strategy', () => ({
+jest.mock('../src/adapters/network/local-strategy', () => ({
     LocalStrategy: class { 
         id = 'local'; 
         initialize() {} 
@@ -13,7 +13,7 @@ jest.mock('../src/services/strategies/local-strategy', () => ({
         getUnderlyingProvider() { return null; } 
     }
 }));
-jest.mock('../src/services/strategies/mqtt-strategy', () => ({
+jest.mock('../src/adapters/network/mqtt-strategy', () => ({
     MqttStrategy: class { 
         id = 'mqtt'; 
         initialize() {} 
@@ -67,11 +67,16 @@ jest.mock('obsidian', () => ({
         addText() { return this; }
         addToggle() { return this; }
         addDropdown() { return this; }
+    },
+    Events: class {
+        on = jest.fn();
+        off = jest.fn();
+        trigger = jest.fn();
     }
 }));
 
-import { LoroService } from '../src/services/loro.service';
-import { LoroCore } from '../src/services/loro/loro-core';
+import { LoroService } from '../src/core/engine/loro.service';
+import { LoroCore } from '../src/core/engine/loro-core';
 import { createTestLoroService } from './__helpers__/create-loro-service';
 
 describe('LoroTree Synchronization', () => {
@@ -85,24 +90,28 @@ describe('LoroTree Synchronization', () => {
         jest.clearAllMocks();
         app = new (require('obsidian').App)();
         
-        const resultA = await createTestLoroService(app);
-        const resultB = await createTestLoroService(app);
+        // Pass unique vault IDs to ensure distinct Peer Identities in shared environment
+        const resultA = await createTestLoroService(app, {}, 'vaultA');
+        const resultB = await createTestLoroService(app, {}, 'vaultB');
         
-        serviceA = resultA.service;
-        coreA = resultA.core;
-        serviceB = resultB.service;
-        coreB = resultB.core;
+        serviceA = resultA.loroService;
+        coreA = resultA.loroCore;
+        serviceB = resultB.loroService;
+        coreB = resultB.loroCore;
+    });
+
+    afterEach(async () => {
+        if (serviceA) await serviceA.destroy();
+        if (serviceB) await serviceB.destroy();
     });
 
     it('should resolve concurrent name collisions by renaming in registry', async () => {
         // 1. Peer A creates "Conflict.md"
-        // @ts-ignore - accessing private service.sync (VaultSyncService)
-        (serviceA as any).sync.getOrCreateNode('Conflict.md', false);
+        await serviceA.getOrCreateNode('Conflict.md', false);
         coreA.doc.commit();
 
         // 2. Peer B creates "Conflict.md" independently
-        // @ts-ignore
-        (serviceB as any).sync.getOrCreateNode('Conflict.md', false);
+        await serviceB.getOrCreateNode('Conflict.md', false);
         coreB.doc.commit();
 
         // 3. Sync B into A
@@ -113,10 +122,8 @@ describe('LoroTree Synchronization', () => {
         await (serviceA as any).conflict.resolveSemanticConflicts();
         await serviceA.applyToDisk();
 
-        // 5. Verify results via TreeIndexService
-        // @ts-ignore
-        const indexA = (serviceA as any).index;
-        const nodeA1 = indexA.getNodeByPath('Conflict.md');
+        // 5. Verify results via LoroService mappings
+        const nodeIdA1 = serviceA.getIDByPath('Conflict.md');
         
         // One node should be Conflict.md, the other should be renamed
         // Since both have same hash ('mock-hash') they won't trigger the rename unless they have different hashes?
@@ -131,15 +138,15 @@ describe('LoroTree Synchronization', () => {
         coreB = resultB2.core;
 
         // @ts-ignore
-        const nodeA_Conflict = (serviceA as any).sync.getOrCreateNode('Conflict.png', false);
-        const nodeIdStrA = LoroCore.stringifyID(nodeA_Conflict.id);
+        const nodeA_ConflictId = await serviceA.getOrCreateNode('Conflict.png', false);
+        const nodeIdStrA = nodeA_ConflictId;
         const metaA = coreA.vaultRegistry.get(nodeIdStrA) as any;
         coreA.vaultRegistry.set(nodeIdStrA, { ...metaA, hash: 'hash-A' });
         coreA.doc.commit();
 
         // @ts-ignore
-        const nodeB_Conflict = (serviceB as any).sync.getOrCreateNode('Conflict.png', false);
-        const nodeIdStrB = LoroCore.stringifyID(nodeB_Conflict.id);
+        const nodeB_ConflictId = await serviceB.getOrCreateNode('Conflict.png', false);
+        const nodeIdStrB = nodeB_ConflictId;
         const metaB = coreB.vaultRegistry.get(nodeIdStrB) as any;
         coreB.vaultRegistry.set(nodeIdStrB, { ...metaB, hash: 'hash-B' });
         coreB.doc.commit();
@@ -163,8 +170,7 @@ describe('LoroTree Synchronization', () => {
 
     it('should handle nested directory renames across peers', async () => {
         // 1. Create structure: A/B/Note.md
-        // @ts-ignore
-        (serviceA as any).sync.getOrCreateNode('A/B/Note.md', false);
+        await serviceA.getOrCreateNode('A/B/Note.md', false);
         coreA.doc.commit();
 
         // 2. Sync to B
@@ -172,11 +178,10 @@ describe('LoroTree Synchronization', () => {
         await serviceB.applyToDisk();
 
         // 3. Peer A renames 'A' to 'NewA'
-        // @ts-ignore
-        const nodeA = (serviceA as any).index.getNodeByPath('A');
-        expect(nodeA).toBeDefined();
+        const nodeIdA = serviceA.getIDByPath('A');
+        expect(nodeIdA).toBeDefined();
         
-        const nodeId = LoroCore.stringifyID(nodeA.id);
+        const nodeId = nodeIdA;
         const meta = coreA.vaultRegistry.get(nodeId) as any;
         coreA.vaultRegistry.set(nodeId, { ...meta, filename: 'NewA' });
         coreA.doc.commit();
@@ -185,8 +190,7 @@ describe('LoroTree Synchronization', () => {
         coreB.importUpdate(coreA.exportUpdate());
         await serviceB.applyToDisk();
 
-        // @ts-ignore
-        const nodeNewA = (serviceB as any).index.getNodeByPath('NewA/B/Note.md');
+        const nodeNewA = serviceB.getIDByPath('NewA/B/Note.md');
         expect(nodeNewA).toBeDefined();
     });
 
@@ -194,9 +198,7 @@ describe('LoroTree Synchronization', () => {
         const hash = 'sha256-mock-hash';
         
         // 1. Peer A creates a binary node with a hash
-        // @ts-ignore
-        const nodeA_Image = (serviceA as any).sync.getOrCreateNode('image.png', false);
-        const nodeIdStrA_Img = LoroCore.stringifyID(nodeA_Image.id);
+        const nodeIdStrA_Img = await serviceA.getOrCreateNode('image.png', false);
         const metaA_Img = coreA.vaultRegistry.get(nodeIdStrA_Img) as any;
         coreA.vaultRegistry.set(nodeIdStrA_Img, { ...metaA_Img, hash: hash });
         coreA.doc.commit();
@@ -206,8 +208,7 @@ describe('LoroTree Synchronization', () => {
         await serviceB.applyToDisk(); // Update index
         
         // 3. Verify B has the node with the correct hash in registry
-        // @ts-ignore
-        const nodeId = (serviceB as any).index.getIDByPath('image.png');
+        const nodeId = serviceB.getIDByPath('image.png');
         expect(nodeId).toBeDefined();
 
         const meta = coreB.vaultRegistry.get(nodeId!) as any;
@@ -221,36 +222,31 @@ describe('LoroTree Synchronization', () => {
         const hash2 = 'hash-2';
 
         // @ts-ignore
-        const node1 = (serviceA as any).sync.getOrCreateNode(filename, false);
-        const nodeIdStr1 = LoroCore.stringifyID(node1.id);
-        const meta1 = coreA.vaultRegistry.get(nodeIdStr1) as any;
-        coreA.vaultRegistry.set(nodeIdStr1, { ...meta1, hash: hash1 });
+        const nodeId1 = await serviceA.getOrCreateNode(filename, false);
+        const meta1 = coreA.vaultRegistry.get(nodeId1) as any;
+        coreA.vaultRegistry.set(nodeId1, { ...meta1, hash: hash1 });
         coreA.doc.commit();
 
         // 2. Sync to Peer B
         coreB.importUpdate(coreA.exportUpdate());
         await serviceB.applyToDisk();
         
-        // @ts-ignore
-        const nodeId1 = (serviceB as any).index.getIDByPath(filename);
-        expect(nodeId1).toBeDefined();
+        const nodeId1_B = serviceB.getIDByPath(filename);
+        expect(nodeId1_B).toBeDefined();
 
         // 3. Peer A deletes the node
-        // @ts-ignore
-        (serviceA as any).sync.handleLocalDelete(filename);
+        await (serviceA as any).reconciler.handleLocalEvent({ type: 'delete', path: filename, isFolder: false });
         coreA.doc.commit();
 
         // 4. Sync deletion to Peer B
         coreB.importUpdate(coreA.exportUpdate());
         await serviceB.applyToDisk();
         
-        // @ts-ignore
-        const nodeIdAfterDelete = (serviceB as any).index.getIDByPath(filename);
+        const nodeIdAfterDelete = serviceB.getIDByPath(filename);
         expect(nodeIdAfterDelete).toBeUndefined();
 
         // @ts-ignore
-        const node2 = (serviceA as any).sync.getOrCreateNode(filename, false);
-        const nodeIdStr2 = LoroCore.stringifyID(node2.id);
+        const nodeIdStr2 = await serviceA.getOrCreateNode(filename, false);
         const meta2_A = coreA.vaultRegistry.get(nodeIdStr2) as any;
         coreA.vaultRegistry.set(nodeIdStr2, { ...meta2_A, hash: hash2 });
         coreA.doc.commit();
@@ -260,10 +256,9 @@ describe('LoroTree Synchronization', () => {
         await serviceB.applyToDisk();
 
         // 7. Verify B has the NEW node
-        // @ts-ignore
-        const nodeId2 = (serviceB as any).index.getIDByPath(filename);
+        const nodeId2 = serviceB.getIDByPath(filename);
         expect(nodeId2).toBeDefined();
-        expect(nodeId2).not.toBe(nodeId1);
+        expect(nodeId2).not.toBe(nodeId1_B);
 
         const meta2 = coreB.vaultRegistry.get(nodeId2!) as any;
         expect(meta2.hash).toBe(hash2);
@@ -271,7 +266,7 @@ describe('LoroTree Synchronization', () => {
 
     it('should coalesce multiple requestReconcile calls into at most 2 passes', async () => {
         // @ts-ignore
-        const applyToDiskSpy = jest.spyOn((serviceA as any).sync, 'applyToDisk');
+        const applyToDiskSpy = jest.spyOn((serviceA as any).reconciler, 'applyToDisk');
         
         // Fire 5 rapid reconcile requests
         serviceA.requestReconcile();

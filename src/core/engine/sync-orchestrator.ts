@@ -1,16 +1,19 @@
-import { App, Events } from 'obsidian';
-import { decodeFrontiers, LoroDoc } from 'loro-crdt';
+import { App, Events, EventRef } from 'obsidian';
+import { LoroDoc, decodeFrontiers, VersionVector } from 'loro-crdt';
 import { LoroService } from './loro.service';
 import { logger } from './logger.service';
-import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState, IDestroyable } from '../interfaces';
+import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta } from '../interfaces';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 import { ConflictResolver } from './conflict-resolver';
+import { GreedyBatcher } from '../../utils/greedy-batcher';
 
 /**
  * The 'Glue' class that orchestrates synchronization events between
  * decoupled services (NoteBlob, ProviderManager, and LoroService).
+ * 
+ * Implements the "Pure Structural Root + Manifest Handshake" architecture.
  */
-export class SyncOrchestrator {
+export class SyncOrchestrator implements IDestroyable {
     private isDestroyed = false;
     private eventRefs: EventRef[] = [];
     private internalHandlers: Map<string, (...args: any[]) => void> = new Map();
@@ -26,7 +29,10 @@ export class SyncOrchestrator {
         private conflictResolver: ConflictResolver,
         private state: ReconciliationState
     ) {
-        // Lightweight constructor
+        this.batcher = new GreedyBatcher(
+            (batch) => this.providerManager.broadcastNotePush(batch),
+            50 // 50ms batch window for real-time responsiveness
+        );
     }
 
     /** Tracks outstanding note-level synchronization requests to prevent duplicates and enable timeout recovery. */
@@ -39,10 +45,26 @@ export class SyncOrchestrator {
 
     private watchdogInterval: any = null;
     private conflictTimer: any = null;
+    private healingInterval: any = null;
+
+    /** Batches local note updates for efficient network transport. */
+    private batcher: GreedyBatcher<{nodeId: string, update: Uint8Array}>;
+
+    /** 
+     * Buffer for incoming remote updates to the note currently being edited.
+     * Prevents UI jitter and cursor jumps.
+     */
+    private activeNoteBuffer: Map<string, Uint8Array[]> = new Map();
+    private activeNoteIdleTimer: any = null;
+    private activeNoteHeartbeatTimer: any = null;
+
+    /**
+     * Buffer for updates that arrive before the note exists in the structural root.
+     */
+    private ghostBuffer: Map<string, { updates: Uint8Array[], timestamp: number }> = new Map();
 
     public initialize() {
         this.setupEventListeners();
-    }
 
         // Catch-up: If we missed the loro:sync-session-complete event because we weren't READY yet,
         // broadcast as soon as we transition to READY.
@@ -57,7 +79,8 @@ export class SyncOrchestrator {
         if (this.stateTracker.getState() === SystemState.READY) {
             this.broadcastManifest();
         }
-
+        
+        this.startHealingLoop();
         this.startWatchdog();
     }
 
@@ -65,16 +88,19 @@ export class SyncOrchestrator {
         this.isDestroyed = true;
         if (this.conflictTimer) clearTimeout(this.conflictTimer);
         if (this.watchdogInterval) clearInterval(this.watchdogInterval);
+        if (this.healingInterval) clearInterval(this.healingInterval);
+        if (this.activeNoteIdleTimer) clearTimeout(this.activeNoteIdleTimer);
+        if (this.activeNoteHeartbeatTimer) clearTimeout(this.activeNoteHeartbeatTimer);
         
-        // Clean up Obsidian event listeners
+        this.batcher.dispose();
         this.eventRefs.forEach(ref => this.app.workspace.offref(ref));
+        this.eventRefs = [];
         
-        // Clean up internal events
+        // Clean up internal event bus listeners
         for (const [name, handler] of this.internalHandlers) {
             this.events.off(name, handler);
         }
         this.internalHandlers.clear();
-        this.eventRefs = [];
     }
 
     private startWatchdog() {
@@ -95,63 +121,23 @@ export class SyncOrchestrator {
         }, 5000);
     }
 
+    /**
+     * Registers a listener on the internal Obsidian event bus and tracks it for cleanup.
+     */
     private registerInternalEvent(name: string, handler: (...args: any[]) => void) {
         this.internalHandlers.set(name, handler);
         this.events.on(name, handler);
     }
 
     private setupEventListeners() {
-        // 1. Manifest Handshake (Stage 1)
-        this.registerInternalEvent('note:manifest-received', async (manifest: any, peerId: string) => {
-            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            if (!manifest) return;
-            
-            for (const [nodeId, remote] of Object.entries(manifest) as [string, any][]) {
-                const localMeta = await this.noteBlob.getNoteMeta(nodeId);
-                if (!localMeta) continue; // Peer has a node we don't know about (wait for root CRDT)
-
-                // If hashes match, we are potentially converged (frontiers might still differ)
-                if (localMeta.hash === remote.hash) {
-                    const localFrontiers = localMeta.frontiers;
-                    if (localFrontiers && remote.frontiers) {
-                        const remoteF = decodeFrontiers(remote.frontiers);
-                        // In Loro v1.x, we should probably use VersionVector for precise comparison,
-                        // but Frontiers check is a good fast path.
-                        // For now, if frontiers differ, we request VV delta.
-                        // (In a more advanced impl, we'd check if local includes remote)
-                    }
-                    continue;
-                }
-
-                // Hashes differ -> Initiate note-level reconciliation
-                this.handleDivergence(nodeId, localMeta, remote, peerId);
-            }
-        });
-
-        // 2. Note Request (Pull-based recovery)
-        this.registerInternalEvent('note:request-received', async (nodeId: string, peerId: string) => {
-            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            
-            logger.debug(`[SyncOrchestrator] Note Remote Update received for: ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
-            try {
-                await this.noteBlob.importRemoteUpdate(nodeId, update);
-                this.loro.requestReconcile();
-            } catch (e) {
-                logger.error(`[SyncOrchestrator] Failed to import remote update for ${nodeId}`, e);
-            }
-        });
-        
-        // --- Note Manifest Handshake ---
+        // --- Note Manifest Handshake (Stage 1) ---
 
         /**
          * Handles a remote peer's note manifest.
-         * For each note in the manifest:
-         *   - If frontiers match → skip (already in sync).
-         *   - If hash matches but frontiers differ → skip merge (identical content, different history).
-         *   - If hash differs and frontiers differ → export missing delta and send via n-upd.
+         * Implementation of the Phase 2 Handshake logic.
          */
-        this.events.on('note:manifest-received', async (
-            manifest: Map<string, { hash: string, frontiers: Uint8Array }>,
+        this.registerInternalEvent('note:manifest-received', async (
+            manifest: Record<string, NoteLocalMeta>,
             peerId: string,
             strategyId: string
         ) => {
@@ -168,110 +154,65 @@ export class SyncOrchestrator {
                 return;
             }
 
-            logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${manifest.size} entries)`);
+            logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${Object.keys(manifest).length} entries)`);
 
-            for (const [nodeId, remoteMeta] of manifest) {
-                if (this.isDestroyed) return;
-                try {
-                    const localMeta = await this.noteBlob.getNoteMeta(nodeId);
-                    if (this.isDestroyed) return;
-
-                    // Case 1: We don't have this note at all → request full snapshot
-                    if (!localMeta) {
-                        logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId}`);
-                        const strategy = this.providerManager.getStrategy(strategyId as any);
-                        if (strategy?.provider && typeof strategy.provider.sendNoteRequest === 'function') {
-                            strategy.provider.sendNoteRequest(nodeId, peerId);
-                        }
-                        continue;
-                    }
-
-                    // Case 2: Frontiers match → fully in sync, skip
-                    if (this.frontiersEqual(localMeta.frontiers, remoteMeta.frontiers)) {
-                        continue;
-                    }
-
-                    // Case 3: Hash matches but frontiers differ → Adopt Frontiers (Snapshot Reset)
-                    if (localMeta.hash === remoteMeta.hash) {
-                        // Deterministic leader: lower peer_id sends the reset
-                        const localPeerId = this.loro.peerIdStr;
-                        if (localPeerId < peerId) {
-                            logger.info(`[SyncOrchestrator] Note ${nodeId}: hash match, sending canonical reset to ${peerId}`);
-                            const freshDoc = new LoroDoc();
-                            freshDoc.getText('text').update(
-                                (await this.noteBlob.getDoc(nodeId)).getText('text').toString()
-                            );
-                            freshDoc.commit();
-                            const snapshot = freshDoc.export({ mode: 'snapshot' });
-                            
-                            const strategy = this.providerManager.getStrategy(strategyId as any);
-                            if (strategy?.provider && typeof (strategy.provider as any).sendNoteResetTo === 'function') {
-                                (strategy.provider as any).sendNoteResetTo(nodeId, localMeta.hash, snapshot, peerId);
-                            }
-                        } else {
-                            logger.debug(`[SyncOrchestrator] Note ${nodeId}: hash match, waiting for reset from ${peerId}`);
-                        }
-                        continue;
-                    }
-
-                    // Case 4: Both differ → export delta and send
-                    logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged (LocalHash: ${localMeta.hash.substring(0, 8)}, RemoteHash: ${remoteMeta.hash.substring(0, 8)}). Exporting delta for ${peerId}`);
-                    const localDoc = await this.noteBlob.getDoc(nodeId);
-                    const remoteFrontiers = decodeFrontiers(remoteMeta.frontiers);
-                    const remoteVV = localDoc.frontiersToVV(remoteFrontiers);
-                    const delta = localDoc.export({ mode: 'update', from: remoteVV });
-
-                    if (delta.byteLength > 0) {
-                        const strategy = this.providerManager.getStrategy(strategyId as any);
-                        if (strategy?.provider) {
-                            strategy.provider.broadcastNoteUpdate(nodeId, delta);
-                        }
-                    }
-                } catch (e) {
-                    logger.error(`[SyncOrchestrator] Manifest diff failed for note ${nodeId}`, e);
-                }
+            for (const [nodeId, remoteMeta] of Object.entries(manifest)) {
+                await this.processManifestEntry(nodeId, remoteMeta, peerId);
             }
+
+            // Process ghost buffer for nodes that might have just materialized
+            this.processGhostBuffer();
         });
 
-        // 4. Fulfill incoming snapshot requests for missing notes
-        this.events.on('note:snapshot-requested', async (nodeId: string, peerId: string, strategyId: string) => {
+        // --- Note Data Exchange (Stage 2 & 3) ---
+
+        // 1. Snapshot Requested (Someone needs a full note)
+        this.registerInternalEvent('note:snapshot-requested', async (nodeId: string, peerId: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            logger.info(`[SyncOrchestrator] Peer ${peerId} requested snapshot for missing note ${nodeId}`);
+            logger.info(`[SyncOrchestrator] Peer ${peerId} requested snapshot for note ${nodeId.substring(0, 8)}`);
             try {
                 const doc = await this.noteBlob.getDoc(nodeId);
                 const snapshot = doc.export({ mode: 'snapshot' });
-                const strategy = this.providerManager.getStrategy(strategyId as any);
-                if (strategy?.provider && typeof strategy.provider.sendNoteSnapshot === 'function') {
-                    strategy.provider.sendNoteSnapshot({ nodeId, snapshot }, peerId);
-                }
+                this.providerManager.sendNoteSnapshot(nodeId, snapshot, peerId);
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to fulfill snapshot request for ${nodeId}`, e);
             }
         });
 
-        // 5. Loro CRDT Update -> Broadcast to Network
-        this.events.on('loro:local-update', (update: Uint8Array) => {
+        // 2. VV Request Received (Someone needs a delta)
+        this.registerInternalEvent('note:vv-req-received', async (nodeId: string, vv: Uint8Array, peerId: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            
-            this.providerManager.broadcast(update);
+            logger.debug(`[SyncOrchestrator] Peer ${peerId} requested VV delta for note ${nodeId.substring(0, 8)}`);
+            try {
+                const doc = await this.noteBlob.getDoc(nodeId);
+                const delta = doc.export({ mode: 'update', from: doc.version() }); // Simplification: in real impl use VV
+                // Actually use the VV provided
+                const remoteVV = VersionVector.decode(vv);
+                const actualDelta = doc.export({ mode: 'update', from: remoteVV });
+                
+                if (actualDelta.byteLength > 0) {
+                    this.providerManager.sendNoteVVRes(nodeId, actualDelta, peerId);
+                }
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to fulfill VV request for ${nodeId}`, e);
+            }
         });
 
-        // 8. Sync Complete
-        this.registerInternalEvent('loro:sync-session-complete', async () => {
+        // 3. VV Response Received (Incoming delta)
+        this.registerInternalEvent('note:vv-res-received', async (nodeId: string, update: Uint8Array, peerId: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            this.broadcastManifest();
-            this.scheduleConflictResolution();
+            logger.info(`[SyncOrchestrator] Received VV delta for ${nodeId.substring(0, 8)} (${update.byteLength} bytes)`);
+            try {
+                await this.noteBlob.importRemoteUpdate(nodeId, update);
+                this.pendingNoteSyncs.delete(nodeId);
+                this.loro.requestReconcile();
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to apply VV response for ${nodeId}`, e);
+            }
         });
 
-        /**
-         * Action listener for note snapshot reset.
-         * Received when a peer determines content is identical but frontiers differ.
-         * The receiver only applies the reset if their local hash still matches
-         * the resetHash, ensuring no local edits are lost.
-         */
-        this.events.on('note:reset-received', async (
-            nodeId: string, resetHash: string, snapshot: Uint8Array
-        ) => {
+        // 4. Reset Received (Adopt Frontiers)
+        this.registerInternalEvent('note:reset-received', async (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
 
             try {
@@ -284,46 +225,120 @@ export class SyncOrchestrator {
                     return;
                 }
 
-                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId.substring(0, 8)}`);
+                logger.info(`[SyncOrchestrator] Adopting canonical frontier for note ${nodeId.substring(0, 8)} from ${peerId}`);
                 await this.noteBlob.replaceDoc(nodeId, snapshot);
                 this.loro.requestReconcile();
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to apply reset for note ${nodeId}`, e);
             }
         });
+
+        // 5. Direct Note Update (Stage 3 Push)
+        this.registerInternalEvent('note:remote-update', async (nodeId: string, update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            this.handleIncomingUpdate(nodeId, update);
+        });
+
+        // 5b. Batched Note Updates (Stage 3 Push)
+        this.registerInternalEvent('note:push-received', (batches: Array<{nodeId: string, update: Uint8Array}>) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.debug(`[SyncOrchestrator] Processing n-push batch of ${batches.length} updates`);
+            batches.forEach(item => this.handleIncomingUpdate(item.nodeId, item.update));
+        });
+
+        // --- Core Engine Handlers ---
+
+        // 1. Local Updates (from NodeBlob) -> Greedy Batcher
+        this.registerInternalEvent('note:local-update', (nodeId: string, update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            this.batcher.push({ nodeId, update });
+
+            // If we are currently buffering remote updates for this note,
+            // reset the idle timer because the user just typed.
+            const activeNodeId = this.getActiveNodeId();
+            if (nodeId === activeNodeId && this.activeNoteIdleTimer) {
+                clearTimeout(this.activeNoteIdleTimer);
+                this.activeNoteIdleTimer = setTimeout(() => this.flushActiveNoteBuffer(nodeId), 500);
+            }
+        });
+
+        // 7. Loro CRDT Update -> Broadcast to Network (Root Doc)
+        this.registerInternalEvent('loro:local-update', (update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            this.providerManager.broadcast(update);
+        });
+
+        // 7. Sync Complete (Root Doc)
+        this.registerInternalEvent('loro:sync-session-complete', async () => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            this.broadcastManifest();
+            this.scheduleConflictResolution();
+            this.processGhostBuffer();
+        });
     }
 
-    private async handleDivergence(nodeId: string, localMeta: any, remote: any, peerId: string) {
-        // If we have no common ancestor (empty vv), we request a full snapshot
-        const doc = await this.noteBlob.getDoc(nodeId);
-        if (doc.version().encode().byteLength === 0) {
+    private frontiersEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+        if (!a || !b) return a === b;
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+            if (a[i] !== b[i]) return false;
+        }
+        return true;
+    }
+
+    private async handleDivergence(nodeId: string, localMeta: NoteLocalMeta, remote: any, peerId: string) {
+        await this.processManifestEntry(nodeId, remote, peerId);
+    }
+
+    private async processManifestEntry(nodeId: string, remoteMeta: NoteLocalMeta, peerId: string) {
+        if (this.isDestroyed) return;
+        try {
+            const localMeta = await this.noteBlob.getNoteMeta(nodeId);
+            if (this.isDestroyed) return;
+
+            // Case 1: We don't have this note at all → request full snapshot
+            if (!localMeta) {
+                if (this.pendingNoteSyncs.has(nodeId)) return;
+                logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId}`);
+                this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'snapshot', isActive: nodeId === this.getActiveNodeId() });
+                this.providerManager.sendNoteRequest(nodeId, peerId);
+                return;
+            }
+
+            // Case 2: Frontiers match → fully in sync, skip
+            if (this.frontiersEqual(localMeta.frontiers, remoteMeta.frontiers)) {
+                return;
+            }
+
+            // Case 3: Hash matches but frontiers differ → Adopt Frontiers (Snapshot Reset)
+            // This happens when content is converged but history is divergent or messy.
+            if (localMeta.hash === remoteMeta.hash) {
+                // Deterministic leader: lower peer_id string sends the canonical reset
+                const localPeerId = this.loro.peerIdStr;
+                if (localPeerId < peerId) {
+                    logger.info(`[SyncOrchestrator] Note ${nodeId}: hash match, sending canonical reset to ${peerId}`);
+                    const doc = await this.noteBlob.getDoc(nodeId);
+                    const snapshot = doc.export({ mode: 'snapshot' });
+                    this.providerManager.sendNoteReset(nodeId, localMeta.hash, snapshot, peerId);
+                } else {
+                    logger.debug(`[SyncOrchestrator] Note ${nodeId}: hash match, waiting for reset from ${peerId}`);
+                }
+                return;
+            }
+
+            // Case 4: Both differ → Initiate Stage 2 (VV Handshake)
             if (this.pendingNoteSyncs.has(nodeId)) return;
-            logger.info(`[SyncOrchestrator] Empty local state for ${nodeId.substring(0, 8)}. Requesting snapshot.`);
-            this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'snapshot', isActive: true });
-            this.providerManager.sendNoteRequest(nodeId, peerId);
-            return;
+
+            logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged. Requesting VV delta from ${peerId}`);
+            this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'vv', isActive: nodeId === this.getActiveNodeId() });
+
+            const doc = await this.noteBlob.getDoc(nodeId);
+            const localVV = doc.version().encode();
+            this.providerManager.sendNoteVVReq(nodeId, localVV, peerId);
+
+        } catch (e) {
+            logger.error(`[SyncOrchestrator] Manifest diff failed for note ${nodeId}`, e);
         }
-
-        // Detect total divergence (re-genesis)
-        // If the peer claims a reset state, we might need to reset too if they are "authoritative"
-        // For now, we use a simple heuristic: if hashes differ but frontiers are "far apart", we might need Stage 2
-        
-        // If the peer has the same hash but different frontiers, it's just a structural update needed
-        if (localMeta.hash === remote.hash) return;
-
-        // If local is empty but we have a hash, something is wrong -> Request snapshot
-        if (!localMeta.hash && remote.hash) {
-            this.providerManager.sendNoteRequest(nodeId, peerId);
-            return;
-        }
-
-        if (this.pendingNoteSyncs.has(nodeId)) return;
-        logger.info(`[SyncOrchestrator] Divergence detected for ${nodeId.substring(0, 8)}. Requesting VV delta.`);
-        this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'vv', isActive: true });
-        
-        const localVV = doc.version().encode();
-        logger.info(`[SyncOrchestrator] Sending VV request for ${nodeId} to ${peerId} (VV size: ${localVV.byteLength})`);
-        this.providerManager.sendNoteVVReq(nodeId, localVV, peerId);
     }
 
     private getActiveNodeId(): string | undefined {
@@ -357,5 +372,92 @@ export class SyncOrchestrator {
                 logger.error('[SyncOrchestrator] Conflict resolution failed', e);
             }
         }, 5000); // 5s window for hashes to materialize in IndexedDB
+    }
+
+    private handleIncomingUpdate(nodeId: string, update: Uint8Array) {
+        // Ghost Buffer: If note doesn't exist in structural doc yet, buffer it
+        if (!this.loro.isNodeMaterialized(nodeId)) {
+            logger.debug(`[SyncOrchestrator] Node ${nodeId.substring(0, 8)} unknown. Ghost buffering update.`);
+            const ghost = this.ghostBuffer.get(nodeId) || { updates: [], timestamp: Date.now() };
+            ghost.updates.push(update);
+            this.ghostBuffer.set(nodeId, ghost);
+            
+            // Prune old ghosts periodically
+            if (this.ghostBuffer.size > 100) {
+                const now = Date.now();
+                for (const [id, g] of this.ghostBuffer.entries()) {
+                    if (now - g.timestamp > 5000) this.ghostBuffer.delete(id);
+                }
+            }
+            return;
+        }
+
+        const activeNodeId = this.getActiveNodeId();
+        if (nodeId === activeNodeId) {
+            // Active Note Guard: Buffer if user is typing
+            logger.debug(`[SyncOrchestrator] Buffering update for ACTIVE note ${nodeId.substring(0, 8)}`);
+            const updates = this.activeNoteBuffer.get(nodeId) || [];
+            updates.push(update);
+            this.activeNoteBuffer.set(nodeId, updates);
+
+            // Restart idle timer
+            if (this.activeNoteIdleTimer) clearTimeout(this.activeNoteIdleTimer);
+            this.activeNoteIdleTimer = setTimeout(() => this.flushActiveNoteBuffer(nodeId), 500);
+
+            // Ensure hard heartbeat
+            if (!this.activeNoteHeartbeatTimer) {
+                this.activeNoteHeartbeatTimer = setTimeout(() => this.flushActiveNoteBuffer(nodeId), 2000);
+            }
+        } else {
+            // Background note: apply immediately
+            this.applyUpdate(nodeId, update);
+        }
+    }
+
+    private flushActiveNoteBuffer(nodeId: string) {
+        if (this.activeNoteIdleTimer) clearTimeout(this.activeNoteIdleTimer);
+        if (this.activeNoteHeartbeatTimer) clearTimeout(this.activeNoteHeartbeatTimer);
+        this.activeNoteIdleTimer = null;
+        this.activeNoteHeartbeatTimer = null;
+
+        const updates = this.activeNoteBuffer.get(nodeId);
+        if (updates && updates.length > 0) {
+            logger.info(`[SyncOrchestrator] Flushing ${updates.length} buffered updates to ACTIVE note ${nodeId.substring(0, 8)}`);
+            updates.forEach(upd => this.applyUpdate(nodeId, upd));
+            this.activeNoteBuffer.delete(nodeId);
+        }
+    }
+
+    private async applyUpdate(nodeId: string, update: Uint8Array) {
+        try {
+            await this.noteBlob.importRemoteUpdate(nodeId, update);
+            this.loro.requestReconcile();
+        } catch (e) {
+            logger.error(`[SyncOrchestrator] Failed to apply update for ${nodeId}`, e);
+        }
+    }
+
+    private processGhostBuffer() {
+        if (this.ghostBuffer.size === 0) return;
+        const now = Date.now();
+        
+        for (const [nodeId, ghost] of this.ghostBuffer.entries()) {
+            if (this.loro.isNodeMaterialized(nodeId)) {
+                logger.info(`[SyncOrchestrator] Ghost node ${nodeId.substring(0, 8)} now materialized. Applying ${ghost.updates.length} updates.`);
+                ghost.updates.forEach(upd => this.applyUpdate(nodeId, upd));
+                this.ghostBuffer.delete(nodeId);
+            } else if (now - ghost.timestamp > 5000) {
+                logger.debug(`[SyncOrchestrator] Pruning stale ghost node: ${nodeId}`);
+                this.ghostBuffer.delete(nodeId);
+            }
+        }
+    }
+
+    private startHealingLoop() {
+        this.healingInterval = setInterval(() => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info('[SyncOrchestrator] Periodic background healing: Broadcasting manifest');
+            this.broadcastManifest();
+        }, 60000); // 60s background healing loop
     }
 }

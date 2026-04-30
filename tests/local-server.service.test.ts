@@ -8,7 +8,7 @@ jest.mock('obsidian', () => ({
     Platform: { isMobile: false },
 }));
 
-import { LocalServerService } from '../src/services/local-server.service';
+import { LocalServerService } from '../src/adapters/network/local-server.service';
 import { randomBytes } from 'crypto';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
 

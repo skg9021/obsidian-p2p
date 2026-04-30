@@ -1,5 +1,5 @@
 import { LoroDoc } from 'loro-crdt';
-import { LoroCore } from '../src/services/loro/loro-core';
+import { LoroCore } from '../src/core/engine/loro-core';
 
 describe('Two-Phase Sync: Content-Level Merge', () => {
     

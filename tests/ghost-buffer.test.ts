@@ -37,6 +37,7 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             getIDByPath: jest.fn(),
             refreshMetadataHash: jest.fn().mockResolvedValue(undefined),
             requestReconcile: jest.fn(),
+            isNodeMaterialized: jest.fn(),
         };
         mockNoteBlob = {
             flushAll: jest.fn().mockResolvedValue(undefined),
@@ -60,6 +61,8 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         };
         mockReconciler = {
             forceApply: jest.fn(),
+            isStable: true,
+            onStabilityChange: jest.fn((cb) => cb()),
         };
         mockConflictResolver = {};
         mockState = {};
@@ -89,8 +92,8 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             { nodeId: nodeId, update: new Uint8Array([1]) },
         ];
         
-        // Mock getNoteMeta to return undefined (unknown node)
-        mockNoteBlob.getNoteMeta.mockResolvedValue(undefined);
+        // Mock isNodeMaterialized to return false (unknown node)
+        mockLoro.isNodeMaterialized.mockReturnValue(false);
 
         const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
         
@@ -106,7 +109,7 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             { nodeId: nodeId, update: new Uint8Array([1]) },
         ];
         
-        mockNoteBlob.getNoteMeta.mockResolvedValueOnce(undefined); // Unknown during push
+        mockLoro.isNodeMaterialized.mockReturnValueOnce(false); // Unknown during push
 
         const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
         const manifestHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:manifest-received')[1];
@@ -114,7 +117,7 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         await pushHandler(batches);
         
         // Now manifest arrives
-        mockNoteBlob.getNoteMeta.mockResolvedValue({ hash: 'local' }); // Now known
+        mockLoro.isNodeMaterialized.mockReturnValue(true); // Now known
         const manifest = {
             [nodeId]: { hash: 'remote', frontiers: new Uint8Array() }
         };
@@ -131,7 +134,7 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             { nodeId: nodeId, update: new Uint8Array([1]) },
         ];
         
-        mockNoteBlob.getNoteMeta.mockResolvedValue(undefined);
+        mockLoro.isNodeMaterialized.mockReturnValue(false);
 
         const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
         const manifestHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:manifest-received')[1];
@@ -142,19 +145,19 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         
         await pushHandler(batches);
         
-        // Advance 6 seconds
+        // Advance time 6 seconds
         jest.setSystemTime(startTime + 6000);
         jest.advanceTimersByTime(6000);
-
-        // Now manifest arrives
-        mockNoteBlob.getNoteMeta.mockResolvedValue({ hash: 'local' });
-        const manifest = {
-            [nodeId]: { hash: 'remote', frontiers: new Uint8Array() }
-        };
-
-        await manifestHandler(manifest, 'peer1');
-
+        
+        // Process while STILL not materialized -> should prune
+        mockLoro.isNodeMaterialized.mockReturnValue(false);
+        orchestrator['processGhostBuffer']();
+        
+        // Even if it materializes now, updates should be gone
+        mockLoro.isNodeMaterialized.mockReturnValue(true);
+        orchestrator['processGhostBuffer']();
+        
         // Should NOT be applied because it was pruned
-        expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalledWith(nodeId, batches[0].update);
+        expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalled();
     });
 });

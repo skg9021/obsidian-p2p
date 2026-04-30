@@ -7,30 +7,33 @@ jest.mock('obsidian', () => ({
     Modal: class {},
     Notice: jest.fn(),
     Platform: { isMobile: false },
+    Events: class {
+        on = jest.fn();
+        off = jest.fn();
+        trigger = jest.fn();
+    }
 }));
 
-import { ProviderManager } from '../src/services/provider-manager.service';
-import { ConnectionStrategy, StrategyId } from '../src/services/strategies/connection-strategy.interface';
-import { PeerInfo } from '../src/services/p2p-types';
-import * as Y from 'yjs';
-// @ts-ignore
-import * as awarenessProtocol from 'y-protocols/awareness';
+import { ProviderManager } from '../src/core/engine/provider-manager.service';
+import { ConnectionStrategy, StrategyId } from '../src/core/interfaces/connection-strategy.interface';
+import { PeerInfo, SignalingStatus } from '../src/core/interfaces/p2p-types';
+import { Events } from 'obsidian';
 
 class MockStrategy implements ConnectionStrategy {
     id: StrategyId;
     name: string;
     peers: PeerInfo[] = [];
     peerCallback: ((peers: PeerInfo[]) => void) | null = null;
+    statusCallback: ((status: any) => void) | null = null;
     connected: boolean = false;
     underlyingProvider: any = {};
-    onStatusChanged = jest.fn();
 
     constructor(id: string, name: string) {
         this.id = id;
         this.name = name;
     }
 
-    initialize(doc: Y.Doc, awareness: any): void { }
+    initialize(core: any, ephemeral: any): void { }
 
     async connect(roomName: string, settings: any): Promise<void> {
         this.connected = true;
@@ -46,6 +49,10 @@ class MockStrategy implements ConnectionStrategy {
         return this.connected;
     }
 
+    getSignalingStatus(): SignalingStatus {
+        return 'connected';
+    }
+
     getPeers(): PeerInfo[] {
         return this.peers;
     }
@@ -53,6 +60,12 @@ class MockStrategy implements ConnectionStrategy {
     onPeerUpdate(callback: (peers: PeerInfo[]) => void): void {
         this.peerCallback = callback;
     }
+
+    onStatusChanged(callback: (status: any) => void): void {
+        this.statusCallback = callback;
+    }
+
+    onSignalingStatusChanged(callback: (status: SignalingStatus) => void): void { }
 
     getUnderlyingProvider(): any {
         return this.underlyingProvider;
@@ -71,9 +84,11 @@ describe('ProviderManager', () => {
     let manager: ProviderManager;
     let mqttStrategy: MockStrategy;
     let localStrategy: MockStrategy;
+    let mockEvents: Events;
 
     beforeEach(() => {
-        manager = new ProviderManager();
+        mockEvents = new Events();
+        manager = new ProviderManager(mockEvents);
         mqttStrategy = new MockStrategy('mqtt', 'MQTT Strategy');
         localStrategy = new MockStrategy('local', 'Local Strategy');
 
@@ -106,32 +121,32 @@ describe('ProviderManager', () => {
     });
 
     test('should aggregate peers correctly - single source', () => {
-        const p1: PeerInfo = { clientId: 1, name: 'User1', source: 'internet' };
+        const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
 
         mqttStrategy.emitPeers([p1]);
 
         const peers = manager.getPeers();
         expect(peers.length).toBe(1);
-        expect(peers[0].clientId).toBe(1);
+        expect(peers[0].id).toBe('1');
         expect(peers[0].source).toBe('internet');
     });
 
     test('should aggregate peers correctly - both sources', () => {
-        const p1_mqtt: PeerInfo = { clientId: 1, name: 'User1', source: 'internet' }; // source here is ignored by manager aggregation logic
-        const p1_local: PeerInfo = { clientId: 1, name: 'User1', source: 'local' };
+        const p1_mqtt: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
+        const p1_local: PeerInfo = { id: '1', name: 'User1', source: 'local' };
 
         mqttStrategy.emitPeers([p1_mqtt]);
         localStrategy.emitPeers([p1_local]);
 
         const peers = manager.getPeers();
         expect(peers.length).toBe(1);
-        expect(peers[0].clientId).toBe(1);
+        expect(peers[0].id).toBe('1');
         expect(peers[0].source).toBe('both');
     });
 
     test('should handle distinct peers', () => {
-        const p1: PeerInfo = { clientId: 1, name: 'User1', source: 'internet' };
-        const p2: PeerInfo = { clientId: 2, name: 'User2', source: 'local' };
+        const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
+        const p2: PeerInfo = { id: '2', name: 'User2', source: 'local' };
 
         mqttStrategy.emitPeers([p1]);
         localStrategy.emitPeers([p2]);
@@ -139,8 +154,8 @@ describe('ProviderManager', () => {
         const peers = manager.getPeers();
         expect(peers.length).toBe(2);
 
-        const u1 = peers.find(p => p.clientId === 1);
-        const u2 = peers.find(p => p.clientId === 2);
+        const u1 = peers.find(p => p.id === '1');
+        const u2 = peers.find(p => p.id === '2');
 
         expect(u1).toBeDefined();
         expect(u1?.source).toBe('internet');
@@ -151,14 +166,14 @@ describe('ProviderManager', () => {
 
     test('should emit update event', () => {
         const callback = jest.fn();
-        manager.onPeersUpdated = callback;
+        manager.onPeersUpdated(callback);
 
-        const p1: PeerInfo = { clientId: 1, name: 'User1', source: 'internet' };
+        const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
         mqttStrategy.emitPeers([p1]);
 
         expect(callback).toHaveBeenCalled();
         expect(callback).toHaveBeenCalledWith(expect.arrayContaining([
-            expect.objectContaining({ clientId: 1 })
+            expect.objectContaining({ id: '1' })
         ]));
     });
 });

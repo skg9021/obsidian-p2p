@@ -37,6 +37,7 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
             getIDByPath: jest.fn(),
             refreshMetadataHash: jest.fn().mockResolvedValue(undefined),
             requestReconcile: jest.fn(),
+            isNodeMaterialized: jest.fn().mockReturnValue(true),
         };
         mockNoteBlob = {
             flushAll: jest.fn().mockResolvedValue(undefined),
@@ -92,7 +93,7 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
         await handler(batches);
 
         expect(mockNoteBlob.importRemoteUpdate).toHaveBeenCalledWith('node1', batches[0].update);
-        expect(mockReconciler.forceApply).toHaveBeenCalledWith('node1');
+        expect(mockLoro.requestReconcile).toHaveBeenCalled();
     });
 
     it('should buffer n-push for active note while user is typing', async () => {

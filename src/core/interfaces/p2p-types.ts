@@ -53,6 +53,13 @@ export interface NoteUpdatePayload {
 }
 
 /**
+ * Payload for n-push message carrying a batch of updates.
+ */
+export interface NotePushPayload {
+    batches: Array<{nodeId: string, update: Uint8Array}>;
+}
+
+/**
  * Payload for n-reset message Used to converge frontiers when content
  * is identical but histories differ.
  */

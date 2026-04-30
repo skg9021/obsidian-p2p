@@ -189,7 +189,7 @@ export class LoroSyncableDocument implements ISyncableDocument {
     }
 
     public getAllRegistryNodeIds(): string[] {
-        return this.core.vaultRegistry.keys();
+        return Array.from(this.core.vaultRegistry.keys());
     }
 
     public findNodeByFilename(filename: string, parentId?: string): string | undefined {

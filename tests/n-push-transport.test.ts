@@ -152,7 +152,7 @@ describe('LoroProvider', () => {
             { nodeId: 'node1', update: new Uint8Array([1, 2, 3]) },
             { nodeId: 'node2', update: new Uint8Array([4, 5, 6]) },
         ];
-        const encoded = encode(batches);
+        const encoded = encode({ batches });
 
         getActions['n-push'](encoded, 'peer1');
 

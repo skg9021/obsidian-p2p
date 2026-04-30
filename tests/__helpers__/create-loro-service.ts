@@ -1,57 +1,126 @@
-import { LoroCore } from '../../src/services/loro/loro-core';
-import { TreeIndexService } from '../../src/services/loro/tree-index.service';
-import { ConflictResolver } from '../../src/services/loro/conflict-resolver';
-import { VaultSyncService } from '../../src/services/loro/vault-sync.service';
-import { PresenceService } from '../../src/services/loro/presence.service';
-import { HistoryService } from '../../src/services/loro/history.service';
-import { LoroService } from '../../src/services/loro.service';
-import { P2PSettings, DEFAULT_SETTINGS } from '../../src/settings-types';
+import { Events } from 'obsidian';
+import { LoroService } from '../../src/core/engine/loro.service';
+import { LoroCore } from '../../src/core/engine/loro-core';
+import { VaultReconciler } from '../../src/core/reconciler/vault-reconciler.service';
+import { ConflictResolver } from '../../src/core/engine/conflict-resolver';
+import { PresenceService } from '../../src/core/engine/presence.service';
+import { HistoryService } from '../../src/core/engine/history.service';
+import { ReconciliationState } from '../../src/core/reconciler/reconciliation-state';
+import { VaultFilter } from '../../src/core/reconciler/vault-filter';
+import { NoteBlobService } from '../../src/core/engine/note-blob.service';
+import { LoroSyncableDocument } from '../../src/adapters/obsidian/loro-syncable-document';
+import { DEFAULT_SETTINGS } from '../../src/settings-types';
 
 /**
- * Creates a fully-wired LoroService instance for testing.
- * Initializes LoroCore with real loro-crdt WASM (no mocks).
- *
- * @param app Mock Obsidian App instance
+ * Creates a fully initialized LoroService and its dependencies for testing.
+ * @param app Mock or real Obsidian App
  * @param settingsOverrides Partial settings to override defaults
- * @returns Initialized LoroService ready for test use
  */
-export async function createTestLoroService(
-    app: any,
-    settingsOverrides: Partial<typeof DEFAULT_SETTINGS> = {}
-): Promise<{ service: LoroService, core: LoroCore }> {
+export async function createTestLoroService(app: any, settingsOverrides: any = {}, vaultId?: string) {
+    // Mock localStorage for Peer ID management in Node/Jest environment
+    if (typeof localStorage === 'undefined') {
+        const mockStorage = new Map<string, string>();
+        (global as any).localStorage = {
+            getItem: (key: string) => mockStorage.get(key) || null,
+            setItem: (key: string, value: string) => mockStorage.set(key, value),
+            removeItem: (key: string) => mockStorage.delete(key),
+            clear: () => mockStorage.clear(),
+        };
+    }
+
+    if (vaultId) {
+        const { LoroIdentityManager } = require('../../src/core/engine/loro-identity-manager');
+        LoroIdentityManager.setVaultId(vaultId);
+    }
+
     const settings = { ...DEFAULT_SETTINGS, ...settingsOverrides };
-    const events = { trigger: jest.fn(), on: jest.fn() } as any;
+    const events = new Events();
+    const loroCore = new LoroCore();
+    
+    // Mock Blob Storage for testing
+    const mockBlobStorage: any = {
+        initialize: jest.fn().mockResolvedValue(undefined),
+        get: jest.fn().mockResolvedValue(undefined),
+        put: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockResolvedValue(undefined),
+        clear: jest.fn().mockResolvedValue(undefined),
+        destroy: jest.fn().mockResolvedValue(undefined),
+        getNoteMeta: jest.fn().mockResolvedValue(undefined),
+        putNoteMeta: jest.fn().mockResolvedValue(undefined),
+        getAllNoteMeta: jest.fn().mockResolvedValue(new Map()),
+        deleteNoteMeta: jest.fn().mockResolvedValue(undefined),
+        getMapping: jest.fn().mockResolvedValue(undefined),
+        putMapping: jest.fn().mockResolvedValue(undefined),
+        deleteMapping: jest.fn().mockResolvedValue(undefined),
+        getAllMappings: jest.fn().mockResolvedValue(new Map()),
+    };
+
     const plugin = { 
         manifest: { dir: '.obsidian/plugins/test' }, 
-        addStatusBarItem: () => ({ setText: () => {}, remove: () => {} }) 
+        addStatusBarItem: () => ({ setText: () => {}, remove: () => {} }),
+        saveSettings: jest.fn().mockResolvedValue(undefined)
     } as any;
 
-    const core = new LoroCore();
-    const loro = await import('loro-crdt');
-    await core.initialize(loro);
+    const noteBlob = new NoteBlobService(app, settings, events, mockBlobStorage);
+    const reconciliationState = new ReconciliationState(noteBlob);
+    const filter = new VaultFilter();
+    const doc = new LoroSyncableDocument(loroCore, noteBlob);
+    
+    // Mock FileSystem and Watcher
+    const mockFs: any = {
+        read: jest.fn(),
+        write: jest.fn(),
+        delete: jest.fn(),
+        exists: jest.fn(),
+        mkdir: jest.fn(),
+        list: jest.fn(),
+        stat: jest.fn()
+    };
+    
+    const mockWatcher: any = {
+        onEvent: jest.fn(),
+        start: jest.fn(),
+        stop: jest.fn(),
+        ignoreNext: jest.fn(),
+        destroy: jest.fn()
+    };
 
-    const mockNoteBlob = {
-        getDoc: jest.fn(),
-        getVV: jest.fn().mockResolvedValue(new Uint8Array()),
-        computeHash: jest.fn().mockResolvedValue('mock-hash'),
-        storeExternalSnapshot: jest.fn(),
-        importRemoteUpdate: jest.fn(),
-        getStoredSnapshot: jest.fn(),
-        getNoteMeta: jest.fn(),
-        setMainPeerId: jest.fn(),
-        initialize: jest.fn(),
-        flushAll: jest.fn(),
-        destroy: jest.fn(),
-    } as any;
+    const reconciler = new VaultReconciler(app, mockFs, doc, reconciliationState, filter, mockWatcher);
+    const presence = new PresenceService(loroCore);
+    const history = new HistoryService(loroCore, presence);
+    const conflict = new ConflictResolver(loroCore, settings, noteBlob, reconciliationState);
 
-    const index = new TreeIndexService(core, settings);
-    const conflict = new ConflictResolver(core, settings, mockNoteBlob);
-    const sync = new VaultSyncService(app, plugin, settings, core, index, mockNoteBlob);
-    const presence = new PresenceService(core);
-    const history = new HistoryService(core, presence);
+    const service = new LoroService(
+        app,
+        plugin,
+        settings,
+        events,
+        loroCore,
+        reconciler,
+        conflict,
+        presence,
+        history
+    );
 
-    const service = new LoroService(app, plugin, settings, events, core, index, sync, conflict, presence, history);
+    // Initialize WASM and sub-services
+    const loro = require('loro-crdt');
     await service.initializeSubServices(loro);
 
-    return { service, core };
+    // Initialize what can be initialized without real WASM in some environments,
+    // though in these tests we assume 'loro-crdt' is available via jest-environment.
+    await reconciliationState.initialize();
+
+    return {
+        service, // legacy name compat
+        core: loroCore, // legacy name compat
+        loroService: service,
+        loroCore,
+        reconciler,
+        presence,
+        history,
+        conflict,
+        noteBlob,
+        reconciliationState,
+        events
+    };
 }

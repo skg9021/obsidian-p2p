@@ -136,12 +136,6 @@ export class LoroCore implements ILoroCore {
         return `${counter}@${peer}`;
     }
 
-    /**
-     * Performs a clean shutdown of the ephemeral store and releases Loro resources.
-     */
-    destroy() {
-        if (this.ephemeral) this.ephemeral.destroy();
-    }
 
     /**
      * Factory Reset: Destroys the current Loro document and initializes a fresh one.
@@ -220,5 +214,20 @@ export class LoroCore implements ILoroCore {
         return allNodes
             .filter((n: any) => n && n.id && !n.isDeleted() && LoroCore.stringifyID(n.id) !== '[NONE]')
             .map((n: any) => LoroCore.stringifyID(n.id));
+    }
+    /**
+     * Releases WASM resources and cleans up subscriptions.
+     */
+    public destroy(): void {
+        if (this.ephemeral) {
+            this.ephemeral.destroy();
+        }
+        if (this.doc) {
+            try {
+                this.doc.free();
+            } catch (e) {
+                // Already freed or not applicable
+            }
+        }
     }
 }

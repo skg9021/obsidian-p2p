@@ -71,3 +71,9 @@ export class Setting {
     addTextArea(cb: any): this { cb({ setValue: () => { }, inputEl: { style: {} }, onChange: () => { } }); return this; }
     addToggle(cb: any): this { cb({ setValue: () => ({ onChange: () => { } }) }); return this; }
 }
+
+export class Events {
+    on(name: string, callback: (...data: any[]) => any, ctx?: any): any { return this; }
+    off(name: string, callback: (...data: any[]) => any): any { return this; }
+    trigger(name: string, ...data: any[]): void { }
+}

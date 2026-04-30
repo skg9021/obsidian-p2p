@@ -1,4 +1,4 @@
-import { WebrtcService } from '../src/services/webrtc.service';
+import { WebrtcService } from '../src/adapters/network/webrtc.service';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
 
 // Mock obsidian classes

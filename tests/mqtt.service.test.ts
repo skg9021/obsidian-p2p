@@ -8,7 +8,7 @@ jest.mock('obsidian', () => ({
     Notice: jest.fn(),
 }));
 
-import { MqttService } from '../src/services/mqtt.service';
+import { MqttService } from '../src/adapters/network/mqtt.service';
 import { P2PSettings, DEFAULT_SETTINGS } from '../src/settings';
 import * as mqtt from 'mqtt';
 

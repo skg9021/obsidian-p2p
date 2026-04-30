@@ -264,19 +264,6 @@ export class LoroService {
         }
     }
 
-    /**
-     * Performs a clean shutdown of all internal Loro handles.
-     */
-    destroy() {
-        if (this.unsubscribe) {
-            this.unsubscribe();
-            this.unsubscribe = undefined;
-        }
-        this.pendingReconcile = null;
-        this.reconcileQueued = false;
-        this.flushRegistry();
-        this.core.destroy();
-    }
 
     // History
 
@@ -306,6 +293,15 @@ export class LoroService {
     /** Retrieves a Loro Node ID based on a vault path. */
     public getIDByPath(path: string) { 
         return (this.reconciler as any).state.getIdByPath(path); 
+    }
+
+    /**
+     * Checks if a node ID exists and is materialized in the structural CRDT.
+     */
+    public isNodeMaterialized(nodeId: string): boolean {
+        if (!this.tree) return false;
+        // Check if node exists in registry and has metadata (materialized)
+        return this.vaultRegistry.get(nodeId) !== undefined;
     }
 
     /**
@@ -466,5 +462,23 @@ export class LoroService {
      */
     dumpTree() {
         return this.core.dumpTree();
+    }
+    /**
+     * Releases all sync engine resources.
+     */
+    public async destroy(): Promise<void> {
+        if (this.unsubscribe) {
+            this.unsubscribe();
+            this.unsubscribe = undefined;
+        }
+        this.pendingReconcile = null;
+        this.reconcileQueued = false;
+        
+        await this.flushRegistry();
+        await this.reconciler.destroy();
+        this.core.destroy();
+        this.initialized = false;
+        
+        logger.info('[LoroService] Destroyed');
     }
 }
