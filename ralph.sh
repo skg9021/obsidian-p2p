@@ -3,7 +3,7 @@
 PHASE_DIR=$1
 MAX_TASKS=${2:-20}
 ITERATION=0
-MODEL="gemini-3-flash"
+MODEL="gemini-3-flash-preview"
 
 if [ -z "$PHASE_DIR" ]; then
     echo "Usage: ./ralph.sh <phase_dir> [max_tasks]"
@@ -35,7 +35,10 @@ while [ $ITERATION -lt $MAX_TASKS ]; do
     TASK_ID=$(echo "$TASK_JSON" | jq -r '.id')
     TASK_NAME=$(echo "$TASK_JSON" | jq -r '.name')
     TASK_SPEC=$(echo "$TASK_JSON" | jq -r '.spec')
-    BRANCH_NAME="task/issue-$TASK_ID"
+    
+    # Create a meaningful branch name slug
+    TASK_SLUG=$(echo "$TASK_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//')
+    BRANCH_NAME="task/issue-$TASK_ID-$TASK_SLUG"
 
     echo "------------------------------------------------"
     echo "🎯 NEXT TASK: [#$TASK_ID] $TASK_NAME"
