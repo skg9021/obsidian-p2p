@@ -5,6 +5,8 @@ import { logger } from './logger.service';
 import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState, IDestroyable } from '../interfaces';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 import { ConflictResolver } from './conflict-resolver';
+import { GreedyBatcher } from '../../utils/greedy-batcher';
+import { DEV_CONFIG } from '../../dev-config';
 
 /**
  * The 'Glue' class that orchestrates synchronization events between
@@ -14,6 +16,28 @@ export class SyncOrchestrator implements IDestroyable {
     private isDestroyed = false;
     private eventRefs: EventRef[] = [];
     private internalHandlers: Map<string, (...args: any[]) => void> = new Map();
+    private noteBatcher: GreedyBatcher<{ nodeId: string, update: Uint8Array }>;
+
+    /** Buffers incoming remote updates for the active note to prevent cursor jumping. */
+    private remoteBuffer: Map<string, {
+        updates: Uint8Array[],
+        firstReceived: number
+    }> = new Map();
+    
+    /** Tracks the last time the user made a local edit to a specific note. */
+    private lastLocalEdit: Map<string, number> = new Map();
+    
+    /** Timer handle for checking the idle state of the active note. */
+    private activeNoteIdleTimer: any = null;
+
+    /**
+     * Temporary buffer for note updates whose NodeID is not yet known to the structural root.
+     * These "ghost" updates are held for up to 5 seconds.
+     */
+    private ghostBuffer: Map<string, {
+        updates: Uint8Array[],
+        timestamp: number
+    }> = new Map();
 
     constructor(
         private app: App,
@@ -26,7 +50,10 @@ export class SyncOrchestrator implements IDestroyable {
         private conflictResolver: ConflictResolver,
         private state: ReconciliationState
     ) {
-        // Lightweight constructor
+        this.noteBatcher = new GreedyBatcher((batch) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            this.providerManager.broadcastNotePush(batch);
+        }, DEV_CONFIG.network.greedyBatcherTimeMs);
     }
 
     /** Tracks outstanding note-level synchronization requests to prevent duplicates and enable timeout recovery. */
@@ -39,6 +66,7 @@ export class SyncOrchestrator implements IDestroyable {
 
     private watchdogInterval: any = null;
     private conflictTimer: any = null;
+    private healingInterval: any = null;
 
     public initialize() {
         this.setupEventListeners();
@@ -67,12 +95,15 @@ export class SyncOrchestrator implements IDestroyable {
         }
 
         this.startWatchdog();
+        this.startHealingLoop();
     }
 
     public destroy(): void {
         this.isDestroyed = true;
         if (this.conflictTimer) clearTimeout(this.conflictTimer);
         if (this.watchdogInterval) clearInterval(this.watchdogInterval);
+        if (this.healingInterval) clearInterval(this.healingInterval);
+        this.noteBatcher.dispose();
         
         // Clean up Obsidian event listeners
         this.eventRefs.forEach(ref => this.app.workspace.offref(ref));
@@ -91,6 +122,7 @@ export class SyncOrchestrator implements IDestroyable {
             const now = Date.now();
             const activeNodeId = this.getActiveNodeId();
 
+            // 1. Prune pending syncs
             for (const [nodeId, sync] of this.pendingNoteSyncs) {
                 sync.isActive = nodeId === activeNodeId;
                 const timeout = sync.isActive ? 10000 : 60000;
@@ -100,7 +132,25 @@ export class SyncOrchestrator implements IDestroyable {
                     this.pendingNoteSyncs.delete(nodeId);
                 }
             }
+
+            // 2. Prune ghost buffer (5s TTL)
+            for (const [nodeId, ghost] of this.ghostBuffer) {
+                if ((now - ghost.timestamp) > 5000) {
+                    logger.debug(`[SyncOrchestrator] Pruning expired ghost updates for ${nodeId.substring(0, 8)}`);
+                    this.ghostBuffer.delete(nodeId);
+                }
+            }
         }, 5000);
+    }
+
+    private startHealingLoop() {
+        if (this.healingInterval) clearInterval(this.healingInterval);
+        
+        this.healingInterval = setInterval(() => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info('[SyncOrchestrator] Triggering periodic healing manifest broadcast');
+            this.broadcastManifest();
+        }, DEV_CONFIG.network.healingIntervalMs);
     }
 
     private registerInternalEvent(name: string, handler: (...args: any[]) => void) {
@@ -115,6 +165,11 @@ export class SyncOrchestrator implements IDestroyable {
             if (!manifest) return;
             
             for (const [nodeId, remote] of Object.entries(manifest) as [string, any][]) {
+                // If we have ghost updates for this note, they are no longer ghosts!
+                if (this.ghostBuffer.has(nodeId)) {
+                    await this.flushGhostUpdates(nodeId);
+                }
+
                 const localMeta = await this.noteBlob.getNoteMeta(nodeId);
                 if (!localMeta) continue; // Peer has a node we don't know about (wait for root CRDT)
 
@@ -195,6 +250,43 @@ export class SyncOrchestrator implements IDestroyable {
             this.providerManager.broadcast(update);
         });
 
+        // 7b. Note Local Update (Real-time Push)
+        this.registerInternalEvent('note:local-update', (nodeId: string, update: Uint8Array) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            
+            // Track local edit time for smoothness logic
+            this.lastLocalEdit.set(nodeId, Date.now());
+            this.scheduleActiveNoteCheck();
+
+            this.noteBatcher.push({ nodeId, update });
+        });
+
+        // 7c. Note Push Received (Remote)
+        this.registerInternalEvent('note:push-received', async (batches: Array<{ nodeId: string, update: Uint8Array }>) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            
+            const activeNodeId = this.getActiveNodeId();
+            
+            for (const batch of batches) {
+                // First check if we even know this note
+                const meta = await this.noteBlob.getNoteMeta(batch.nodeId);
+                if (!meta) {
+                    this.bufferGhostUpdate(batch.nodeId, batch.update);
+                    continue;
+                }
+
+                if (batch.nodeId === activeNodeId) {
+                    // Active note - buffer it
+                    this.bufferRemoteUpdate(batch.nodeId, batch.update);
+                } else {
+                    // Background note - apply immediately
+                    await this.applyRemoteUpdate(batch.nodeId, batch.update);
+                }
+            }
+            
+            this.scheduleActiveNoteCheck();
+        });
+
         // 8. Sync Complete
         this.registerInternalEvent('loro:sync-session-complete', async () => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
@@ -269,6 +361,101 @@ export class SyncOrchestrator implements IDestroyable {
             this.providerManager.broadcastNoteManifest(manifest);
         } catch (e) {
             logger.error('[SyncOrchestrator] Failed to broadcast manifest', e);
+        }
+    }
+
+    private bufferGhostUpdate(nodeId: string, update: Uint8Array) {
+        let entry = this.ghostBuffer.get(nodeId);
+        if (!entry) {
+            entry = { updates: [], timestamp: Date.now() };
+            this.ghostBuffer.set(nodeId, entry);
+        }
+        entry.updates.push(update);
+    }
+
+    private async flushGhostUpdates(nodeId: string) {
+        const ghost = this.ghostBuffer.get(nodeId);
+        if (!ghost) return;
+        
+        logger.info(`[SyncOrchestrator] Reconciling ${ghost.updates.length} ghost updates for ${nodeId.substring(0, 8)}`);
+        
+        const activeNodeId = this.getActiveNodeId();
+        if (nodeId === activeNodeId) {
+            for (const update of ghost.updates) {
+                this.bufferRemoteUpdate(nodeId, update);
+            }
+        } else {
+            for (const update of ghost.updates) {
+                await this.applyRemoteUpdate(nodeId, update);
+            }
+        }
+        
+        this.ghostBuffer.delete(nodeId);
+    }
+
+    private bufferRemoteUpdate(nodeId: string, update: Uint8Array) {
+        let entry = this.remoteBuffer.get(nodeId);
+        if (!entry) {
+            entry = { updates: [], firstReceived: Date.now() };
+            this.remoteBuffer.set(nodeId, entry);
+        }
+        entry.updates.push(update);
+    }
+
+    private async applyRemoteUpdate(nodeId: string, update: Uint8Array) {
+        try {
+            await this.noteBlob.importRemoteUpdate(nodeId, update);
+            await this.loro.refreshMetadataHash(nodeId);
+            this.reconciler.forceApply(nodeId);
+            this.loro.requestReconcile();
+        } catch (e) {
+            logger.error(`[SyncOrchestrator] SmoothSync: Failed to apply remote update for ${nodeId}`, e);
+        }
+    }
+
+    private scheduleActiveNoteCheck() {
+        if (this.activeNoteIdleTimer) return;
+        
+        this.activeNoteIdleTimer = setTimeout(() => {
+            this.activeNoteIdleTimer = null;
+            this.checkSmoothnessConvergence();
+        }, 100);
+    }
+
+    private async checkSmoothnessConvergence() {
+        if (this.isDestroyed || this.remoteBuffer.size === 0) return;
+        
+        const now = Date.now();
+        const activeNodeId = this.getActiveNodeId();
+        
+        for (const [nodeId, buffer] of this.remoteBuffer.entries()) {
+            const lastEdit = this.lastLocalEdit.get(nodeId) || 0;
+            const idleTime = now - lastEdit;
+            const timeSinceFirstUpdate = now - buffer.firstReceived;
+            
+            // CONVERGENCE RULES:
+            // 1. If not active note, apply immediately (safety net)
+            // 2. If idle for > 500ms, apply
+            // 3. If first buffered update is > 2000ms old, force apply (heartbeat)
+            
+            const isIdle = idleTime > 500;
+            const isHeartbeat = timeSinceFirstUpdate > 2000;
+            const isNotActive = nodeId !== activeNodeId;
+            
+            if (isIdle || isHeartbeat || isNotActive) {
+                logger.info(`[SyncOrchestrator] SmoothSync: Applying ${buffer.updates.length} buffered updates for ${nodeId.substring(0, 8)} (Idle: ${isIdle}, Heart: ${isHeartbeat})`);
+                
+                // Apply all buffered updates in order
+                for (const update of buffer.updates) {
+                    await this.applyRemoteUpdate(nodeId, update);
+                }
+                
+                this.remoteBuffer.delete(nodeId);
+            }
+        }
+        
+        if (this.remoteBuffer.size > 0) {
+            this.scheduleActiveNoteCheck();
         }
     }
 

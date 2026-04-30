@@ -43,6 +43,10 @@ export const DEV_CONFIG = {
     updateBufferFlushThresholdBytes: 50 * 1024,
     /** Default sync delta frequency (ms) for batching outgoing updates. */
     defaultSyncDeltaFrequencyMs: 1000,
+    /** Greedy batcher window (ms) for real-time note pushes. */
+    greedyBatcherTimeMs: 300,
+    /** Periodic healing loop interval (ms) for manifest comparison. */
+    healingIntervalMs: 60000,
     /** Presence heartbeat interval (ms). */
     presenceHeartbeatMs: 10000,
   },

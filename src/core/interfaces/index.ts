@@ -122,6 +122,8 @@ export interface IProviderManager {
     broadcast(data: Uint8Array): void;
     /** Broadcasts a specific note's content update to all peers. */
     broadcastNoteUpdate(nodeId: string, update: Uint8Array): void;
+    /** Broadcasts a batch of note content updates to all peers. */
+    broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>): void;
     /** Registers a callback for when the set of active peers changes. */
     onPeersUpdated(cb: (peers: PeerInfo[]) => void): void;
     /** Returns the current list of discovered peers. */

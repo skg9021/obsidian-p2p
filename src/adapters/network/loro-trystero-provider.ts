@@ -77,8 +77,10 @@ export class LoroProvider {
     private sendVVRes: any;
     /** Trystero action to request a note-specific VersionVector-based delta. */
     public sendNoteVVReq!: (nodeId: string, vv: Uint8Array, peerId: string) => void;
-    /** Trystero action to respond with a note-specific VersionVector-based delta. */
+    /** Trystero action to respond with a note-specific VersionVector-based delta (fallback response). */
     public sendNoteVVRes!: (nodeId: string, update: Uint8Array, peerId: string) => void;
+    /** Trystero action to send a batch of note updates (Real-time Push). */
+    private sendNotePush: any;
 
     /** Tracks the latest known VersionVector of each peer to optimize outgoing updates. */
     private peerFrontiers: Map<string, Uint8Array> = new Map();
@@ -94,6 +96,8 @@ export class LoroProvider {
 
     /** Registered callback for multiplexed note updates. */
     private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
+    /** Registered callback for real-time pushed batches. */
+    private onNotePushCallback: ((batches: Array<{nodeId: string, update: Uint8Array}>) => void) | null = null;
     /** Callback for when a remote peer requests a missing note snapshot. */
     private onNoteRequestCallback: ((nodeId: string, peerId: string) => void) | null = null;
     /** Callback for when a remote manifest is received. */
@@ -315,6 +319,22 @@ export class LoroProvider {
         }
     }
 
+    private handleNotePush(data: Uint8Array, peerId: string) {
+        if (this.isDestroyed || !this.onNotePushCallback) return;
+        try {
+            const batches = decode(data) as Array<{nodeId: string, update: Uint8Array}>;
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-push] RECEIVED from ${peerId}:`, {
+                    count: batches.length,
+                    notes: batches.map(b => b.nodeId)
+                });
+            }
+            this.onNotePushCallback(batches);
+        } catch (e) {
+            logger.error(`[LoroProvider] handleNotePush failed for ${peerId}`, e);
+        }
+    }
+
     private handleNoteRequest(nodeId: string, peerId: string) {
         if (this.isDestroyed || !this.onNoteRequestCallback) return;
         this.onNoteRequestCallback(nodeId, peerId);
@@ -443,6 +463,7 @@ export class LoroProvider {
         const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
         const [sendNoteVVReq, getNoteVVReq] = this.room.makeAction('n-vv-req');
         const [sendNoteVVRes, getNoteVVRes] = this.room.makeAction('n-vv-res');
+        const [sendNotePush, getNotePush] = this.room.makeAction('n-push');
 
         this.sendUpdate = sendUpdate;
         this.sendSnapshot = sendSnapshot;
@@ -468,6 +489,16 @@ export class LoroProvider {
             }
             const encoded = encode(payload);
             sendNoteUpdate(encoded, peerId);
+        };
+        this.sendNotePush = (batches: any, peerId?: string) => {
+            if (this.options.enableDebugLogs) {
+                logger.debug(`[LoroProvider] [n-push] SENDING to ${peerId || "all"}:`, {
+                    count: batches.length,
+                    notes: batches.map((b: any) => b.nodeId)
+                });
+            }
+            const encoded = encode(batches);
+            sendNotePush(encoded, peerId);
         };
         this.sendNoteRequest = (nodeId: string, peerId: string) => {
             this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
@@ -506,6 +537,7 @@ export class LoroProvider {
             try { this.handlePresence(decode(data), peerId); } catch(e) { logger.error('Loro: Presence decode fail', e); }
         });
         getNoteUpdate((data: any, peerId: string) => this.handleNoteUpdate(data, peerId));
+        getNotePush((data: any, peerId: string) => this.handleNotePush(data, peerId));
         getNoteRequest((data: any, peerId: string) => {
             try { this.handleNoteRequest(decode(data) as string, peerId); } catch(e) { logger.error('Loro: NoteReq decode fail', e); }
         });
@@ -812,9 +844,11 @@ export class LoroProvider {
      * Note sync is bypassed through the main document for granular control over large vaults.
      */
     public setNoteSyncCallbacks(
-        onUpdate: (nodeId: string, update: Uint8Array) => void
+        onUpdate: (nodeId: string, update: Uint8Array) => void,
+        onPush: (batches: Array<{nodeId: string, update: Uint8Array}>) => void
     ) {
         this.onNoteUpdateCallback = onUpdate;
+        this.onNotePushCallback = onPush;
     }
 
     public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
@@ -849,12 +883,18 @@ export class LoroProvider {
         this.onNoteVVResponseCallback = cb;
     }
 
-    /**
-     * Broadcasts an incremental update for a specific note.
-     */
     public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
         if (this.isDestroyed) return;
         this.sendNoteUpdate({ nodeId, update });
+    }
+
+    /**
+     * Broadcasts a batch of note updates to all peers.
+     * @param batches Array of {nodeId, update} pairs.
+     */
+    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {
+        if (this.isDestroyed || batches.length === 0) return;
+        this.sendNotePush(batches);
     }
 
     /**
