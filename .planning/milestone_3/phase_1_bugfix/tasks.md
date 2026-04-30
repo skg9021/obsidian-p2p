@@ -1,6 +1,6 @@
 # Phase 6: Real-time Collaborative Sync Protocol
 
-- [ ] Task 1: The Greedy Batching Engine (#1)
+- [/] Task 1: The Greedy Batching Engine (#1)
 - [ ] Task 2: Unified `n-push` Transport (#2)
 - [ ] Task 3: Real-time "Note Pulse" (Global Push) (#3)
 - [ ] Task 4: Active Note Smoothness (Idle & Heartbeat) (#4)
@@ -9,16 +9,12 @@
 
 ---
 
-## Issue #1: The Greedy Batching Engine
-### What to build
-A standalone utility class `GreedyBatcher<T>` that implements the "First-touch instant, subsequent batched" logic. It should accept individual items and emit them as arrays.
-
-### Acceptance criteria
-- [ ] First item pushed to an empty batch is emitted immediately (0ms latency).
-- [ ] Subsequent items within a 300ms window are collected into a single batch.
-- [ ] Batch is flushed automatically after 300ms of the first item's arrival.
-- [ ] Window resets correctly after flush.
-- [ ] Unit tests covering edge cases (rapid fire, slow fire, empty calls).
+- [x] Issue #1: The Greedy Batching Engine
+    - [x] First item pushed to an empty batch is emitted immediately (0ms latency).
+    - [x] Subsequent items within a 300ms window are collected into a single batch.
+    - [x] Batch is flushed automatically after 300ms of the first item's arrival.
+    - [x] Window resets correctly after flush.
+    - [x] Unit tests covering edge cases (rapid fire, slow fire, empty calls).
 
 ### User stories covered
 - **US1**: Instant collaboration without lag.
