@@ -2,7 +2,7 @@ import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontie
 import { encode, decode } from '@msgpack/msgpack';
 import { logger } from '../../core/engine/logger.service';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../../core/interfaces/p2p-types';
-import { ILoroCore, NoteLocalMeta } from '../../core/interfaces';
+import { ILoroCore } from '../../core/interfaces';
 import { DEV_CONFIG } from '../../dev-config';
 
 /**
@@ -66,7 +66,7 @@ export class LoroProvider {
     /** Trystero action to request a full note snapshot when missing. */
     public sendNoteRequest: any;
     /** Trystero action to send a full note snapshot in response to a request. */
-    public sendNoteSnapshot!: (nodeId: string, snapshot: Uint8Array, peerId: string) => void;
+    public sendNoteSnapshot: any;
     /** Trystero action to send note manifest on peer join. */
     private sendNoteManifest: any;
     /** Trystero action to send a canonical snapshot reset for frontier convergence. */
@@ -97,54 +97,14 @@ export class LoroProvider {
     /** Callback for when a remote peer requests a missing note snapshot. */
     private onNoteRequestCallback: ((nodeId: string, peerId: string) => void) | null = null;
     /** Callback for when a remote manifest is received. */
-    private onNoteManifestCallback: ((manifest: Record<string, NoteLocalMeta>, peerId: string) => void) | null = null;
+    private onNoteManifestCallback: ((manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
     /** Callback for when a remote note reset is received. */
     private onNoteResetCallback: ((nodeId: string, resetHash: string, snapshot: Uint8Array) => void) | null = null;
-    /** Callback for when a remote note VV request is received. */
-    private onNoteVVRequestCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
-    /** Callback for when a remote note VV response is received. */
-    private onNoteVVResponseCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
 
     /** Running statistics for network throughput logging. */
     private logStats = { updates: 0, bytes: 0 };
-    /** Last timestamp statistics were logged. */
-    private lastLogTime = 0;
-
-    /** Map of peer IDs to active handshake timeout handles. */
-    private handshakeWatchdogs: Map<string, any> = new Map();
-
-    private startHandshakeWatchdog(peerId: string) {
-        if (this.handshakeWatchdogs.has(peerId)) {
-            clearTimeout(this.handshakeWatchdogs.get(peerId));
-        }
-        
-        const timeout = setTimeout(() => {
-            this.log(`Handshake watchdog triggered for ${peerId} (10s timeout). Falling back to VV sync...`);
-            this.triggerVVFallback(peerId);
-        }, 10000);
-        
-        this.handshakeWatchdogs.set(peerId, timeout);
-    }
-
-    private stopHandshakeWatchdog(peerId: string) {
-        const timeout = this.handshakeWatchdogs.get(peerId);
-        if (timeout) {
-            clearTimeout(timeout);
-            this.handshakeWatchdogs.delete(peerId);
-            this.log(`Handshake finalized for ${peerId}, watchdog cleared.`);
-        }
-    }
-
-    private triggerVVFallback(peerId: string) {
-        if (this.isDestroyed) return;
-        try {
-            this.log(`Initiating VV Fallback Request to ${peerId}`);
-            const myVV = this.doc.version().encode();
-            this.sendVVReq(myVV, peerId);
-        } catch (e) {
-            logger.error(`[LoroProvider] Failed to trigger VV fallback for ${peerId}`, e);
-        }
-    }
+    /** Timestamp of the last processed throughput log. */
+    private lastLogTime = Date.now();
 
     /** List of unsubscription functions to call during destruction. */
     private unsubs: (() => void)[] = [];
@@ -230,12 +190,10 @@ export class LoroProvider {
                 this.log(`Peer ${peerId} is already up to date or ahead.`);
             }
 
-            // Handshake successful, clear watchdog
-            this.stopHandshakeWatchdog(peerId);
             this.notifySyncComplete();
         } catch (e) {
-            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}. Falling back to VV.`, e);
-            this.triggerVVFallback(peerId);
+            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}`, e);
+            this.sendVVReq(this.doc.peerIdStr, peerId);
         }
     }
 
@@ -252,9 +210,6 @@ export class LoroProvider {
             if (deltaBuffer.byteLength > 0) {
                 this.sendUpdate(deltaBuffer, peerId);
             }
-            
-            // Fallback sync finalized, clear watchdog
-            this.stopHandshakeWatchdog(peerId);
             this.notifySyncComplete();
         } catch (e) {
             logger.error(`[LoroProvider] handleVVRes calculation failed for ${peerId}`, e);
@@ -327,10 +282,10 @@ export class LoroProvider {
             if (this.options.enableDebugLogs) {
                 logger.debug(`[LoroProvider] [n-snap] RECEIVED from ${peerId}:`, {
                     nodeId: payload.nodeId,
-                    content: this.summarizeLoroUpdate(payload.snapshot)
+                    content: this.summarizeLoroUpdate(payload.update)
                 });
             }
-            this.onNoteUpdateCallback(payload.nodeId, payload.snapshot);
+            this.onNoteUpdateCallback(payload.nodeId, payload.update);
         } catch (e) {
             logger.error(`[LoroProvider] handleNoteSnapshot failed for ${peerId}`, e);
         }
@@ -345,13 +300,12 @@ export class LoroProvider {
                 logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof payload);
                 return;
             }
-            const manifest: Record<string, NoteLocalMeta> = {};
+            const manifest = new Map<string, { hash: string, frontiers: Uint8Array }>();
             for (const entry of entries) {
-                manifest[entry.nodeId] = {
+                manifest.set(entry.nodeId, {
                     hash: entry.hash,
                     frontiers: entry.frontiers,
-                    lastModified: entry.lastModified || Date.now(),
-                };
+                });
             }
             this.onNoteManifestCallback(manifest, peerId);
         } catch (e) {
@@ -376,46 +330,11 @@ export class LoroProvider {
         }
     }
 
-    private handleNoteVVRequest(payload: any, peerId: string) {
-        if (this.isDestroyed || !this.onNoteVVRequestCallback) return;
-        this.onNoteVVRequestCallback(payload.nodeId, payload.vv, peerId);
-    }
-
-    private handleNoteVVResponse(payload: any, peerId: string) {
-        if (this.isDestroyed || !this.onNoteVVResponseCallback) return;
-        this.onNoteVVResponseCallback(payload.nodeId, payload.update, peerId);
-        // Also trigger the general update callback so the orchestrator can apply the delta
-        if (this.onNoteUpdateCallback) {
-            this.onNoteUpdateCallback(payload.nodeId, payload.update);
-        }
-    }
-
-    private async handleVVReq(receivedBytes: any, peerId: string) {
+    private async handleVVReq(_: any, peerId: string) {
         if (this.isDestroyed) return;
-        this.log(`Received VV Request Fallback from ${peerId}. Calculating delta and responding...`);
-        
-        try {
-            // 1. Send our delta to them based on their Version Vector
-            if (receivedBytes) {
-                const bytes = new Uint8Array(receivedBytes);
-                const loroWasm = await import('loro-crdt') as any;
-                const remoteVV = loroWasm.VersionVector.decode(bytes);
-                const delta = this.doc.export({ mode: 'update', from: remoteVV });
-                if (delta.byteLength > 0) {
-                    this.log(`[VV-Req] Sending catch-up delta to ${peerId} (${delta.byteLength} bytes)`);
-                    this.sendUpdate(delta, peerId);
-                }
-            }
-
-            // 2. Send our Version Vector back so they can send us what we're missing
-            const myVV = this.doc.version().encode();
-            this.sendVVRes(myVV, peerId);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleVVReq failed for ${peerId}`, e);
-            // Fallback: at least send our VV
-            const myVV = this.doc.version().encode();
-            this.sendVVRes(myVV, peerId);
-        }
+        this.log(`Received VV Request Fallback from ${peerId}. Sending our VersionVector...`);
+        const vv = this.doc.version().encode();
+        this.sendVVRes(vv, peerId);
     }
 
     /**
@@ -473,8 +392,8 @@ export class LoroProvider {
             this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
             sendNoteRequest(encode(nodeId), peerId);
         };
-        this.sendNoteSnapshot = (nodeId: string, snapshot: Uint8Array, peerId: string) => {
-            const encoded = encode({ nodeId, snapshot });
+        this.sendNoteSnapshot = (payload: any, peerId?: string) => {
+            const encoded = encode(payload);
             sendNoteSnapshot(encoded, peerId);
         };
         this.sendNoteManifest = (payload: any, peerId?: string) => {
@@ -487,12 +406,6 @@ export class LoroProvider {
         };
         this.sendVVReq = sendVVReq;
         this.sendVVRes = sendVVRes;
-        this.sendNoteVVReq = (nodeId: string, vv: Uint8Array, peerId: string) => {
-            sendNoteVVReq(encode({ nodeId, vv }), peerId);
-        };
-        this.sendNoteVVRes = (nodeId: string, update: Uint8Array, peerId: string) => {
-            sendNoteVVRes(encode({ nodeId, update }), peerId);
-        };
 
         // --- Register ALL Listeners immediately ---
         
@@ -514,12 +427,6 @@ export class LoroProvider {
         getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
         getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
         getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
-        getNoteVVReq((data: any, peerId: string) => {
-            try { this.handleNoteVVRequest(decode(data) as any, peerId); } catch(e) { logger.error('Loro: NoteVVReq decode fail', e); }
-        });
-        getNoteVVRes((data: any, peerId: string) => {
-            try { this.handleNoteVVResponse(decode(data) as any, peerId); } catch(e) { logger.error('Loro: NoteVVRes decode fail', e); }
-        });
         getProbe((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             try {
@@ -558,9 +465,6 @@ export class LoroProvider {
         this.room.onPeerJoin(async (peerId: string) => {
             if (this.isDestroyed) return;
             this.log(`Incoming Peer Join: ${peerId}. Preparing handshake...`);
-
-            // Start watchdog to ensure sync happens
-            this.startHandshakeWatchdog(peerId);
 
             try {
                 // 1. Calculate our current state
@@ -826,7 +730,7 @@ export class LoroProvider {
      * @param cb - Callback receiving the parsed manifest and the sender's peerId.
      */
     public setNoteManifestCallback(
-        cb: (manifest: Record<string, NoteLocalMeta>, peerId: string) => void
+        cb: (manifest: Map<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void
     ) {
         this.onNoteManifestCallback = cb;
     }
@@ -866,16 +770,15 @@ export class LoroProvider {
      * @param targetPeerId - Optional. If provided, sends only to this peer.
      */
     public broadcastNoteManifest(
-        manifest: Record<string, NoteLocalMeta>,
+        manifest: Map<string, { hash: string, frontiers: Uint8Array }>,
         targetPeerId?: string
     ) {
         if (this.isDestroyed) return;
         
-        const entries = Object.entries(manifest).map(([nodeId, meta]) => ({
+        const entries = Array.from(manifest.entries()).map(([nodeId, meta]) => ({
             nodeId,
             hash: meta.hash,
             frontiers: meta.frontiers,
-            lastModified: meta.lastModified,
         }));
         const payload = { entries };
         if (targetPeerId) {

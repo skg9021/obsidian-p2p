@@ -101,6 +101,14 @@ Make `Bootstrapper` the only file that imports both Obsidian and the concrete im
 - [ ] Add architecture diagram to `README.md`
 - [ ] Add layer-boundary integration tests (mock INetworkAdapter, mock IDocStorage)
 
+### Phase 6: Real-time Collaborative Sync Protocol
+Implement high-frequency "Push Everything" transport with Greedy Batching.
+- [ ] Implement `GreedyBatcher` utility for unified transport.
+- [ ] Wire `note:local-update` to `GreedyBatcher` in `SyncOrchestrator`.
+- [ ] Implement `n-push` action in `TrysteroAdapter`.
+- [ ] Add Active Note Guard (Idle + Heartbeat) to `SyncOrchestrator`.
+- [ ] Refactor Manifest Handshake to run as a background "Healer".
+
 ## Future Milestones
 ## Milestone 5: Sync Visibility & Sidebar Command Center (ACTIVE)
 **Goal**: Provide full transparency and control over the P2P sync lifecycle through UI enhancements.

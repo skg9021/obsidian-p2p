@@ -97,6 +97,9 @@ export class ProviderManager implements IProviderManager {
             strategy.provider.setNoteSyncCallbacks(
                 (nodeId: string, update: Uint8Array) => {
                     this.events.trigger('note:remote-update', nodeId, update);
+                },
+                (batches: Array<{nodeId: string, update: Uint8Array}>) => {
+                    this.events.trigger('note:push-received', batches);
                 }
             );
         }
@@ -273,6 +276,14 @@ export class ProviderManager implements IProviderManager {
         this.strategies.forEach(strategy => {
             if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNoteUpdate === 'function') {
                 strategy.provider.broadcastNoteUpdate(nodeId, update);
+            }
+        });
+    }
+
+    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {
+        this.strategies.forEach(strategy => {
+            if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNotePush === 'function') {
+                strategy.provider.broadcastNotePush(batches);
             }
         });
     }
