@@ -19,10 +19,10 @@ if [ ! -f "$TASKS_FILE" ]; then
     exit 1
 fi
 
-# Capture the base branch at start
-MAIN_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+# Capture the current branch at start
+CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 echo "🚀 Starting Ralph Loop for $PHASE_DIR (Limit: $MAX_TASKS tasks, Model: $MODEL)"
-echo "📍 Base Branch (Merging target): $MAIN_BRANCH"
+echo "📍 Current Branch (All commits will be direct): $CURRENT_BRANCH"
 
 while [ $ITERATION -lt $MAX_TASKS ]; do
     # Get the next task (honors dependencies)
@@ -36,20 +36,9 @@ while [ $ITERATION -lt $MAX_TASKS ]; do
     TASK_NAME=$(echo "$TASK_JSON" | jq -r '.name')
     TASK_SPEC=$(echo "$TASK_JSON" | jq -r '.spec')
     
-    # Create a meaningful branch name slug
-    TASK_SLUG=$(echo "$TASK_NAME" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/-/g' | sed 's/--*/-/g' | sed 's/^-//;s/-$//')
-    BRANCH_NAME="task/issue-$TASK_ID-$TASK_SLUG"
-
     echo "------------------------------------------------"
     echo "🎯 NEXT TASK: [#$TASK_ID] $TASK_NAME"
-    echo "🌿 Branch: $BRANCH_NAME (Merging into $MAIN_BRANCH)"
     echo "------------------------------------------------"
-
-    # Git Workflow: Ensure we start from the base branch
-    git checkout "$MAIN_BRANCH"
-    
-    # Create or reset task branch
-    git checkout -B "$BRANCH_NAME"
 
     # Assemble context
     AGENTS_CTX=$(cat "$AGENTS_FILE")
@@ -64,36 +53,54 @@ $PRD_CTX
 Your current specific mission is to implement this vertical slice:
 $TASK_SPEC
 
+Available Tools Context:
+- Environment: Linux
+- Ripgrep (rg) is AVAILABLE and preferred for searching.
+- File operations: write_file, replace_file_content, read_file are available.
+- TDD Skill: ./.agents/skills/tdd/SKILL.md
+
 Instructions:
-1. First, summarize your plan and reasoning for this task.
+1. First, summarize your plan and reasoning for this task. ALWAYS do this before calling any tools.
 2. Follow the Test-Driven Development (TDD) process defined in .agents/skills/tdd/SKILL.md.
 3. Mark the task as [/] in $TASKS_FILE before you start work.
-4. You are currently on branch $BRANCH_NAME.
-5. Once implementation is finished and tests pass, commit your changes and mark the task as [x] in $TASKS_FILE.
-6. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
+4. Once implementation is finished and tests pass, commit your changes directly to the current branch and mark the task as [x] in $TASKS_FILE.
+5. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
 
-    # Run the agent via gemini-cli with logging
+    # Run the agent via gemini-cli with logging and retry logic
     LOG_FILE=".ralph_logs/task_$TASK_ID.log"
     mkdir -p .ralph_logs
     echo ">>> Capturing trace in $LOG_FILE"
-    gemini --model "$MODEL" --prompt "$PROMPT" --approval-mode auto_edit --raw-output 2>&1 | tee "$LOG_FILE"
+    
+    ATTEMPT=1
+    MAX_ATTEMPTS=5
+    RETRY_DELAY=10
+    
+    while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
+        # Run gemini command
+        gemini --model "$MODEL" --prompt "$PROMPT" --approval-mode yolo --raw-output --accept-raw-output-risk 2>&1 | tee "$LOG_FILE"
+        
+        # Check for 429 or other fatal errors in log
+        if grep -q "status: 429" "$LOG_FILE" || grep -q "Too Many Requests" "$LOG_FILE" || grep -q "RESOURCE_EXHAUSTED" "$LOG_FILE"; then
+            echo "⚠️  Rate limit (429) detected. Retrying in ${RETRY_DELAY}s... (Attempt $ATTEMPT/$MAX_ATTEMPTS)"
+            sleep $RETRY_DELAY
+            RETRY_DELAY=$((RETRY_DELAY * 2))
+            ATTEMPT=$((ATTEMPT + 1))
+        else
+            # Not a 429, break the retry loop
+            break
+        fi
+    done
 
     # Verify success
     node ralph-helper.mjs verify "$TASKS_FILE" "$TASK_ID"
     if [ $? -eq 0 ]; then
         echo "✅ Task #$TASK_ID completed and verified."
         
-        # Git Workflow: Merge and Push
-        echo "🔄 Merging $BRANCH_NAME into $MAIN_BRANCH..."
-        git checkout "$MAIN_BRANCH"
-        git merge "$BRANCH_NAME" --no-edit
-        git push origin "$MAIN_BRANCH"
-        
-        # Cleanup
-        git branch -d "$BRANCH_NAME"
+        # Push changes
+        echo "🔄 Pushing changes to origin $CURRENT_BRANCH..."
+        git push origin "$CURRENT_BRANCH"
     else
         echo "⚠️ Task #$TASK_ID was not marked as [x]. The loop will stop for review."
-        # Stay on the task branch for inspection
         exit 1
     fi
 

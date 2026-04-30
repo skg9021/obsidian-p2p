@@ -10,16 +10,19 @@ These rules apply to all AI agents working on this codebase.
 - **P2P Transport**: Favor batching for high-frequency updates (e.g., keystrokes).
 - **TypeScript**: Strict typing is required. Avoid `any`.
 
-## 2. Testing & TDD
+## 2. Transparency & Reasoning
+- **Thought Process**: Before taking any action (writing files, running tests), you MUST output a "Reasoning/Plan" section in your response. This section should clearly explain what you are about to do and why.
+- **Tool Usage**: Prefer using built-in file manipulation tools. For searching, use `ripgrep` (`rg`) if available.
+
+## 3. Testing & TDD
 - **TDD First**: Use the `tdd` skill for every feature implementation.
 - **Test Command**: `npm test` or `npm test <path_to_test>`.
 - **Public API**: Tests should exercise public interfaces, not internal implementation details.
 
 ## 3. Git Workflow
-- **Branch Per Task**: Every task MUST be implemented in its own branch.
-  - Branch Naming: `task/issue-<id>` (e.g., `task/issue-1`).
+- **Direct Commits**: Implement changes directly on the current development branch.
 - **Commits**: Use descriptive commit messages. Commit once the task is complete and tests pass.
-- **Merging**: Once verified, merge the task branch back into the main development branch and push to remote.
+- **Pushing**: The scheduler will handle pushing changes once the task is marked as verified.
 
 ## 4. Workflow & State
 - **Task Management**: For every task assigned, you MUST update the corresponding `tasks.md` file.
