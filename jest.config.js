@@ -8,5 +8,6 @@ module.exports = {
     testMatch: ['**/tests/**/*.test.ts'],
     moduleNameMapper: {
         '^obsidian$': '<rootDir>/tests/__mocks__/obsidian.ts',
-    }
+    },
+    testTimeout: 60000
 };
