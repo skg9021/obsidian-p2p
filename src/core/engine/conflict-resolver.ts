@@ -1,7 +1,7 @@
 import { LoroTreeNode } from 'loro-crdt';
 import { LoroCore } from './loro-core';
 import { DocRepository } from './doc-repository.service';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { P2PSettings } from '../../settings';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 

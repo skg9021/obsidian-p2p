@@ -1,5 +1,5 @@
 import { App, TFile, Notice, debounce } from 'obsidian';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { LoroService } from './loro.service';
 import { P2PSettings } from '../../settings';
 import { S3SyncService } from '../../adapters/storage/s3-sync.service';

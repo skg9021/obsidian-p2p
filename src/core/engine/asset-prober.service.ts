@@ -1,4 +1,4 @@
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { ProviderManager } from './provider-manager.service';
 
 /**

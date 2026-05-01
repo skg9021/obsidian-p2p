@@ -1,4 +1,5 @@
 import { ItemView, WorkspaceLeaf } from 'obsidian';
+import { logger } from '../../utils/logger';
 import { docStore, loroState } from '../loroStore';
 import type P2PSyncPlugin from '../../main';
 
@@ -59,7 +60,7 @@ export class P2PSidebarView extends ItemView {
                 props: { plugin: this.plugin }
             });
         } catch (e) {
-            console.error('Failed to load P2P Sidebar component', e);
+            logger.error('Failed to load P2P Sidebar component', e);
             loadingEl.setText('Failed to load P2P Sidebar.');
         }
     }

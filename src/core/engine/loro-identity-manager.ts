@@ -1,5 +1,5 @@
 import { Platform } from 'obsidian';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * LoroIdentityManager: Handles the generation and persistence of the 

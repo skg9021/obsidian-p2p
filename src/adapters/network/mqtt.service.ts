@@ -1,6 +1,6 @@
 import * as mqtt from 'mqtt';
 import { P2PSettings } from '../../settings';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 export class MqttService {
     private client: mqtt.MqttClient | null = null;

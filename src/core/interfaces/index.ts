@@ -3,11 +3,13 @@ import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-c
 import { PeerInfo, ConnectionStatus, SignalingStatus } from './p2p-types';
 import { P2PSettings } from '../../settings';
 import { NoteLocalMeta, IDocStorage, IMetadataStorage, IMappingStorage } from './storage';
+import { SyncMessage, INetworkAdapter, INetworkManager } from './network';
 
 export { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode };
 export { PeerInfo, ConnectionStatus, SignalingStatus };
 export { P2PSettings };
 export { NoteLocalMeta, IDocStorage, IMetadataStorage, IMappingStorage };
+export { SyncMessage, INetworkAdapter, INetworkManager };
 
 /**
  * INodeMetadata: Standard metadata for a node shared across the CRDT document.

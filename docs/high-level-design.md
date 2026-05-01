@@ -29,14 +29,17 @@ graph TD
 
     subgraph Binary & Network Layer
         FT[File Transfer Service] --> |Probes| AP[Asset Prober]
-        FT --> |Reassembles| CE[Chunk Engine]
-        AP --> |Gossip| PM[Provider Manager]
-        PM --> TR_P[Trystero WebRTC]
+        FT --> |Reassembling| CE[Chunk Engine]
+        AP --> |Multiplexed SyncMessages| NM[Network Manager]
+        NM --> TA_WebRTC[Trystero Adapter: WebRTC]
+        NM --> TA_MQTT[Trystero Adapter: MQTT]
+        NM --> TA_Local[Trystero Adapter: LAN]
     end
 
     subgraph Resolution
         VSY --> |Deduplicate| CR[Conflict Resolver]
         FT --> |Path Resolution| VR
+        NM --> SO[Sync Orchestrator]
     end
 ```
 
@@ -49,13 +52,19 @@ Instead of storing heavy metadata (like file owners or full histories) inside th
 - **Tree-to-Hash Mapping**: $O(1)$ lookup for a file's content hash based on its TreeID.
 - **CAS Integration**: All binary files are Content-Addressable. If two files have the same hash, they share a single storage entry.
 
-### 2. Ephemeral Gossip Discovery
-We removed the persistent `owners[]` array from the CRDT to eliminate metadata bloat.
-- **The Probe**: When a peer needs a file, it broadcasts a `hash-probe` via WebRTC gossip.
-- **The Response**: Peers check their local CAS and reply with a `hash-response` containing their PeerID.
-- **Benefits**: Zero permanent metadata overhead for discovery; handles dynamic joining/leaving naturally.
+### 2. Abstracted Network Transport (Milestone 3)
+The system decouples the synchronization protocol from the underlying transport mechanism.
+- **Network Manager**: Aggregates multiple parallel transport strategies (WebRTC, MQTT, LAN) into a single event stream.
+- **Multiplexed Wire Protocol**: All P2P communication uses a strongly-typed `SyncMessage` union, multiplexed over a single transport channel per adapter.
+- **Sync Orchestrator**: Responsible for demultiplexing incoming messages and routing them to protocol-specific handlers (CRDT updates, presence, file probes).
 
-### 3. Chunked Binary Streaming
+### 3. Ephemeral Gossip Discovery
+We removed the persistent `owners[]` array from the CRDT to eliminate metadata bloat.
+- **The Probe**: When a peer needs a file, it broadcasts an `f-probe` via the Network Manager.
+- **The Response**: Peers check their local metadata and reply with an `f-probe-res` containing their PeerID.
+- **Benefits**: Zero permanent metadata overhead for discovery; handles dynamic joining/leaving naturally across different network topologies.
+
+### 4. Chunked Binary Streaming
 Binary files (images, PDFs, videos) are too large for standard CRDT updates.
 - **Chunk Engine**: Splits files into 64KB chunks for reliable WebRTC transmission.
 - **Reassembly Buffer**: In-memory (RAM) and persistent (IndexedDB) buffering ensures partial downloads survive restarts.

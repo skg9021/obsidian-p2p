@@ -1,5 +1,5 @@
 import { Notice, Platform } from 'obsidian';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { P2PSettings } from '../../settings';
 
 /**

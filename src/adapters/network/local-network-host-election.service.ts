@@ -1,6 +1,6 @@
 import { App, Platform } from 'obsidian';
 import { LANDiscoveryService, DiscoveryPeerInfo } from './lan-discovery.service';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import P2PSyncPlugin from '../../main';
 import { LoroService } from '../../core/engine/loro.service';
 import { ProviderManager } from '../../core/engine/provider-manager.service';

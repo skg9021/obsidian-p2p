@@ -1,0 +1,29 @@
+- [x] Define Network Protocol and Interfaces (#1)
+  - [x] `INetworkAdapter` interface is defined with standard methods (`connect`, `send`, `broadcast`, etc.) and event emitters.
+  - [x] `SyncMessage` union type is defined with clear literal discriminators for all protocol messages.
+  - [x] `NetworkManager` skeleton is created with methods to register adapters.
+  - [x] Unit tests confirm `NetworkManager` can be instantiated.
+  - [x] Check if `src/utils/logger.ts` is imported at all places.
+  - [x] Verify build and functionality
+- [ ] Implement TrysteroAdapter Core & Peer Discovery (#2)
+  - [ ] `TrysteroAdapter` class implements `INetworkAdapter`.
+  - [ ] Adapter accepts a Trystero `joinRoom` function injection.
+  - [ ] Adapter correctly listens for peer join/leave events and bubbles them up.
+  - [ ] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
+- [ ] Migrate Manifest Handshake to Multiplexed Channel (#3)
+  - [ ] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
+  - [ ] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.
+  - [ ] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
+- [ ] Migrate Updates & Cursors to Multiplexed Channel (#4)
+  - [ ] `SyncMessage` types extended for updates, cursors, and awareness.
+  - [ ] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
+  - [ ] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
+- [ ] Instantiate MQTT & Local Strategies (#5)
+  - [ ] `NetworkManager` is injected with WebRTC, MQTT, and Local WebSocket adapters.
+  - [ ] `NetworkManager` successfully aggregates events and routes outgoing broadcasts to all active adapters.
+  - [ ] Integration tests confirm a message broadcasted by `SyncOrchestrator` reaches all active adapters.
+- [ ] Verification and Clean-Cut Cleanup (#6)
+  - [ ] Legacy files `loro-trystero-provider.ts`, `mqtt-strategy.ts`, and `local-strategy.ts` are removed.
+  - [ ] `Bootstrapper` correctly injects dependencies for the new architecture.
+  - [ ] The full `npm test` suite passes.
+  - [ ] WebRTC syncing works flawlessly end-to-end.

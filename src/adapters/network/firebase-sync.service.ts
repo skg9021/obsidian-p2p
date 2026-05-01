@@ -1,5 +1,5 @@
 import { MailboxBackend, MailboxDelta } from '../../core/interfaces/mailbox-backend.interface';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * Firebase Realtime Database REST adapter for the MailboxBackend interface.

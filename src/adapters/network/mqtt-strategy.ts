@@ -4,7 +4,7 @@ import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
 import { LoroProvider } from './loro-trystero-provider';
 // @ts-ignore
 import { joinRoom, closeAllClients } from 'trystero/mqtt';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { ILoroCore } from '../../core/interfaces';
 
 export class MqttStrategy implements ConnectionStrategy {

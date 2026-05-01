@@ -1,5 +1,5 @@
 import { ConnectionStrategy, StrategyId } from '../interfaces/connection-strategy.interface';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { PeerInfo, ConnectionStatus } from '../interfaces/p2p-types';
 import type { EphemeralStore } from 'loro-crdt';
 import { debounce, Events } from 'obsidian';

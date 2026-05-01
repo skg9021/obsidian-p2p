@@ -3,7 +3,7 @@ import { ISyncableDocument, INodeMetadata } from '../../core/interfaces';
 
 import { LoroTreeNode } from 'loro-crdt';
 import { DocRepository } from '../../core/engine/doc-repository.service';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * LoroSyncableDocument: ISyncableDocument implementation using the Loro CRDT library.

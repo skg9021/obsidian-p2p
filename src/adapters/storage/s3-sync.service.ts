@@ -3,7 +3,7 @@ import { P2PSettings } from '../../settings';
 import { LoroService } from '../../core/engine/loro.service';
 import { LeaderElectionService } from '../../core/engine/leader-election.service';
 import { SecurityService } from '../../security';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { ObsidianHttpHandler } from '../../utils/obsidian-http-handler';
 import { LoroText } from 'loro-crdt';
 

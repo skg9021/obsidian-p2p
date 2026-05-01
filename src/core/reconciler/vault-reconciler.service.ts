@@ -1,5 +1,5 @@
 import { App, Notice } from 'obsidian';
-import { logger } from '../engine/logger.service';
+import { logger } from '../../utils/logger';
 import { IDestroyable, IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata, IMappingStorage, ITreeIndexService } from '../interfaces';
 import { NodeMetadata } from '../../utils/node-metadata';
 

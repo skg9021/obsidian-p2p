@@ -1,4 +1,4 @@
-import { logger } from '../core/engine/logger.service';
+import { logger } from '../utils/logger';
 
 /**
  * Generic Least Recently Used (LRU) Cache with eviction callback.

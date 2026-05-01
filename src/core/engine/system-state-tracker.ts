@@ -1,5 +1,5 @@
 import { SystemState, ISystemStateTracker } from '../interfaces';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * SystemStateTracker: Manages the global initialization state of the plugin.

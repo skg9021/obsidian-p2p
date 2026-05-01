@@ -1,6 +1,6 @@
 import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
 import { encode, decode } from '@msgpack/msgpack';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../../core/interfaces/p2p-types';
 import { ILoroCore } from '../../core/interfaces';
 import { DEV_CONFIG } from '../../dev-config';
@@ -24,13 +24,12 @@ export interface LoroProviderOptions {
 }
 
 /**
- * LoroProvider manages the synchronization of a Loro document over a Trystero P2P room.
- * It handles handshakes, incremental updates, snapshots, and ephemeral presence (cursors).
+ * @deprecated This class is tightly coupled to both the transport and the protocol.
+ * In Phase 3, it is being refactored into two distinct parts:
+ * 1. {@link NetworkManager} & {@link TrysteroAdapter} (Transport)
+ * 2. {@link SyncOrchestrator} (Protocol)
  * 
- * It uses a hybrid sync strategy:
- * 1. Handshake: Uses Frontiers/VersionVectors to exchange missing data on join.
- * 2. Optimized Live Stream: Throttles and batches outgoing local updates.
- * 3. Note Multiplexing: Allows syncing specific sub-documents (notes) on demand.
+ * Existing logic is being migrated to the multiplexed SyncMessage protocol.
  */
 export class LoroProvider {
     /** Whether the provider has been destroyed and should no longer process events. */

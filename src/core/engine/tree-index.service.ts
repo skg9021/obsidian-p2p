@@ -1,6 +1,6 @@
 import { LoroTreeNode } from 'loro-crdt';
 import { ITreeIndexService, IMappingStorage } from '../interfaces';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * TreeIndexService provides fast bidirectional lookup between file paths and NodeIDs.

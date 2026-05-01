@@ -2,6 +2,7 @@
  * ReconciliationState manages the mapping between CRDT NodeIDs and 
  * local file system paths. It also caches file hashes to avoid redundant writes.
  */
+import { logger } from '../../utils/logger';
 import { IMappingStorage } from '../interfaces/storage';
 
 export class ReconciliationState {
@@ -60,7 +61,7 @@ export class ReconciliationState {
         // Persist mapping
         if (this.mappingStorage) {
             this.mappingStorage.putMapping(path, nodeId).catch(err => {
-                console.error(`[ReconciliationState] Failed to persist mapping: ${path} -> ${nodeId}`, err);
+                logger.error(`[ReconciliationState] Failed to persist mapping: ${path} -> ${nodeId}`, err);
             });
         }
 

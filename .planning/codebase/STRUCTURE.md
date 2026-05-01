@@ -5,12 +5,14 @@
 .
 ├── docs/               # Technical design and documentation
 ├── src/
-│   ├── services/       # Core business logic and providers
-│   │   ├── backends/   # Firebase/Upstash implementations
-│   │   ├── loro/       # CRDT and conflict resolution logic
-│   │   ├── storage/    # IndexedDB and local persistence
-│   │   ├── strategies/ # Network strategy implementations
-│   │   └── transfer/   # File transfer and reconciliation
+│   ├── adapters/       # Implementation of external interfaces
+│   │   ├── network/    # P2P transport implementations (Trystero, MQTT)
+│   │   ├── obsidian/   # Obsidian-specific integrations
+│   │   └── storage/    # Persistence implementations (IndexedDB)
+│   ├── core/           # Business logic and coordination
+│   │   ├── engine/     # Core services (NetworkManager, SyncOrchestrator)
+│   │   ├── interfaces/ # Shared types and interface definitions
+│   │   └── reconciler/ # Conflict resolution and sync logic
 │   ├── ui/             # Svelte components for views and settings
 │   ├── utils/          # Shared helper functions
 │   ├── main.ts         # Plugin entry point
@@ -20,11 +22,11 @@
 ```
 
 ## Key Locations
-- **Sync Orchestration**: `src/services/sync-orchestrator.ts`
-- **CRDT Logic**: `src/services/loro/`
-- **Network Providers**: `src/services/provider-manager.service.ts`
+- **Sync Orchestration**: `src/core/engine/sync-orchestrator.ts` (Note: verify if it's there or in reconciler)
+- **CRDT Logic**: `src/core/engine/loro.service.ts`
+- **Network Management**: `src/core/engine/network-manager.service.ts`
 - **Settings UI**: `src/settings.ts` and `src/ui/`
 - **Plugin Entry**: `src/main.ts`
 
 ---
-*Last updated: 2026-04-22*
+*Last updated: 2026-05-01*

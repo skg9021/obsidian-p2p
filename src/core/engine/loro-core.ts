@@ -1,5 +1,5 @@
 import { LoroDoc, LoroTree, EphemeralStore, LoroMap } from 'loro-crdt';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { ILoroCore, INodeMetadata } from '../interfaces';
 
 

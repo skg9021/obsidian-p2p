@@ -1,4 +1,4 @@
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { IDocStorage, IMetadataStorage, IMappingStorage, NoteLocalMeta } from '../../core/interfaces/storage';
 
 /**

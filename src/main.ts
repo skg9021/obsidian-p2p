@@ -2,7 +2,7 @@ import { App, Plugin, TFile, Notice, debounce, Events } from 'obsidian';
 import { P2PSettings, DEFAULT_SETTINGS } from './settings-types';
 import { P2PSyncSettingTab } from './settings';
 import { LoroService } from './core/engine/loro.service';
-import { logger, updateLoggerSettings } from './core/engine/logger.service';
+import { logger, updateLoggerSettings } from './utils/logger';
 import { S3SyncService } from './adapters/storage/s3-sync.service';
 import { LeaderElectionService } from './core/engine/leader-election.service';
 import { SecurityService } from './security';
@@ -89,7 +89,7 @@ export default class P2PSyncPlugin extends Plugin {
             name: 'P2P: Dump Loro Tree Structure (Registry)',
             callback: () => {
                 if (this.loroService) {
-                    console.log(this.loroService.dumpTree());
+                    logger.info(this.loroService.dumpTree());
                     new Notice('Loro Tree dumped to console (Ctrl+Shift+I)');
                 }
             }
@@ -101,11 +101,11 @@ export default class P2PSyncPlugin extends Plugin {
             callback: () => {
                 if (this.providerManager) {
                     const peers = this.providerManager.getPeers();
-                    console.log('--- P2P Discovery Peers ---');
-                    if (peers.length === 0) console.log('No peers discovered.');
+                    logger.info('--- P2P Discovery Peers ---');
+                    if (peers.length === 0) logger.info('No peers discovered.');
                     peers.forEach(p => {
                         const sourceStr = p.source.toUpperCase();
-                        console.log(`[${sourceStr}] ${p.name} @ ${p.id}`);
+                        logger.info(`[${sourceStr}] ${p.name} @ ${p.id}`);
                     });
                     new Notice(`Printed ${peers.length} peers to console (Ctrl+Shift+I)`);
                 }
@@ -121,10 +121,10 @@ export default class P2PSyncPlugin extends Plugin {
                     const selfName = this.settings.deviceName || 'Self';
                     const selfId = this.loroService.doc.peerIdStr;
 
-                    console.log('--- Active WebRTC Connections ---');
-                    if (connections.length === 0) console.log('No active WebRTC connections.');
+                    logger.info('--- Active WebRTC Connections ---');
+                    if (connections.length === 0) logger.info('No active WebRTC connections.');
                     connections.forEach(c => {
-                        console.log(`[${c.sourceType}] ${selfName} @ ${selfId} --> ${c.peer.name} @ ${c.peer.id}`);
+                        logger.info(`[${c.sourceType}] ${selfName} @ ${selfId} --> ${c.peer.name} @ ${c.peer.id}`);
                     });
                     new Notice(`Printed ${connections.length} active connections to console`);
                 }
@@ -178,7 +178,7 @@ export default class P2PSyncPlugin extends Plugin {
     private reportPerformance(label: string, start: string, end: string) {
         try {
             const measure = performance.measure(`P2P:${label}`, start, end);
-            console.log(`[P2P Perf] ${label}: ${measure.duration.toFixed(2)}ms`);
+            logger.info(`[P2P Perf] ${label}: ${measure.duration.toFixed(2)}ms`);
         } catch (e) {}
     }
 

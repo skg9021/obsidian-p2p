@@ -3,6 +3,8 @@
  * Handles derivation of cryptographic keys from a shared secret and 
  * encrypting/decrypting payloads for safe transport over public MQTT.
  */
+import { logger } from './utils/logger';
+
 export class SecurityService {
     private key: CryptoKey | null = null;
     private salt: Uint8Array;
@@ -49,7 +51,7 @@ export class SecurityService {
             const decrypted = await window.crypto.subtle.decrypt({ name: "AES-GCM", iv }, this.key, content);
             return JSON.parse(new TextDecoder().decode(decrypted));
         } catch (e) {
-            console.warn("Decryption failed. Wrong password or corrupt packet.", e);
+            logger.warn("Decryption failed. Wrong password or corrupt packet.", e);
             return null;
         }
     }

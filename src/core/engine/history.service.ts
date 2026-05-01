@@ -1,6 +1,6 @@
 import { LoroCore } from './loro-core';
 import { PresenceService } from './presence.service';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * HistoryService: Manages CRDT history traversal, diffing, and time travel.

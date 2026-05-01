@@ -1,6 +1,6 @@
 import { App, Notice, TAbstractFile, Events, Plugin, debounce } from 'obsidian';
 import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-crdt';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { P2PSettings } from '../../settings';
 import { PeerInfo } from '../interfaces/p2p-types';
 import { ISyncableDocument, ITreeIndexService } from '../interfaces';

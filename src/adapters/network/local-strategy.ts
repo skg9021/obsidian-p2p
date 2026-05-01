@@ -3,7 +3,7 @@ import { ConnectionStrategy, StrategyId } from '../../core/interfaces/connection
 import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
 import { LoroProvider } from './loro-trystero-provider';
 import { joinRoom as joinLocalRoom } from './trystero-local-strategy';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 import { ILoroCore } from '../../core/interfaces';
 
 export class LocalStrategy implements ConnectionStrategy {

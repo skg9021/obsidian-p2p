@@ -1,5 +1,5 @@
 import { Platform, Events, Notice } from 'obsidian';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 const DISCOVERY_PORT = 41238; // Using a unique port
 const DISCOVERY_MULTICAST_ADDRESS = '224.0.0.114';

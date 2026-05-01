@@ -1,15 +1,30 @@
+/**
+ * PeerInfo: Representation of a discovered peer in the network.
+ */
 export interface PeerInfo {
-    id: string; // Loro PeerIdStr
+    /** Unique Loro PeerId string for the peer */
+    id: string; 
+    /** User-defined display name */
     name: string;
+    /** Local IP address (if discovered via LAN) */
     ip?: string;
+    /** Local port (if discovered via LAN) */
     port?: number;
+    /** Where this peer was discovered from */
     source: 'local' | 'internet' | 'both' | 'unknown';
+    /** Whether this peer is acting as the network leader */
     isHost?: boolean;
-    peerId?: string; // Trystero/Signaling ID (often same as Loro PeerId if we set it)
+    /** Transport-specific ID (e.g., Trystero peer ID) */
+    peerId?: string; 
+    /** Timestamp of last communication */
     lastSeen?: number;
+    /** User's cursor/marker color */
     color?: string;
 }
 
+/**
+ * PeerState: Ephemeral metadata shared by a peer.
+ */
 export interface PeerState {
     name: string;
     ip?: string;
@@ -18,12 +33,18 @@ export interface PeerState {
     [key: string]: any;
 }
 
+/**
+ * AssetRegistryEntry: Metadata for a binary asset.
+ */
 export interface AssetRegistryEntry {
     hash: string;
     size: number;
     type: string;
 }
 
+/**
+ * TransferProgress: Status of an ongoing file/asset transfer.
+ */
 export interface TransferProgress {
     hash: string;
     filename: string;
@@ -32,36 +53,46 @@ export interface TransferProgress {
     peerId?: string;
 }
 
+/**
+ * ConflictItem: Represents a node involved in a sync conflict.
+ */
 export interface ConflictItem {
     nodeId: string;
     path: string;
     filename: string;
 }
 
+/**
+ * RegistryMetadata: Low-level metadata for a file/folder in the Loro tree.
+ */
 export interface RegistryMetadata {
     filename: string;
     type: 'file' | 'folder';
     peer_id: string;
     lamport: number;
-    hash?: string; // Content hash (MD5 for notes, SHA-256 for binaries)
-    size?: number; // File size in bytes
+    /** Content hash (MD5 for notes, SHA-256 for binaries) */
+    hash?: string; 
+    /** File size in bytes */
+    size?: number; 
 }
 
+/**
+ * NoteUpdatePayload: A partial CRDT update for a specific note.
+ */
 export interface NoteUpdatePayload {
     nodeId: string;
     update: Uint8Array;
 }
 
 /**
- * Payload for n-push message carrying a batch of updates.
+ * NotePushPayload: A batch of updates sent to a peer to bring them up to date.
  */
 export interface NotePushPayload {
     batches: Array<{nodeId: string, update: Uint8Array}>;
 }
 
 /**
- * Payload for n-reset message Used to converge frontiers when content
- * is identical but histories differ.
+ * NoteResetPayload: Force-sync payload used when histories diverge but content is same.
  */
 export interface NoteResetPayload {
     nodeId: string;
@@ -70,12 +101,14 @@ export interface NoteResetPayload {
 }
 
 /**
- * Payload for note-specific Version Vector request/response.
+ * NoteVVPayload: Loro Version Vector for a specific note.
  */
 export interface NoteVVPayload {
     nodeId: string;
     vv: Uint8Array;
 }
 
+/** Current connection state of a transport adapter */
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+/** Current state of the signaling process */
 export type SignalingStatus = 'idle' | 'searching' | 'running' | 'connecting' | 'connected' | 'error';

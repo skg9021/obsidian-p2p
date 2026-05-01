@@ -1,4 +1,4 @@
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * ChunkEngine: Manages the segmentation of outgoing files and reassembly of incoming bytes.

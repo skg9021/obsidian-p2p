@@ -1,4 +1,4 @@
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * S3FallbackManager: Manages the threshold for P2P discovery time.

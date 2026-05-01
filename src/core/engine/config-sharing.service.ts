@@ -1,7 +1,7 @@
 import { Notice } from 'obsidian';
 import { P2PSettings } from '../../settings';
 import { SecurityService } from '../../security';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { LoroService } from './loro.service';
 import { ProviderManager } from './provider-manager.service';
 

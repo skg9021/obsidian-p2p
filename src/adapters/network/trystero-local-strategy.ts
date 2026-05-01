@@ -1,5 +1,5 @@
 import { P2PSettings } from '../../settings';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 // @ts-ignore
 import strategy from 'trystero/src/strategy.js';
 // @ts-ignore

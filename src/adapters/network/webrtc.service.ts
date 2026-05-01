@@ -1,4 +1,5 @@
 import { Notice } from 'obsidian';
+import { logger } from '../../utils/logger';
 import { P2PSettings } from '../../settings';
 
 type SignalType = 'HELLO' | 'OFFER' | 'ANSWER' | 'CANDIDATE';
@@ -9,12 +10,24 @@ export interface SignalMessage {
     payload: any;
 }
 
+/**
+ * @deprecated Legacy protocol types. Use {@link SyncMessage} from src/core/interfaces/network.ts instead.
+ */
 export type SyncType = 'YJS_UPDATE' | 'YJS_SYNC_STEP_1' | 'YJS_SYNC_STEP_2';
+
+/**
+ * @deprecated Legacy protocol types. Use {@link SyncMessage} from src/core/interfaces/network.ts instead.
+ */
 export interface SyncMessage {
     type: SyncType;
     data: string; // Base64 encoded Uint8Array
 }
 
+/**
+ * @deprecated This service is part of the legacy WebRTC prototype.
+ * It is being replaced by the {@link NetworkManager} and {@link INetworkAdapter} 
+ * abstractions introduced in Phase 3. Use TrysteroAdapter for future P2P transport.
+ */
 export class WebrtcService {
     peers: Map<string, RTCPeerConnection> = new Map();
     dataChannels: Map<string, RTCDataChannel> = new Map();
@@ -76,7 +89,7 @@ export class WebrtcService {
         try {
             return JSON.parse(this.settings.iceServersJSON);
         } catch (e) {
-            console.error("Invalid STUN/TURN JSON", e);
+            logger.error("Invalid STUN/TURN JSON", e);
             return [{ urls: 'stun:stun.l.google.com:19302' }];
         }
     }

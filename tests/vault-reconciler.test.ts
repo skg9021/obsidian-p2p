@@ -14,7 +14,7 @@ jest.mock('obsidian', () => ({
 }));
 
 // Mock logger
-jest.mock('../src/core/engine/logger.service', () => ({
+jest.mock('../src/utils/logger', () => ({
     logger: {
         info: jest.fn(),
         debug: jest.fn(),

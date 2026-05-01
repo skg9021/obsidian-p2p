@@ -1,6 +1,6 @@
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
 import type P2PSyncPlugin from './main';
-import { logger } from './core/engine/logger.service';
+import { logger } from './utils/logger';
 import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
 import { LoroIdentityManager } from './core/engine/loro-identity-manager';
 

@@ -1,7 +1,7 @@
 import { MailboxBackend, MailboxDelta } from '../../core/interfaces/mailbox-backend.interface';
 import { RedisTransport } from './redis-transport';
 import { SecurityService } from '../../security';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * Generic Redis Streams adapter for the MailboxBackend interface.

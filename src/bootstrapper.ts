@@ -1,6 +1,6 @@
 import { App, Plugin, Events, Notice } from 'obsidian';
 import { P2PSettings } from './settings';
-import { logger } from './core/engine/logger.service';
+import { logger } from './utils/logger';
 import { SecurityService } from './security';
 import { LeaderElectionService } from './core/engine/leader-election.service';
 import { SystemState } from './core/interfaces';

@@ -1,6 +1,6 @@
 import { LoroDoc } from 'loro-crdt';
 import { MailboxBackend } from '../../core/interfaces/mailbox-backend.interface';
-import { logger } from '../../core/engine/logger.service';
+import { logger } from '../../utils/logger';
 
 /**
  * Orchestrates batched push/pull between a LoroDoc and a MailboxBackend.

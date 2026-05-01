@@ -1,5 +1,5 @@
 import { LoroService } from './loro.service';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { ProviderManager } from './provider-manager.service';
 import { Events } from 'obsidian';
 

@@ -1,7 +1,7 @@
 import { App, Events, EventRef } from 'obsidian';
 import { LoroDoc, decodeFrontiers, VersionVector } from 'loro-crdt';
 import { LoroService } from './loro.service';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { IProviderManager, IDocRepository, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta, ITreeIndexService } from '../interfaces';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 import { ConflictResolver } from './conflict-resolver';

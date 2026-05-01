@@ -1,7 +1,7 @@
 import { App, Events, debounce } from 'obsidian';
 import { LoroDoc, encodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
 import { P2PSettings } from '../../settings';
-import { logger } from './logger.service';
+import { logger } from '../../utils/logger';
 import { IDocStorage, IMetadataStorage, NoteLocalMeta } from '../interfaces/storage';
 import { LruCache } from '../../utils/lru-cache';
 import { IDocRepository } from '../interfaces';
