@@ -69,9 +69,9 @@ Instructions:
 1. First, summarize your plan and reasoning for this task. ALWAYS do this before calling any tools.
 2. Follow the Test-Driven Development (TDD) process defined in .agents/skills/tdd/SKILL.md.
 3. Mark the task (and its subtasks as you complete them) as [/] or [x] in $PROGRESS_FILE.
-4. Once implementation is finished and tests pass, make sure the main task and all subtasks are marked as [x] in $PROGRESS_FILE.
-5. Write a detailed, meaningful git commit message (following Conventional Commits) to a file named .ralph_commit_msg. Include a brief summary of changes in the body if the task was complex.
-6. IMPORTANT: DO NOT attempt multiple tasks in one session. EXIT immediately after marking the current task as [x] and writing the commit message.
+4. Once implementation is finished and tests pass, write a detailed, meaningful git commit message (following Conventional Commits) to a file named .ralph_commit_msg. Include a brief summary of changes in the body if the task was complex.
+5. MARK the task as [x] in $PROGRESS_FILE ONLY AFTER writing the commit message.
+6. IMPORTANT: DO NOT attempt multiple tasks in one session. EXIT immediately after marking the current task as [x].
 7. If you hit a blocker you cannot solve, explain why and DO NOT mark it as [x]."
 
     # Clean up any old commit message
@@ -107,9 +107,27 @@ Instructions:
     if [ $? -eq 0 ]; then
         echo "✅ Task #$TASK_ID completed and verified."
         
+        # User Review
+        git add .
+        echo ""
+        echo "🔍 CHANGES TO REVIEW:"
+        git diff --cached --stat
+        if [ -f .ralph_commit_msg ]; then
+            echo ""
+            echo "📝 PROPOSED COMMIT MESSAGE:"
+            cat .ralph_commit_msg
+            echo "--------------------------"
+        fi
+        
+        read -p "Press 'y' to commit and push, any other key to abort: " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            echo "❌ Commit aborted by user."
+            exit 1
+        fi
+
         # Automated Git Commit
         echo "💾 Committing changes for Task #$TASK_ID..."
-        git add .
         if [ -f .ralph_commit_msg ]; then
             git commit -F .ralph_commit_msg
             rm .ralph_commit_msg
