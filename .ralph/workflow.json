@@ -9,7 +9,7 @@
     {
       "id": "review",
       "persona": "Reviewer",
-      "model": "gemini-3.1-pro",
+      "model": "gemini-3-flash-preview",
       "skills": ["gsd-code-review"],
       "loop_back_to": "implement",
       "max_iterations": 3,

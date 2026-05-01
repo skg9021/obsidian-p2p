@@ -7,6 +7,11 @@ jest.mock('obsidian', () => ({
     Modal: class {},
     Notice: jest.fn(),
     Platform: { isMobile: false },
+    debounce: (fn: any) => {
+        const f = fn as any;
+        f.cancel = jest.fn();
+        return f;
+    },
     Events: class {
         on = jest.fn();
         off = jest.fn();

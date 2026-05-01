@@ -1,4 +1,4 @@
-import { execSync, spawnSync } from 'child_process';
+import { execSync, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -21,8 +21,6 @@ export class AgentManager {
         while (attempt <= maxAttempts) {
             console.log(`  [${role}] Running agent (Attempt ${attempt}/${maxAttempts})...`);
             try {
-                // Using gemini-cli directly. In a real environment, we'd use an SDK, 
-                // but we stick to the existing toolchain.
                 const args = [
                     '--model', modelToUse,
                     '--prompt', prompt,
@@ -31,22 +29,41 @@ export class AgentManager {
                     '--accept-raw-output-risk'
                 ];
                 
-                // Write prompt to log for debugging
                 fs.writeFileSync(logFile, `--- PROMPT ---\n${prompt}\n\n--- OUTPUT ---\n`, { flag: 'w' });
                 
-                const result = spawnSync('gemini', args, { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] });
-                
-                if (result.status !== 0) {
+                let fullOutput = "";
+                let errorOutput = "";
+
+                const agentProcess = spawn('gemini', args);
+
+                // Pipe output in real-time
+                agentProcess.stdout.on('data', (data) => {
+                    const chunk = data.toString();
+                    fullOutput += chunk;
+                    process.stdout.write(chunk); // Print to terminal
+                    fs.appendFileSync(logFile, chunk); // Log to file
+                });
+
+                agentProcess.stderr.on('data', (data) => {
+                    const chunk = data.toString();
+                    errorOutput += chunk;
+                    process.stderr.write(chunk); // Print to terminal
+                    fs.appendFileSync(logFile, chunk); // Log to file
+                });
+
+                const exitCode = await new Promise((resolve) => {
+                    agentProcess.on('close', resolve);
+                });
+
+                if (exitCode !== 0) {
                     throw { 
-                        stdout: result.stdout, 
-                        stderr: result.stderr,
-                        status: result.status
+                        stdout: fullOutput, 
+                        stderr: errorOutput,
+                        status: exitCode
                     };
                 }
 
-                const output = result.stdout;
-                fs.appendFileSync(logFile, output);
-                return output;
+                return fullOutput;
             } catch (error) {
                 const stderr = error.stderr?.toString() || "";
                 const stdout = error.stdout?.toString() || "";
@@ -55,7 +72,7 @@ export class AgentManager {
                 fs.appendFileSync(logFile, `\n--- ERROR ---\n${fullLog}`);
 
                 if (fullLog.includes('429') || fullLog.includes('Too Many Requests') || fullLog.includes('RESOURCE_EXHAUSTED')) {
-                    console.log(`  [${role}] ⚠️ Rate limit detected. Retrying in ${retryDelay / 1000}s...`);
+                    console.log(`\n  [${role}] ⚠️ Rate limit detected. Retrying in ${retryDelay / 1000}s...`);
                     await new Promise(resolve => setTimeout(resolve, retryDelay));
                     retryDelay *= 2;
                     attempt++;

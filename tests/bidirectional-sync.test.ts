@@ -48,6 +48,8 @@ describe('Bidirectional Sync (TDD)', () => {
             getDoc: jest.fn(),
             getNoteMeta: jest.fn(),
             buildManifest: jest.fn(),
+            flushAll: jest.fn().mockResolvedValue(undefined),
+            importRemoteUpdate: jest.fn().mockResolvedValue(undefined),
         };
 
         mockProviderManager = {
@@ -85,7 +87,8 @@ describe('Bidirectional Sync (TDD)', () => {
             mockStateTracker as any,
             mockReconciler as any,
             mockConflictResolver as any,
-            mockState as any
+            mockState as any,
+            {} as any // treeIndex
         );
 
         orchestrator.initialize();

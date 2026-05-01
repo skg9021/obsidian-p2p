@@ -5,7 +5,7 @@ import { SecurityService } from './security';
 import { LeaderElectionService } from './core/engine/leader-election.service';
 import { SystemState } from './core/interfaces';
 import { SystemStateTracker } from './core/engine/system-state-tracker';
-import { NoteBlobService } from './core/engine/note-blob.service';
+import { DocRepository } from './core/engine/doc-repository.service';
 import { IndexedDBStorageProvider } from './adapters/storage/indexed-db.provider';
 import { LoroCore } from './core/engine/loro-core';
 import { ConflictResolver } from './core/engine/conflict-resolver';
@@ -42,7 +42,7 @@ export class P2PBootstrapper {
 
     // Service Instances
     /** Service for managing individual Markdown note CRDTs. */
-    public noteBlob!: NoteBlobService;
+    public noteBlob!: DocRepository;
     /** The core Loro document manager. */
     public loroCore!: LoroCore;
     /** High-level facade for CRDT and reconciliation operations. */
@@ -118,7 +118,7 @@ export class P2PBootstrapper {
             // No side effects allowed in constructors.
             
             const storageProvider = new IndexedDBStorageProvider();
-            this.noteBlob = new NoteBlobService(app, settings, events, storageProvider);
+            this.noteBlob = new DocRepository(app, settings, events, storageProvider);
             
             this.loroCore = new LoroCore();
             
@@ -170,10 +170,10 @@ export class P2PBootstrapper {
 
             // PHASE 1: Infrastructure & Storage
             this.stateTracker.setState(SystemState.HYDRATING);
-            logger.info('[Bootstrapper] Initializing Blob Storage...');
-            await blobStorage.initialize();
+            logger.info('[Bootstrapper] Initializing Storage Provider...');
+            await storageProvider.initialize();
             
-            logger.info('[Bootstrapper] Initializing Note Blob Service...');
+            logger.info('[Bootstrapper] Initializing Doc Repository...');
             await this.noteBlob.initialize();
 
             logger.info('[Bootstrapper] Initializing Tree Index Service...');

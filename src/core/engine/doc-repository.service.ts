@@ -4,13 +4,13 @@ import { P2PSettings } from '../../settings';
 import { logger } from './logger.service';
 import { IDocStorage, IMetadataStorage, NoteLocalMeta } from '../interfaces/storage';
 import { LruCache } from '../../utils/lru-cache';
-import { INoteBlobService } from '../interfaces';
+import { IDocRepository } from '../interfaces';
 
 /**
  * Manages the lifecycle of individual Markdown note Loro Documents.
  * Coordinates between RAM (LRU Cache) and Persistence (IDocStorage & IMetadataStorage).
  */
-export class NoteBlobService implements INoteBlobService {
+export class DocRepository implements IDocRepository {
     /** RAM cache for open LoroDocs to avoid redundant IndexedDB reads. */
     private cache: LruCache<LoroDoc>;
     /** The local Loro PeerID string. */
@@ -31,10 +31,10 @@ export class NoteBlobService implements INoteBlobService {
             maxSize: this.settings.maxLruNoteDocs || 30,
             onEvict: async (id, doc) => {
                 try {
-                    logger.debug(`[NoteBlob] Evicting ${id} to persistent storage`);
+                    logger.debug(`[DocRepo] Evicting ${id} to persistent storage`);
                     await this.flushSnapshot(id, doc, true);
                 } catch (err) {
-                    logger.error(`[NoteBlob] Eviction failed for ${id}:`, err);
+                    logger.error(`[DocRepo] Eviction failed for ${id}:`, err);
                 }
             }
         });
@@ -47,7 +47,7 @@ export class NoteBlobService implements INoteBlobService {
         if (this.initialized) return;
         await this.storage.initialize();
         this.initialized = true;
-        logger.info('[NoteBlob] Initialized with storage backend');
+        logger.info('[DocRepo] Initialized with storage backend');
     }
 
     /**
@@ -74,7 +74,7 @@ export class NoteBlobService implements INoteBlobService {
             try {
                 snapshot = await this.storage.load(nodeId);
             } catch (err) {
-                logger.error(`[NoteBlob] Persistent storage read failed for ${nodeId}`, err);
+                logger.error(`[DocRepo] Persistent storage read failed for ${nodeId}`, err);
             }
         }
 
@@ -86,7 +86,7 @@ export class NoteBlobService implements INoteBlobService {
             try {
                 doc.import(snapshot);
             } catch (e) {
-                logger.error(`[NoteBlob] Failed to import snapshot for ${nodeId}`, e);
+                logger.error(`[DocRepo] Failed to import snapshot for ${nodeId}`, e);
             }
         }
 
@@ -105,7 +105,7 @@ export class NoteBlobService implements INoteBlobService {
                 try {
                     const summary = this.summarizeUpdate(update);
                     if (summary.changeCount > 0) {
-                        logger.info(`[NoteBlob] [n-upd] SENDING update for ${nodeId.substring(0, 8)}:`, summary);
+                        logger.info(`[DocRepo] [n-upd] SENDING update for ${nodeId.substring(0, 8)}:`, summary);
                     }
                 } catch (e) { }
             }
@@ -148,7 +148,7 @@ export class NoteBlobService implements INoteBlobService {
                 if ((doc as any).setPeerId) (doc as any).setPeerId(this.mainPeerId);
                 else if ((doc as any).set_peer_id) (doc as any).set_peer_id(this.mainPeerId);
             } catch (e) {
-                logger.warn('[NoteBlob] Could not set stable PeerID on note doc', e);
+                logger.warn('[DocRepo] Could not set stable PeerID on note doc', e);
             }
         }
     }
@@ -160,9 +160,9 @@ export class NoteBlobService implements INoteBlobService {
     async storeExternalSnapshot(hash: string, data: Uint8Array) {
         try {
             await this.storage.save(hash, data);
-            logger.info(`[NoteBlob] Replicating blob ${hash.substring(0, 8)} to persistence`);
+            logger.info(`[DocRepo] Replicating blob ${hash.substring(0, 8)} to persistence`);
         } catch (err) {
-            logger.error(`[NoteBlob] Failed to store external snapshot ${hash}`, err);
+            logger.error(`[DocRepo] Failed to store external snapshot ${hash}`, err);
         }
     }
 
@@ -189,7 +189,7 @@ export class NoteBlobService implements INoteBlobService {
             doc.import(update);
             doc.commit();
         } catch (e) {
-            logger.error(`[NoteBlob] Failed to import remote update for ${nodeId}`, e);
+            logger.error(`[DocRepo] Failed to import remote update for ${nodeId}`, e);
         }
     }
 
@@ -202,14 +202,14 @@ export class NoteBlobService implements INoteBlobService {
         this.cache.forEach(doc => doc.detach());
         this.cache.clear();
         await this.storage.clear();
-        logger.info('[NoteBlob] All persistent and RAM note blobs cleared');
+        logger.info('[DocRepo] All persistent and RAM note blobs cleared');
     }
 
     async flushSnapshot(nodeId: string, doc: LoroDoc, force: boolean = false) {
         try {
             const snapshot = doc.export({ mode: 'snapshot' });
             await this.storage.save(nodeId, snapshot);
-            logger.debug(`[NoteBlob] Saved snapshot for ${nodeId.substring(0, 8)} (${snapshot.byteLength} bytes)`);
+            logger.debug(`[DocRepo] Saved snapshot for ${nodeId.substring(0, 8)} (${snapshot.byteLength} bytes)`);
             if (force) {
                 const debouncer = this.saveDebouncers.get(nodeId);
                 if (debouncer) {
@@ -218,15 +218,23 @@ export class NoteBlobService implements INoteBlobService {
                 }
             }
         } catch (err) {
-            logger.error(`[NoteBlob] Flush failed for ${nodeId}`, err);
+            logger.error(`[DocRepo] Flush failed for ${nodeId}`, err);
         }
     }
 
     /**
      * Returns the binary encoded Version Vector for a specific note's CRDT.
      * Used for proactive handshaking.
+     * 
+     * OPTIMIZATION: Attempts to retrieve the cached Version Vector from 
+     * IMetadataStorage first to avoid loading and deserializing the full 
+     * CRDT snapshot from disk.
      */
     public async getVV(nodeId: string): Promise<Uint8Array> {
+        const meta = await this.storage.getNoteMeta(nodeId);
+        if (meta && meta.versionVector) {
+            return meta.versionVector;
+        }
         const doc = await this.getDoc(nodeId);
         return doc.version().encode();
     }
@@ -262,7 +270,7 @@ export class NoteBlobService implements INoteBlobService {
     }
 
     public async garbageCollect(activeIds: Set<string>): Promise<void> {
-        logger.info('[NoteBlob] Starting Garbage Collection...');
+        logger.info('[DocRepo] Starting Garbage Collection...');
         const allMeta = await this.storage.getAllNoteMeta();
         let purgedCount = 0;
 
@@ -274,7 +282,7 @@ export class NoteBlobService implements INoteBlobService {
             }
         }
 
-        logger.info(`[NoteBlob] GC Complete. Purged ${purgedCount} unreferenced blobs.`);
+        logger.info(`[DocRepo] GC Complete. Purged ${purgedCount} unreferenced blobs.`);
     }
 
     /**
@@ -313,7 +321,7 @@ export class NoteBlobService implements INoteBlobService {
         // 5. Re-subscribe to changes
         this.subscribeToDoc(nodeId, freshDoc);
 
-        logger.info(`[NoteBlob] Replaced doc for ${nodeId} with canonical snapshot`);
+        logger.info(`[DocRepo] Replaced doc for ${nodeId} with canonical snapshot`);
     }
 
     /**
@@ -332,7 +340,7 @@ export class NoteBlobService implements INoteBlobService {
 
             // Encode frontiers for divergence detection
             const frontiers = encodeFrontiers(doc.frontiers());
-            // Encode version vector for fast delta sync
+            // Encode version vector for fast delta sync (Handshake Performance Optimization)
             const versionVector = doc.version().encode();
 
             await this.storage.putNoteMeta(nodeId, {
@@ -342,7 +350,7 @@ export class NoteBlobService implements INoteBlobService {
                 lastModified: Date.now()
             });
         } catch (err) {
-            logger.error(`[NoteBlob] Failed to persist note meta for ${nodeId}`, err);
+            logger.error(`[DocRepo] Failed to persist note meta for ${nodeId}`, err);
         }
     }
 
@@ -361,7 +369,7 @@ export class NoteBlobService implements INoteBlobService {
     }
 
     public async flushAll() {
-        logger.info(`[NoteBlob] Flushing all ${this.saveDebouncers.size} pending note snapshots...`);
+        logger.info(`[DocRepo] Flushing all ${this.saveDebouncers.size} pending note snapshots...`);
         const promises: Promise<void>[] = [];
 
         // Use the cache to find all active docs that have pending debouncers
@@ -376,7 +384,7 @@ export class NoteBlobService implements INoteBlobService {
         }
 
         await Promise.all(promises);
-        logger.info('[NoteBlob] Flush all complete');
+        logger.info('[DocRepo] Flush all complete');
     }
 
     async destroy() {
@@ -386,3 +394,4 @@ export class NoteBlobService implements INoteBlobService {
         await this.storage.destroy();
     }
 }
+

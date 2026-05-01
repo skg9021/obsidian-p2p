@@ -10,7 +10,9 @@ export interface NoteLocalMeta {
     frontiers: Uint8Array;
     /** 
      * Binary-encoded Loro VersionVector. 
-     * Cached here to avoid expensive runtime deserialization of the full CRDT.
+     * CRITICAL PERFORMANCE OPTIMIZATION: Cached here to avoid expensive O(N) runtime 
+     * deserialization of the full CRDT blob during peer handshakes. 
+     * Allows O(1) comparison of document states.
      */
     versionVector: Uint8Array;
     /** Unix timestamp (ms) of the last modification. */
@@ -37,7 +39,8 @@ export interface IDocStorage {
 
 /**
  * IMetadataStorage handles fast-access sync metadata.
- * This is an index for lightning-fast peer discovery handshakes.
+ * This is an index for lightning-fast peer discovery handshakes, providing
+ * instant access to document versions without reading full history blobs.
  */
 export interface IMetadataStorage {
     /** Retrieves local metadata for a specific node. */

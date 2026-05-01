@@ -60,10 +60,10 @@ export interface ISystemStateTracker extends IDestroyable {
 }
 
 /**
- * INoteBlobService: Manages content-addressable storage (CAS) for note snapshots and binary blobs.
- * Handles hash computation and delta synchronization for offloaded notes.
+ * IDocRepository: Manages the lifecycle of individual Markdown note Loro Documents.
+ * Coordinates between RAM (LRU Cache) and Persistence (IDocStorage & IMetadataStorage).
  */
-export interface INoteBlobService {
+export interface IDocRepository {
     /** Prepares the underlying storage engine (e.g. IndexedDB). */
     initialize(): Promise<void>;
     /** Retrieves or creates a Loro document for a specific node ID from storage. */

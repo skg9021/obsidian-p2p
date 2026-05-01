@@ -14,7 +14,7 @@ import { PeerInfo } from './core/interfaces/p2p-types';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
 import { docStore, updateLoroState } from './ui/loroStore';
 import { ENABLE_QR_FUNCTIONALITY } from './settings-types';
-import { NoteBlobService } from './core/engine/note-blob.service';
+import { DocRepository } from './core/engine/doc-repository.service';
 import { ProviderManager } from './core/engine/provider-manager.service';
 import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { P2PBootstrapper } from './bootstrapper';
@@ -28,7 +28,7 @@ export default class P2PSyncPlugin extends Plugin {
     // Core Services (Proxies from bootstrapper for backward compatibility/UI access)
     public get events() { return this.bootstrapper?.loroService?.events; }
     public get loroService() { return this.bootstrapper?.loroService; }
-    public get noteBlobService() { return this.bootstrapper?.noteBlob; }
+    public get docRepository() { return this.bootstrapper?.noteBlob; }
     public get providerManager() { return this.bootstrapper?.providerManager; }
     public get syncOrchestrator() { return this.bootstrapper?.syncOrchestrator; }
     public get fileTransfer() { return this.bootstrapper?.fileTransfer; }
@@ -141,7 +141,7 @@ export default class P2PSyncPlugin extends Plugin {
                 }
                 const confirmed = await this.confirmReset();
                 if (confirmed) {
-                    await this.loroService.fullReset(this.noteBlobService, this.fileTransfer);
+                    await this.loroService.fullReset(this.docRepository, this.fileTransfer);
                 }
             }
         });
@@ -295,10 +295,10 @@ export default class P2PSyncPlugin extends Plugin {
 
         // Also refresh history for active file if it's a markdown file
         const activeFile = this.app.workspace.getActiveFile();
-        if (activeFile && activeFile.extension === 'md' && this.noteBlobService && this.loroService) {
+        if (activeFile && activeFile.extension === 'md' && this.docRepository && this.loroService) {
             const nodeId = this.loroService.getIDByPath(activeFile.path);
             if (nodeId) {
-                const noteDoc = await this.noteBlobService.getDoc(nodeId);
+                const noteDoc = await this.docRepository.getDoc(nodeId);
                 if (noteDoc) {
                     patch.history = this.loroService.getHistory(noteDoc);
                     patch.isDetached = this.loroService.getIsDetached(noteDoc);

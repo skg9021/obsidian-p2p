@@ -7,7 +7,7 @@ import { PresenceService } from '../../src/core/engine/presence.service';
 import { HistoryService } from '../../src/core/engine/history.service';
 import { ReconciliationState } from '../../src/core/reconciler/reconciliation-state';
 import { VaultFilter } from '../../src/core/reconciler/vault-filter';
-import { NoteBlobService } from '../../src/core/engine/note-blob.service';
+import { DocRepository } from '../../src/core/engine/doc-repository.service';
 import { TreeIndexService } from '../../src/core/engine/tree-index.service';
 import { LoroSyncableDocument } from '../../src/adapters/obsidian/loro-syncable-document';
 import { DEFAULT_SETTINGS } from '../../src/settings-types';
@@ -39,21 +39,29 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
     const loroCore = new LoroCore();
     
     // Mock Blob Storage for testing
+    const snapshots = new Map<string, Uint8Array>();
+    const metadata = new Map<string, any>();
+    const mappings = new Map<string, string>();
+
     const mockBlobStorage: any = {
         initialize: jest.fn().mockResolvedValue(undefined),
-        load: jest.fn().mockResolvedValue(undefined),
-        save: jest.fn().mockResolvedValue(undefined),
-        remove: jest.fn().mockResolvedValue(undefined),
-        clear: jest.fn().mockResolvedValue(undefined),
+        load: jest.fn().mockImplementation(async (id) => snapshots.get(id)),
+        save: jest.fn().mockImplementation(async (id, data) => snapshots.set(id, data)),
+        remove: jest.fn().mockImplementation(async (id) => snapshots.delete(id)),
+        clear: jest.fn().mockImplementation(async () => {
+            snapshots.clear();
+            metadata.clear();
+            mappings.clear();
+        }),
         destroy: jest.fn().mockResolvedValue(undefined),
-        getNoteMeta: jest.fn().mockResolvedValue(undefined),
-        putNoteMeta: jest.fn().mockResolvedValue(undefined),
-        getAllNoteMeta: jest.fn().mockResolvedValue(new Map()),
-        deleteNoteMeta: jest.fn().mockResolvedValue(undefined),
-        getMapping: jest.fn().mockResolvedValue(undefined),
-        putMapping: jest.fn().mockResolvedValue(undefined),
-        deleteMapping: jest.fn().mockResolvedValue(undefined),
-        getAllMappings: jest.fn().mockResolvedValue(new Map()),
+        getNoteMeta: jest.fn().mockImplementation(async (id) => metadata.get(id)),
+        putNoteMeta: jest.fn().mockImplementation(async (id, meta) => metadata.set(id, meta)),
+        getAllNoteMeta: jest.fn().mockImplementation(async () => new Map(metadata)),
+        deleteNoteMeta: jest.fn().mockImplementation(async (id) => metadata.delete(id)),
+        getMapping: jest.fn().mockImplementation(async (path) => mappings.get(path)),
+        putMapping: jest.fn().mockImplementation(async (path, nodeId) => mappings.set(path, nodeId)),
+        deleteMapping: jest.fn().mockImplementation(async (path) => mappings.delete(path)),
+        getAllMappings: jest.fn().mockImplementation(async () => new Map(mappings)),
     };
 
     const plugin = { 
@@ -62,7 +70,7 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
         saveSettings: jest.fn().mockResolvedValue(undefined)
     } as any;
 
-    const noteBlob = new NoteBlobService(app, settings, events, mockBlobStorage);
+    const noteBlob = new DocRepository(app, settings, events, mockBlobStorage);
     const treeIndex = new TreeIndexService(mockBlobStorage);
     const reconciliationState = new ReconciliationState(mockBlobStorage);
     const filter = new VaultFilter();

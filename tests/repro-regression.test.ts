@@ -30,7 +30,11 @@ jest.mock('obsidian', () => ({
             }
         }
     },
-    debounce: (fn: any) => fn,
+    debounce: (fn: any) => {
+        const f = fn as any;
+        f.cancel = jest.fn();
+        return f;
+    },
 }));
 
 describe('Regression Reproduction: Offline Edits Overwritten', () => {
@@ -85,10 +89,16 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
         // Mock ProviderManagers to route events between A and B
         mockProviderManagerA = {
             sendNoteVVReq: jest.fn().mockImplementation(async (id, vv, peer) => {
-                await mockEventsB.trigger('note:vv-request-received', id, vv, 'peer-A');
+                await mockEventsB.trigger('note:vv-req-received', id, vv, 'peer-A');
             }),
             sendNoteVVRes: jest.fn().mockImplementation(async (id, update, peer) => {
-                await mockEventsB.trigger('note:vv-response-received', id, update, 'peer-A');
+                await mockEventsB.trigger('note:vv-res-received', id, update, 'peer-A');
+            }),
+            sendNoteRequest: jest.fn().mockImplementation(async (id, peer) => {
+                await mockEventsB.trigger('note:snapshot-requested', id, 'peer-A');
+            }),
+            sendNoteSnapshot: jest.fn().mockImplementation(async (id, snapshot, peer) => {
+                await mockEventsB.trigger('note:remote-update', id, snapshot);
             }),
             broadcastNoteManifest: jest.fn().mockImplementation(async (manifest) => {
                 await mockEventsB.trigger('note:manifest-received', manifest, 'peer-A');
@@ -97,10 +107,16 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
 
         mockProviderManagerB = {
             sendNoteVVReq: jest.fn().mockImplementation(async (id, vv, peer) => {
-                await mockEventsA.trigger('note:vv-request-received', id, vv, 'peer-B');
+                await mockEventsA.trigger('note:vv-req-received', id, vv, 'peer-B');
             }),
             sendNoteVVRes: jest.fn().mockImplementation(async (id, update, peer) => {
-                await mockEventsA.trigger('note:vv-response-received', id, update, 'peer-B');
+                await mockEventsA.trigger('note:vv-res-received', id, update, 'peer-B');
+            }),
+            sendNoteRequest: jest.fn().mockImplementation(async (id, peer) => {
+                await mockEventsA.trigger('note:snapshot-requested', id, 'peer-B');
+            }),
+            sendNoteSnapshot: jest.fn().mockImplementation(async (id, snapshot, peer) => {
+                await mockEventsA.trigger('note:remote-update', id, snapshot);
             }),
             broadcastNoteManifest: jest.fn().mockImplementation(async (manifest) => {
                 await mockEventsA.trigger('note:manifest-received', manifest, 'peer-B');

@@ -5,10 +5,10 @@
 - **ESNext**: Modern JavaScript features (async/await, destructuring, optional chaining).
 
 ## Naming Conventions
-- **Files**: kebab-case for most files (e.g., `note-blob.service.ts`).
+- **Files**: kebab-case for most files (e.g., `doc-repository.service.ts`).
 - **Classes**: PascalCase (e.g., `SyncOrchestrator`).
 - **Methods/Variables**: camelCase (e.g., `broadcastNoteUpdate`).
-- **Interfaces**: Prefixed with `I` (e.g., `INoteBlobService`).
+- **Interfaces**: Prefixed with `I` (e.g., `IDocRepository`).
 
 ## Service Patterns
 - **Interfaces**: Core services are defined by interfaces in `src/services/interfaces.ts` to allow for easy mocking and decoupled testing.

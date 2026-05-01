@@ -1,6 +1,6 @@
 import { LoroTreeNode } from 'loro-crdt';
 import { LoroCore } from './loro-core';
-import { NoteBlobService } from './note-blob.service';
+import { DocRepository } from './doc-repository.service';
 import { logger } from './logger.service';
 import { P2PSettings } from '../../settings';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
@@ -12,7 +12,7 @@ export class ConflictResolver {
     constructor(
         private core: LoroCore, 
         private settings: P2PSettings,
-        private noteBlob: NoteBlobService,
+        private noteBlob: DocRepository,
         private state: ReconciliationState
     ) {}
 

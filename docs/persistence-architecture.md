@@ -1,54 +1,76 @@
-# Persistence Architecture: Binary Registry (.loro)
+# Persistence Architecture: Segregated Storage Layer
 
-This document details the binary persistence layer used to maintain CRDT identity and sync state across Obsidian restarts.
+This document details the persistence layer used to maintain CRDT identity, sync state, and file system mappings across Obsidian restarts.
 
 ## Overview
-Unlike standard Obsidian plugins that store settings in a lightweight `data.json` file, this P2P plugin manages a complex CRDT "Mathematical Universe" (history, tombstones, and Lamport clocks). We use a dedicated binary snapshot file to ensure high performance and data integrity.
 
-### Storage Location
-- **Path**: `.obsidian/plugins/obsidian-plugin-p2p/vault-state.loro`
-- **Format**: Raw Binary (Loro Snapshot mode)
-- **Adapter**: Uses `app.vault.adapter` for direct filesystem access.
+The persistence layer is decoupled into three domain-driven interfaces to ensure high performance, scalability, and flexibility for future storage backends.
 
-## Identity Integrity
-The `.loro` snapshot is critical for avoiding the **"Frontier Not Found"** loop. By persisting the local `LoroDoc`, we preserve:
-1.  **PeerID**: The unique identity of the local device.
-2.  **Frontiers**: The current state of the global DAG (Version Vectors).
-3.  **Tombstones**: Information about deleted files so they stay deleted.
+### Storage Backend
+- **Implementation**: `IndexedDBStorageProvider`
+- **Location**: Browser IndexedDB (`p2p-note-blobs` database)
+- **Primary Reason**: Efficient handling of large binary blobs and fast indexing of sync metadata without blocking the main UI thread.
+
+## Segregated Interfaces
+
+### 1. `IDocStorage` (The Byte Store)
+Deals exclusively with raw binary blobs representing Loro CRDT snapshots.
+- **Store Name**: `snapshots`
+- **Responsibility**: Storing the authoritative binary state of each note.
+- **Optimization**: Supports `loadSubdocs()` for future block-level collaboration (e.g., Canvas files).
+
+### 2. `IMetadataStorage` (The Handshake Index)
+A lightning-fast index used for peer discovery and delta sync handshakes.
+- **Store Name**: `metadata`
+- **Payload**: `NoteLocalMeta` (hash, frontiers, versionVector, lastModified).
+- **Optimization**: **Version Vector Caching**. By proactively caching the encoded `versionVector`, the system can perform sync handshakes in O(1) time without deserializing large binary CRDT blobs.
+
+### 3. `IMappingStorage` (The Reconciler Map)
+Connects Obsidian's file system paths to internal CRDT NodeIDs.
+- **Store Name**: `mappings`
+- **Responsibility**: Fast lookup of NodeIDs by path during file system events (create, rename, delete).
+- **Isolation**: Allows the `VaultReconciler` to function without importing heavy CRDT logic.
+
+## The DocRepository (RAM Cache)
+
+The `DocRepository` acts as the centralized manager that bridges RAM (LRU Cache) and persistence.
+
+- **Cache Strategy**: LRU (Least Recently Used) with a default size of 30 documents.
+- **Write-Through**: When a document is modified, it is debounced and then flushed to BOTH `IDocStorage` (snapshot) and `IMetadataStorage` (sync metadata).
+
+```mermaid
+graph TD
+    %% RAM Cache / Manager Layer
+    DR[DocRepository]
+    
+    %% Interface Layer
+    IDS(«interface»<br/>IDocStorage)
+    IMS(«interface»<br/>IMetadataStorage)
+    IMap(«interface»<br/>IMappingStorage)
+    
+    %% Concrete Implementation Layer
+    IDB[IndexedDBStorageProvider]
+    
+    %% Relationships
+    DR -->|Manages Bytes| IDS
+    DR -->|Manages Sync Indexes| IMS
+    
+    VR[VaultReconciler] -->|Updates Paths| IMap
+    
+    IDS -.->|Implemented by| IDB
+    IMS -.->|Implemented by| IDB
+    IMap -.->|Implemented by| IDB
+```
 
 ## Persistence Lifecycle
 
 ### 1. Re-hydration (Bootup)
-On startup, `LoroService` attempts to read the `vault-state.loro` file.
-- If found: The plugin calls `importSnapshot()`. This re-binds all container handles (Tree, Registry, Presence) to the loaded state.
-- If missing: The plugin initiates a "Genesis Bootstrap" (crawling the vault to create a fresh CRDT tree).
+On startup, the `IndexedDBStorageProvider` is initialized. `DocRepository` and `VaultReconciler` load their respective initial states from the metadata and mapping stores.
 
-### 2. Durable Shutdown (Flush)
-To prevent state corruption during Obsidian exits, we implement a **synchronous-style flush**.
-- **Location**: `onunload()` hook in `main.ts`.
-- **Action**: `loroService.flushRegistry()` is awaited before the plugin context is destroyed.
-- **Race Condition Guard**: The debouncer is cancelled and the final `LoroCore.exportSnapshot()` is immediately committed to disk.
+### 2. Active Debounce & Flush
+Local updates trigger a 2-second debounced save.
+- **Action**: `DocRepository` exports the CRDT snapshot and computes sync metadata (including the Version Vector).
+- **Commit**: The snapshot is saved to `IDocStorage` and metadata to `IMetadataStorage`.
 
-### 3. Active Debounce
-Local edits in the vault trigger a debounced save operation.
-- **Interval**: 5 seconds.
-- **Rationale**: Balances disk I/O performance with data safety.
-
-```mermaid
-sequenceDiagram
-    participant C as LoroCore
-    participant S as LoroService
-    participant D as Vault Adapter
-
-    Note over C,D: Periodic Debounced Save
-    C->>S: Local Update Event
-    S->>S: debounce(5000ms)
-    S->>C: exportSnapshot()
-    C-->>S: Uint8Array
-    S->>D: writeBinary('vault-state.loro')
-
-    Note over C,D: Shutdown Flush
-    S->>S: onunload()
-    S->>S: cancel debouncer
-    S->>S: flushRegistry() (Awaited)
-```
+### 3. Handshake Efficiency
+When a peer joins, `DocRepository.getVV(nodeId)` instantly retrieves the cached Version Vector from `IMetadataStorage`, enabling millisecond-latency handshakes even for vaults with thousands of notes.

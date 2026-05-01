@@ -6,7 +6,7 @@ import { S3SyncService } from '../../adapters/storage/s3-sync.service';
 import { LoroMap, LoroTreeNode } from 'loro-crdt';
 import { AssetRegistryEntry, RegistryMetadata } from '../interfaces/p2p-types';
 import { ProviderManager } from './provider-manager.service';
-import { NoteBlobService } from './note-blob.service';
+import { DocRepository } from './doc-repository.service';
 
 // Sub-services
 import { VaultReconciler } from '../reconciler/vault-reconciler.service';
@@ -38,7 +38,7 @@ export class FileTransferService {
         private app: App,
         private loro: LoroService,
         private providerManager: ProviderManager,
-        private noteBlob: NoteBlobService,
+        private noteBlob: DocRepository,
         private settings: P2PSettings,
         private s3Sync: S3SyncService,
         private reconciler: VaultReconciler

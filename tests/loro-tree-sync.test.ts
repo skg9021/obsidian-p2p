@@ -57,7 +57,11 @@ jest.mock('obsidian', () => ({
     },
     TAbstractFile: class TAbstractFile {},
     Notice: jest.fn(),
-    debounce: (fn: any) => fn,
+    debounce: (fn: any) => {
+        const f = fn as any;
+        f.cancel = jest.fn();
+        return f;
+    },
     Platform: { isMobile: false },
     normalizePath: (p: string) => p,
     PluginSettingTab: class {},

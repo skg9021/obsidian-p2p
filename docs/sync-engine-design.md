@@ -74,7 +74,8 @@ The system operates in two distinct modes:
 ### Mode 1: Catch-Up (Frontier Exchange)
 1. **Trigger**: Peer Join / Reconnect.
 2. **Handshake**:
-   - Exchange `Frontier` (Version Vector).
+   - Exchange `n-manifest`: A compact map of `nodeId -> NoteLocalMeta`.
+   - **Performance Note**: The `NoteLocalMeta` includes a cached `versionVector`. This allows peers to compare states and identify missing deltas instantly without deserializing binary snapshots from disk.
    - `exportFrom(peer_frontier)` -> Send payload.
    - Target executes `doc.import(payload)`.
 3. **Reconciliation**:

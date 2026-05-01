@@ -63,13 +63,14 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
         orchestrator = new SyncOrchestrator(
             mockApp as any,
             mockEvents,
-            mockLoro,
-            mockNoteBlob,
-            mockProviderManager,
-            mockStateTracker,
-            mockReconciler,
-            mockConflictResolver,
-            mockState
+            mockLoro as any,
+            mockNoteBlob as any,
+            mockProviderManager as any,
+            mockStateTracker as any,
+            mockReconciler as any,
+            mockConflictResolver as any,
+            mockState,
+            {} as any // treeIndex
         );
         orchestrator.initialize();
     });

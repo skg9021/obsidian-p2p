@@ -47,7 +47,9 @@ export const Platform = {
 };
 export function normalizePath(path: string) { return path; }
 export function debounce(func: any, wait: number, immediate: boolean) {
-    return func;
+    const f = func as any;
+    f.cancel = () => { };
+    return f;
 }
 export class PluginSettingTab {
     app: any;

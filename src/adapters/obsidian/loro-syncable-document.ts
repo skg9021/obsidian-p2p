@@ -2,7 +2,7 @@ import { LoroCore } from '../../core/engine/loro-core';
 import { ISyncableDocument, INodeMetadata } from '../../core/interfaces';
 
 import { LoroTreeNode } from 'loro-crdt';
-import { NoteBlobService } from '../../core/engine/note-blob.service';
+import { DocRepository } from '../../core/engine/doc-repository.service';
 import { logger } from '../../core/engine/logger.service';
 
 /**
@@ -16,7 +16,7 @@ export class LoroSyncableDocument implements ISyncableDocument {
 
     constructor(
         private core: LoroCore,
-        private noteBlob: NoteBlobService
+        private noteBlob: DocRepository
     ) {}
 
     /**
@@ -112,7 +112,7 @@ export class LoroSyncableDocument implements ISyncableDocument {
             hash = await this.noteBlob.computeHash(data);
         } else {
             // For markdown, we NO LONGER update the structural root hash.
-            // The hash is managed purely in NoteBlobService via n-manifest.
+            // The hash is managed purely in DocRepository via n-manifest.
             return; 
         }
 
