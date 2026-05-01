@@ -58,11 +58,11 @@ Instructions:
 `;
 
         if (role.toLowerCase() === 'implementer') {
-            instructionText += `3. Check the review file at: ${config.reviewFilePath || 'ralph_review.json'}. For any "Pending" comments you fix, update their status to "Resolved".\n`;
+            instructionText += `3. Check the review file at: ${config.reviewFilePath || 'ralph_review.json'}. IMPORTANT: If this file is ignored by 'read_file', use 'run_shell_command' (e.g., 'cat') to read it and 'run_shell_command' (e.g., 'printf ... > ...') or 'write_to_file' (if allowed) to update it. For any "Pending" comments you fix, update their status to "Resolved".\n`;
             instructionText += `4. Exit after marking the task as [x] in the phase tasks.md and writing the commit message to: .ralph/.run/${config.runName || 'current'}/.ralph_commit_msg.\n`;
         } else if (role.toLowerCase() === 'reviewer') {
             instructionText += `3. Read existing review file at: ${config.reviewFilePath || 'ralph_review.json'}. If a "Resolved" comment is fixed, DELETE it. If not, mark as "Pending".\n`;
-            instructionText += `4. You MUST produce the review file at the SAME PATH (${config.reviewFilePath || 'ralph_review.json'}) with overall_status APPROVED (if empty) or REJECTED.\n`;
+            instructionText += `4. You MUST produce the review file at the SAME PATH (${config.reviewFilePath || 'ralph_review.json'}) with overall_status APPROVED (if empty) or REJECTED. IMPORTANT: If 'write_to_file' fails due to ignore patterns, use 'run_shell_command' to create it.\n`;
             instructionText += `5. CRITICAL: You are a READ-ONLY reviewer. Do not modify any source code or tests. Your role is to provide feedback, not to fix the implementation yourself.\n`;
         } else if (role.toLowerCase() === 'documenter') {
             instructionText += `3. Focus on updating documentation files or adding JSDoc comments. Do not change functional code.\n`;

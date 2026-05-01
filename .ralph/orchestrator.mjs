@@ -170,7 +170,7 @@ export class Orchestrator {
         
         // Load additional context if review failed
         let previousReview = "";
-        const reviewFile = path.join(this.phaseDir, "ralph_review.json");
+        const reviewFile = path.join(this.workDir, "ralph_review.json");
         if (iteration > 1 && fs.existsSync(reviewFile)) {
             try {
                 previousReview = fs.readFileSync(reviewFile, 'utf-8');
