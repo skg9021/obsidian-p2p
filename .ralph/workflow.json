@@ -1,0 +1,27 @@
+{
+  "stages": [
+    {
+      "id": "implement",
+      "persona": "Implementer",
+      "model": "gemini-3-flash-preview",
+      "skills": ["tdd"]
+    },
+    {
+      "id": "review",
+      "persona": "Reviewer",
+      "model": "gemini-3.1-pro",
+      "skills": ["gsd-code-review"],
+      "loop_back_to": "implement",
+      "max_iterations": 3,
+      "success_condition_file": "ralph_review.json",
+      "success_condition_key": "status",
+      "success_condition_value": "APPROVED"
+    },
+    {
+      "id": "document",
+      "persona": "Documenter",
+      "model": "gemini-3-flash-preview",
+      "skills": ["gsd-docs-update"]
+    }
+  ]
+}
