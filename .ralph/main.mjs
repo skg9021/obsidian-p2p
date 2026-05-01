@@ -2,9 +2,17 @@ import { Orchestrator } from './orchestrator.mjs';
 import fs from 'fs';
 
 const args = process.argv.slice(2);
-const phaseDir = args[0];
-const maxTasks = parseInt(args[1] || '20');
-const workflowPath = args[2];
+let phaseDir = args[0];
+let maxTasks = parseInt(args[1]);
+let workflowPath = args[2];
+
+// If the second argument is not a number, it might be the workflow path
+if (isNaN(maxTasks)) {
+    if (args[1] && args[1].endsWith('.json')) {
+        workflowPath = args[1];
+    }
+    maxTasks = 20; // Default
+}
 
 if (!phaseDir) {
     console.error("Usage: node .ralph/main.mjs <phase_dir> [max_tasks] [workflow_path]");
