@@ -75,10 +75,10 @@ Extract all `this.app.vault.*` calls from `VaultSyncService` behind an `IFileSys
 
 ### Phase 2: Introduce IDocStorage (hierarchical)
 Reshape `IndexedDBBlobStorage` / `NoteBlobService` behind a single hierarchical interface.
-- [ ] Define `IDocStorage` interface (`load`, `save`, `getVersionVector`, `loadSubdocs`, `remove`)
-- [ ] Implement `IndexedDBDocStorage implements IDocStorage`
-- [ ] Update `SyncEngine` / `SyncOrchestrator` to depend on `IDocStorage` only
-- [ ] Ensure subdoc-aware API is present even if only root+note docs are used initially
+- [x] Define `IDocStorage` interface (`load`, `save`, `getVersionVector`, `loadSubdocs`, `remove`)
+- [x] Implement `IndexedDBDocStorage implements IDocStorage`
+- [x] Update `SyncEngine` / `SyncOrchestrator` to depend on `IDocStorage` only
+- [x] Ensure subdoc-aware API is present even if only root+note docs are used initially
 
 ### Phase 3: Introduce INetworkAdapter and TrysteroAdapter
 Wrap the Trystero room behind a clean adapter; make strategy (mqtt/local/nostr) a config value.
