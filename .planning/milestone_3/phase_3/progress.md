@@ -5,11 +5,11 @@
   - [x] Unit tests confirm `NetworkManager` can be instantiated.
   - [x] Check if `src/utils/logger.ts` is imported at all places.
   - [x] Verify build and functionality
-- [ ] Implement TrysteroAdapter Core & Peer Discovery (#2)
-  - [ ] `TrysteroAdapter` class implements `INetworkAdapter`.
-  - [ ] Adapter accepts a Trystero `joinRoom` function injection.
-  - [ ] Adapter correctly listens for peer join/leave events and bubbles them up.
-  - [ ] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
+- [x] Implement TrysteroAdapter Core & Peer Discovery (#2)
+  - [x] `TrysteroAdapter` class implements `INetworkAdapter`.
+  - [x] Adapter accepts a Trystero `joinRoom` function injection.
+  - [x] Adapter correctly listens for peer join/leave events and bubbles them up.
+  - [x] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
 - [ ] Migrate Manifest Handshake to Multiplexed Channel (#3)
   - [ ] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
   - [ ] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.

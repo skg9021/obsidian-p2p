@@ -25,16 +25,16 @@ Create the `INetworkAdapter` interface and the `SyncMessage` discriminated union
 ---
 
 ## Slice 2: Implement TrysteroAdapter Core & Peer Discovery
-Status: In-progress
+Status: Done
 
 ### What to build
 Implement `TrysteroAdapter` passing a WebRTC strategy into its constructor. Connect it to `NetworkManager`. Prove end-to-end that basic `onPeerJoin` and `onPeerLeave` events propagate from Trystero up through the `NetworkManager`.
 
 ### Acceptance criteria
-- [ ] `TrysteroAdapter` class implements `INetworkAdapter`.
-- [ ] Adapter accepts a Trystero `joinRoom` function injection.
-- [ ] Adapter correctly listens for peer join/leave events and bubbles them up.
-- [ ] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
+- [x] `TrysteroAdapter` class implements `INetworkAdapter`.
+- [x] Adapter accepts a Trystero `joinRoom` function injection.
+- [x] Adapter correctly listens for peer join/leave events and bubbles them up.
+- [x] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
 
 ### User Stories Covered
 - User Story 5: TrysteroAdapter implements INetworkAdapter.

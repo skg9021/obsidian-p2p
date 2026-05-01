@@ -8,6 +8,18 @@ import { logger } from '../../utils/logger';
  * It acts as the primary entry point for all P2P communication, ensuring that
  * protocol-level logic (like SyncOrchestrator) doesn't need to know about
  * individual transport strategies (WebRTC, MQTT, etc.).
+ * 
+ * ```mermaid
+ * graph TD
+ *     SyncOrchestrator -->|broadcast/send| NetworkManager
+ *     NetworkManager -->|onMessage/onPeerJoin| SyncOrchestrator
+ *     NetworkManager -->|multiplex| AdapterA[TrysteroAdapter:WebRTC]
+ *     NetworkManager -->|multiplex| AdapterB[TrysteroAdapter:MQTT]
+ *     NetworkManager -->|multiplex| AdapterC[TrysteroAdapter:Local]
+ *     AdapterA -->|demultiplex| NetworkManager
+ *     AdapterB -->|demultiplex| NetworkManager
+ *     AdapterC -->|demultiplex| NetworkManager
+ * ```
  */
 export class NetworkManager implements INetworkManager {
     /** Registered transport adapters (WebRTC, MQTT, etc.). */
