@@ -43,7 +43,7 @@ async function start() {
             await orchestrator.runTaskLoop();
             tasksCompleted++;
         } catch (error) {
-            console.error(`\n❌ Loop failed at task #${tasksCompleted + 1}:`, error.message);
+            console.error(`\n❌ Loop failed:`, error.message);
             process.exit(1);
         }
         
