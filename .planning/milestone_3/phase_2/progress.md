@@ -7,13 +7,13 @@
   - [x] `P2PBootstrapper` is updated to instantiate `IndexedDBStorageProvider`.
   - [x] The plugin builds without TypeScript errors.
 
-- [ ] Slice 2: Reconciliation Domain - Mapping Storage Migration (#2)
-  - [ ] `IndexedDBStorageProvider` implements `getMapping`, `putMapping`, `deleteMapping`, and `getAllMappings`.
-  - [ ] `TreeIndexService` is updated to accept `IMappingStorage`.
-  - [ ] `VaultReconciler` relies on `IMappingStorage` for path lookups.
-  - [ ] Unit tests for `VaultReconciler` pass using a mocked `IMappingStorage`.
+- [x] Slice 2: Reconciliation Domain - Mapping Storage Migration (#2)
+  - [x] `IndexedDBStorageProvider` implements `getMapping`, `putMapping`, `deleteMapping`, and `getAllMappings`.
+  - [x] `TreeIndexService` is updated to accept `IMappingStorage`.
+  - [x] `VaultReconciler` relies on `IMappingStorage` for path lookups.
+  - [x] Unit tests for `VaultReconciler` pass using a mocked `IMappingStorage`.
 
-- [ ] Slice 3: Handshake Domain - Metadata Storage & Version Vector Caching (#3)
+- [/] Slice 3: Handshake Domain - Metadata Storage & Version Vector Caching (#3)
   - [ ] `IndexedDBStorageProvider` implements `getNoteMeta`, `putNoteMeta`, `getAllNoteMeta`, and `deleteNoteMeta`.
   - [ ] `NoteBlobService` (before its full rename) is updated to compute `doc.version().encode()` and save it via `putNoteMeta`.
   - [ ] The IndexedDB metadata store successfully persists the new `versionVector` array.

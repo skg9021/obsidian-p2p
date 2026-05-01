@@ -26,10 +26,10 @@ None - can start immediately
 Fully implement the `IMappingStorage` interface inside `IndexedDBStorageProvider`. Update the `VaultReconciler` and `TreeIndexService` to explicitly inject and consume only `IMappingStorage` (rather than a generic blob storage). This vertical slice ensures the file system's path-to-NodeID lookups are completely isolated from CRDT document logic.
 
 ### Acceptance criteria
-- [ ] `IndexedDBStorageProvider` implements `getMapping`, `putMapping`, `deleteMapping`, and `getAllMappings`.
-- [ ] `TreeIndexService` is updated to accept `IMappingStorage`.
-- [ ] `VaultReconciler` relies on `IMappingStorage` for path lookups.
-- [ ] Unit tests for `VaultReconciler` pass using a mocked `IMappingStorage`.
+- [x] `IndexedDBStorageProvider` implements `getMapping`, `putMapping`, `deleteMapping`, and `getAllMappings`.
+- [x] `TreeIndexService` is updated to accept `IMappingStorage`.
+- [x] `VaultReconciler` relies on `IMappingStorage` for path lookups.
+- [x] Unit tests for `VaultReconciler` pass using a mocked `IMappingStorage`.
 
 ### User Stories Covered
 - User Story 4: As the Vault Reconciler, I want to interact strictly with an `IMappingStorage` interface, so that I can look up file paths without importing or mocking the heavy Loro CRDT document structures.
@@ -39,8 +39,7 @@ Fully implement the `IMappingStorage` interface inside `IndexedDBStorageProvider
 
 ---
 
-## Slice 3: Handshake Domain - Metadata Storage & Version Vector Caching
-
+## Slice 3: Handshake Domain - Metadata Storage & Version Vector Caching [/]
 ### What to build
 Implement the `IMetadataStorage` interface in `IndexedDBStorageProvider`. Update the existing save routines so that whenever a Loro document is flushed to disk, its `versionVector` is extracted, encoded, and saved alongside its hash and frontiers into the metadata store.
 

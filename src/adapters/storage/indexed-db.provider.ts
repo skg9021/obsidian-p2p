@@ -1,12 +1,11 @@
 import { logger } from '../../core/engine/logger.service';
-import { IBlobStorage } from './blob-storage';
 import { IDocStorage, IMetadataStorage, IMappingStorage, NoteLocalMeta } from '../../core/interfaces/storage';
 
 /**
  * Concrete implementation of IDocStorage, IMetadataStorage, and IMappingStorage
  * using the browser's IndexedDB.
  */
-export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, IMappingStorage, IBlobStorage {
+export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, IMappingStorage {
     /** The underlying IndexedDB database instance. */
     private db: IDBDatabase | null = null;
     /** Underlying initialization promise to prevent race conditions. */
@@ -89,7 +88,7 @@ export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, 
         throw new Error('Storage not initialized');
     }
 
-    // --- IDocStorage / IBlobStorage snapshot methods ---
+    // --- IDocStorage snapshot methods ---
 
     /**
      * Retrieves a binary blob from the storage by its unique ID.
@@ -105,13 +104,6 @@ export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, 
             req.onsuccess = () => resolve(req.result);
             req.onerror = (e) => reject(e);
         });
-    }
-
-    /**
-     * Alias for load() to support legacy IBlobStorage.
-     */
-    async get(id: string): Promise<Uint8Array | undefined> {
-        return this.load(id);
     }
 
     /**
@@ -131,13 +123,6 @@ export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, 
     }
 
     /**
-     * Alias for save() to support legacy IBlobStorage.
-     */
-    async put(id: string, data: Uint8Array): Promise<void> {
-        return this.save(id, data);
-    }
-
-    /**
      * Removes a document snapshot from the storage.
      */
     async remove(docId: string): Promise<void> {
@@ -151,13 +136,6 @@ export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, 
             tx.oncomplete = () => resolve();
             tx.onerror = (e) => reject(e);
         });
-    }
-
-    /**
-     * Alias for remove() to support legacy IBlobStorage.
-     */
-    async delete(id: string): Promise<void> {
-        return this.remove(id);
     }
 
     /**
@@ -197,7 +175,7 @@ export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, 
         }
     }
 
-    // --- IMetadataStorage / IBlobStorage metadata methods ---
+    // --- IMetadataStorage metadata methods ---
 
     /**
      * Retrieves local metadata for a note.

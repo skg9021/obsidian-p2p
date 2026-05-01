@@ -1,0 +1,98 @@
+YOLO mode is enabled. All tool calls will be automatically approved.
+YOLO mode is enabled. All tool calls will be automatically approved.
+I will begin by researching the current implementation of `IMappingStorage`, `IndexedDBStorageProvider`, `VaultReconciler`, and `TreeIndexService` to confirm the starting point for Slice 2.
+
+### Reasoning/Plan
+1.  **Verify Slice 1**: Check `src/core/interfaces/storage.ts` for the `IMappingStorage` interface and `src/adapters/storage/indexed-db.provider.ts` for its base implementation.
+2.  **Locate Services**: Find the exact paths for `VaultReconciler` and `TreeIndexService`.
+3.  **TDD - Update Tests**: Update `tests/vault-reconciler.test.ts` to use `IMappingStorage` instead of the legacy storage interface.
+4.  **Implement Changes**:
+    *   Ensure `IndexedDBStorageProvider` fully implements `IMappingStorage`.
+    *   Update `VaultReconciler` to inject `IMappingStorage`.
+    *   Update `TreeIndexService` to inject `IMappingStorage`.
+5.  **Verification**: Run tests and update `progress.md`.
+
+Starting with a search for the relevant classes and interfaces.
+I will read `src/adapters/storage/indexed-db.provider.ts` to check the current implementation of `IMappingStorage` methods and verify if they are fully functional or stubs.
+I will read the constructor and dependencies of `VaultReconciler` in `src/core/reconciler/vault-reconciler.service.ts` to ensure it is strictly using the `IMappingStorage` interface and not the legacy monolithic storage.
+I will read the constructor and dependencies of `TreeIndexService` in `src/core/engine/tree-index.service.ts` to verify its use of `IMappingStorage`.
+I will read `tests/vault-reconciler.test.ts` to confirm if it already utilizes a mocked `IMappingStorage` as per the Slice 2 acceptance criteria.
+I will read `src/bootstrapper.ts` to determine the type and instantiation of `blobStorage` and see how it's being passed to `TreeIndexService` and `VaultReconciler`.
+I will read `src/core/interfaces/storage.ts` to examine the `IMappingStorage` and `IBlobStorage` definitions and ensure the services are using the correct interfaces.
+I will search for the definition of `IBlobStorage` in `src/core/interfaces/index.ts` to understand its origin and usage.
+I will read `src/adapters/storage/indexed-db.provider.ts` to identify any remaining `IBlobStorage` implementations or references that need to be removed.
+I will read `src/core/reconciler/reconciliation-state.ts` to check if it has any dependencies on the legacy `IBlobStorage` interface.
+I will read `tests/mapping-storage.test.ts` to verify if it correctly tests the `IMappingStorage` implementation in `IndexedDBStorageProvider`.
+I will check if `src/core/engine/note-blob.service.ts` exists or if it has been renamed to `doc-repository.service.ts` as per the PRD.
+I will check `src/core/engine/note-blob.service.ts` to see if it still depends on the legacy `IBlobStorage` interface.
+I will run the tests in `tests/vault-reconciler.test.ts` to confirm if they pass with the current `IMappingStorage` implementation.
+I will search for all usages of `mappingStorage` in `src/core/reconciler/vault-reconciler.service.ts` to ensure it only uses methods defined in the `IMappingStorage` interface.
+I will read `src/core/interfaces/index.ts` to see if `IBlobStorage` is still being exported or used in the interface definitions for `VaultReconciler` or `TreeIndexService`.
+I will search for all usages of the mapping methods `getMapping`, `putMapping`, `deleteMapping`, and `getAllMappings` to identify any remaining dependencies on the `INoteBlobService` for these operations.
+I will enter plan mode to formalize the steps for removing the mapping methods from `INoteBlobService`, updating `NoteBlobService`, removing the `IBlobStorage` implementation, and deleting the legacy `blob-storage.ts` file.
+I will search for any external calls to `getMapping`, `putMapping`, `deleteMapping`, or `getAllMappings` on instances of `noteBlob` or `storage` to ensure that removing these methods from `INoteBlobService` won't break other parts of the system.
+I will read `src/adapters/obsidian/loro-syncable-document.ts` to see if it interacts with `NoteBlobService` or uses any of the mapping methods.
+I will read `src/core/engine/tree-index.service.ts` to see how it uses `IMappingStorage` and if `getMapping` is used there.
+I will read `src/adapters/storage/blob-storage.ts` to get a complete list of methods in the `IBlobStorage` interface and ensure they are covered by the new storage interfaces.
+I will exit plan mode and begin the implementation by removing the mapping methods from `INoteBlobService` in `src/core/interfaces/index.ts`.
+I will remove the mapping-related methods from the `INoteBlobService` interface in `src/core/interfaces/index.ts`.
+I will remove the implementation of mapping-related methods from `src/core/engine/note-blob.service.ts`.
+Error executing tool replace: Error: Failed to edit, could not find the string to replace.
+I will read the end of `src/core/engine/note-blob.service.ts` to get the exact content of the `garbageCollect` method and the mapping methods for a precise replacement.
+I will remove the mapping-related methods from `src/core/engine/note-blob.service.ts` using the exact code snippet.
+I will remove the `IBlobStorage` implementation and its corresponding import from `src/adapters/storage/indexed-db.provider.ts`.
+I will read `src/adapters/storage/indexed-db.provider.ts` to check if both `delete` and `remove` methods are implemented and if they serve the same purpose.
+I will remove the mapping-related methods from the `IBlobStorage` interface in `src/adapters/storage/blob-storage.ts`.
+I will fix the corrupted comments and indentation in `src/adapters/storage/blob-storage.ts`.
+I will read `src/bootstrapper.ts` again to prepare for renaming the `blobStorage` variable to `storageProvider` and updating the type annotations.
+I will rename `blobStorage` to `storageProvider` in `src/bootstrapper.ts` and then run the tests to ensure everything is still functioning correctly.
+I will run the tests for `VaultReconciler` and `IMappingStorage` to verify that the changes have not introduced any regressions.
+I will check `package.json` to see if `fake-indexeddb` is listed in the dependencies or devDependencies.
+I will refactor `NoteBlobService` to use `IDocStorage` and `IMetadataStorage` instead of `IBlobStorage`, updating the method calls and types accordingly so I can delete `blob-storage.ts`.
+I will search for all occurrences of `this.storage.get`, `this.storage.put`, and `this.storage.delete` in `src/core/engine/note-blob.service.ts` to replace them with the new method names.
+I will replace the legacy `this.storage.get`, `this.storage.put`, and `this.storage.delete` calls with the new `load`, `save`, and `remove` methods in `src/core/engine/note-blob.service.ts`.
+I will replace `this.storage.put` and `this.storage.delete` with `this.storage.save` and `this.storage.remove` in `src/core/engine/note-blob.service.ts`.
+I will replace `this.storage.delete` with `this.storage.remove` in `src/core/engine/note-blob.service.ts`.
+I will remove the legacy `get`, `put`, and `delete` method aliases from `src/adapters/storage/indexed-db.provider.ts`.
+I will remove the `put` alias from `src/adapters/storage/indexed-db.provider.ts`.
+I will check `src/adapters/storage/indexed-db.provider.ts` for any remaining `delete` or `clear` aliases.
+I will remove the `delete` alias from `src/adapters/storage/indexed-db.provider.ts` and keep the `clear` and `destroy` methods.
+I will search for any remaining imports of `IBlobStorage` to ensure it's safe to delete `src/adapters/storage/blob-storage.ts`.
+I will read the imports in `src/core/interfaces/index.ts` to ensure there are no remaining references to `blob-storage.ts`.
+I will read `tests/__helpers__/create-loro-service.ts` to check for any imports of `blob-storage`.
+I will read the rest of `tests/__helpers__/create-loro-service.ts` to see how storage is mocked and if it relies on `IBlobStorage`.
+I will update `tests/__helpers__/create-loro-service.ts` to correctly use the new storage methods and pass the `mockBlobStorage` to `ReconciliationState` as an `IMappingStorage`.
+I will read `tests/__helpers__/create-loro-service.ts` to find the `TreeIndexService` instantiation and ensure it's passed correctly to the `VaultReconciler`.
+I will read `tests/loro-tree-sync.test.ts` to see if it uses `createTestLoroService` and how it handles dependencies like `TreeIndexService`.
+I will search for `createTestLoroService` in `tests/loro-tree-sync.test.ts` to see if it's being used.
+I will update the `createTestLoroService` function in `tests/__helpers__/create-loro-service.ts` to instantiate `TreeIndexService` and pass both it and `mockBlobStorage` to the `VaultReconciler` constructor.
+Error executing tool replace: Error: Failed to edit, could not find the string to replace.
+I will read `tests/__helpers__/create-loro-service.ts` again to get the exact content for a precise replacement.
+I will read the constructor of `VaultReconciler` in `src/core/reconciler/vault-reconciler.service.ts` to confirm its signature and ensure I update the test helper correctly.
+I will run the tests in `tests/loro-tree-sync.test.ts` to see if they fail due to the out-of-sync `createTestLoroService` helper.
+I will read the `LoroService` constructor in `src/core/engine/loro.service.ts` to identify the missing argument and update the test helper.
+I will update `tests/__helpers__/create-loro-service.ts` to include `TreeIndexService` and correctly pass all arguments to both `VaultReconciler` and `LoroService`.
+I will run `tests/loro-tree-sync.test.ts` to verify that the fixes to the test helper have resolved the compilation and execution issues.
+I will search for `clear()` calls in `src/core/engine/note-blob.service.ts` to identify any remaining dependencies that need to be addressed in the `IDocStorage` and `IMetadataStorage` interfaces.
+I will update the `NoteBlobService` constructor to include the `clear` method in the storage dependency type.
+I will run `tests/loro-tree-sync.test.ts` again to see if the addition of the `clear` method to the storage type in `NoteBlobService` has resolved the compilation error.
+I will attempt to install `fake-indexeddb` as a dev dependency to resolve the test failure in `tests/mapping-storage.test.ts`.
+I will run the tests in `tests/mapping-storage.test.ts` again now that `fake-indexeddb` has been installed.
+I will search for any remaining imports or references to `IBlobStorage` in the codebase to ensure it's safe to delete the file.
+I will remove `src/adapters/storage/blob-storage.ts` and clean up the legacy comments in `src/adapters/storage/indexed-db.provider.ts`.
+I will remove the legacy `IBlobStorage` references from the comments in `src/adapters/storage/indexed-db.provider.ts`.
+I will remove the remaining `IBlobStorage` reference from the comments in `src/adapters/storage/indexed-db.provider.ts`.
+I will mark the Slice 2 tasks as complete in `.planning/milestone_3/phase_2/progress.md`.
+Error executing tool replace: Error: Failed to edit, could not find the string to replace.
+I will read `.planning/milestone_3/phase_2/progress.md` to verify the current status and correctly mark Slice 2 as complete.
+I will mark Slice 2 as complete in `.planning/milestone_3/phase_2/progress.md`.
+I will check `.planning/milestone_3/phase_2/tasks.md` to update its status.
+I will mark Slice 2 as complete and Slice 3 as in progress in `.planning/milestone_3/phase_2/tasks.md`.
+I have completed Slice 2, which involved implementing the `IMappingStorage` interface in `IndexedDBStorageProvider`, updating `VaultReconciler` and `TreeIndexService` to use it, and refactoring `NoteBlobService` to use the new `IDocStorage` and `IMetadataStorage` interfaces. I also deleted the legacy `blob-storage.ts` and updated the test helper. I will now write the commit message to `.ralph_commit_msg`.
+I have completed Slice 2, which fully isolated the mapping storage domain by implementing the `IMappingStorage` interface in `IndexedDBStorageProvider` and updating `VaultReconciler` and `TreeIndexService` to consume it. I also performed a significant cleanup by refactoring `NoteBlobService` to use the segregated `IDocStorage` and `IMetadataStorage` interfaces and deleting the legacy `IBlobStorage` interface file. All relevant unit tests, including those for the reconciler and the mapping store, pass.
+
+- [x] `IndexedDBStorageProvider` implements `IMappingStorage`.
+- [x] `TreeIndexService` and `VaultReconciler` injected with `IMappingStorage`.
+- [x] Legacy `IBlobStorage` removed and `blob-storage.ts` deleted.
+- [x] `NoteBlobService` refactored to new storage contracts.
+- [x] Tests verified and passing.

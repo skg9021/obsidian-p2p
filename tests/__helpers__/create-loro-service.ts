@@ -8,6 +8,7 @@ import { HistoryService } from '../../src/core/engine/history.service';
 import { ReconciliationState } from '../../src/core/reconciler/reconciliation-state';
 import { VaultFilter } from '../../src/core/reconciler/vault-filter';
 import { NoteBlobService } from '../../src/core/engine/note-blob.service';
+import { TreeIndexService } from '../../src/core/engine/tree-index.service';
 import { LoroSyncableDocument } from '../../src/adapters/obsidian/loro-syncable-document';
 import { DEFAULT_SETTINGS } from '../../src/settings-types';
 
@@ -40,9 +41,9 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
     // Mock Blob Storage for testing
     const mockBlobStorage: any = {
         initialize: jest.fn().mockResolvedValue(undefined),
-        get: jest.fn().mockResolvedValue(undefined),
-        put: jest.fn().mockResolvedValue(undefined),
-        delete: jest.fn().mockResolvedValue(undefined),
+        load: jest.fn().mockResolvedValue(undefined),
+        save: jest.fn().mockResolvedValue(undefined),
+        remove: jest.fn().mockResolvedValue(undefined),
         clear: jest.fn().mockResolvedValue(undefined),
         destroy: jest.fn().mockResolvedValue(undefined),
         getNoteMeta: jest.fn().mockResolvedValue(undefined),
@@ -62,19 +63,23 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
     } as any;
 
     const noteBlob = new NoteBlobService(app, settings, events, mockBlobStorage);
-    const reconciliationState = new ReconciliationState(noteBlob);
+    const treeIndex = new TreeIndexService(mockBlobStorage);
+    const reconciliationState = new ReconciliationState(mockBlobStorage);
     const filter = new VaultFilter();
     const doc = new LoroSyncableDocument(loroCore, noteBlob);
     
     // Mock FileSystem and Watcher
     const mockFs: any = {
         read: jest.fn(),
+        readBinary: jest.fn(),
         write: jest.fn(),
+        writeBinary: jest.fn(),
         delete: jest.fn(),
         exists: jest.fn(),
         mkdir: jest.fn(),
         list: jest.fn(),
-        stat: jest.fn()
+        stat: jest.fn(),
+        hash: jest.fn()
     };
     
     const mockWatcher: any = {
@@ -85,7 +90,7 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
         destroy: jest.fn()
     };
 
-    const reconciler = new VaultReconciler(app, mockFs, doc, reconciliationState, filter, mockWatcher);
+    const reconciler = new VaultReconciler(app, mockFs, doc, reconciliationState, treeIndex, mockBlobStorage, filter, mockWatcher);
     const presence = new PresenceService(loroCore);
     const history = new HistoryService(loroCore, presence);
     const conflict = new ConflictResolver(loroCore, settings, noteBlob, reconciliationState);
@@ -97,6 +102,7 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
         events,
         loroCore,
         reconciler,
+        treeIndex,
         conflict,
         presence,
         history
@@ -121,6 +127,10 @@ export async function createTestLoroService(app: any, settingsOverrides: any = {
         conflict,
         noteBlob,
         reconciliationState,
-        events
+        events,
+        treeIndex,
+        mockBlobStorage,
+        mockFs,
+        mockWatcher
     };
 }

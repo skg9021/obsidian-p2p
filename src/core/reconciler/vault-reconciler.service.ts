@@ -1,6 +1,6 @@
 import { App, Notice } from 'obsidian';
 import { logger } from '../engine/logger.service';
-import { IDestroyable, IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata } from '../interfaces';
+import { IDestroyable, IFileSystem, ISyncableDocument, IVaultWatcher, VaultEvent, INodeMetadata, IMappingStorage, ITreeIndexService } from '../interfaces';
 import { NodeMetadata } from '../../utils/node-metadata';
 
 import { ReconciliationState } from './reconciliation-state';
@@ -11,12 +11,6 @@ const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852
 /**
  * VaultReconciler is the central orchestrator for bidirectional synchronization
  * between the local file system (IFileSystem) and the CRDT document (ISyncableDocument).
- * 
- * It ensures that:
- * 1. Remote CRDT changes are materialized onto the local disk.
- * 2. Local disk changes are converted into CRDT operations.
- * 3. Path collisions are resolved deterministically.
- * 4. Ghost files (orphans) are adopted into the sync state.
  */
 export class VaultReconciler {
     /** Internal stability flag. False when a reconciliation pass is in progress. */
@@ -27,10 +21,6 @@ export class VaultReconciler {
     /** IDs of nodes that should bypass the hash guard for the next reconciliation pass. */
     private forceApplyNodes: Set<string> = new Set();
 
-    /**
-     * Authorizes a one-time bypass of the content hash guard for a specific node.
-     * Useful for unblocking synchronization after a confirmed merge or canonical override.
-     */
     public forceApply(nodeId: string): void {
         this.forceApplyNodes.add(nodeId);
         logger.debug(`[VaultReconciler] Authorized force apply for node: ${nodeId}`);
@@ -43,6 +33,8 @@ export class VaultReconciler {
         private fs: IFileSystem,
         public doc: ISyncableDocument,
         private state: ReconciliationState,
+        private treeIndex: ITreeIndexService,
+        private mappingStorage: IMappingStorage,
         private filter: VaultFilter,
         private watcher: IVaultWatcher
     ) {
@@ -124,7 +116,7 @@ export class VaultReconciler {
     public updateCache(path: string, hash: string, mtime: number, nodeId?: string) {
         this.state.setCachedMetadata(path, { hash, mtime, size: 0 }); // Size unknown here, but okay for cache update
         if (nodeId) {
-            this.state.setMapping(nodeId, path);
+            this.treeIndex.updateCache(path, nodeId);
         }
     }
 
@@ -169,7 +161,7 @@ export class VaultReconciler {
             const currentPath = parts.slice(0, i + 1).join('/');
             const name = parts[i];
             
-            let nodeId = this.state.getIdByPath(currentPath);
+            let nodeId = this.treeIndex.getIDByPath(currentPath);
             
             if (!nodeId) {
                 // Search the global registry for a node with this filename and parent
@@ -181,7 +173,7 @@ export class VaultReconciler {
                     nodeId = this.doc.createNode(parentId);
                     this.doc.setMetadata(nodeId, NodeMetadata.create(name, isFolder ? 'folder' : 'file'));
                 }
-                this.state.setMapping(nodeId, currentPath);
+                this.treeIndex.updateCache(currentPath, nodeId);
             }
             parentId = nodeId;
         }
@@ -205,7 +197,7 @@ export class VaultReconciler {
                     await this.getOrCreateNode(event.path, event.isFolder);
                     if (!event.isFolder) {
                         const isMarkdown = event.path.toLowerCase().endsWith('.md');
-                        const nodeId = this.state.getIdByPath(event.path);
+                        const nodeId = this.treeIndex.getIDByPath(event.path);
                         if (nodeId) {
                             if (isMarkdown) {
                                 const content = await this.fs.read(event.path);
@@ -220,7 +212,7 @@ export class VaultReconciler {
 
                 case 'modify':
                     if (!event.isFolder) {
-                        const nodeId = this.state.getIdByPath(event.path);
+                        const nodeId = this.treeIndex.getIDByPath(event.path);
                         if (nodeId) {
                             const isMarkdown = event.path.toLowerCase().endsWith('.md');
                             if (isMarkdown) {
@@ -235,20 +227,20 @@ export class VaultReconciler {
                     break;
 
                 case 'delete':
-                    const nodeIdToDelete = this.state.getIdByPath(event.path);
+                    const nodeIdToDelete = this.treeIndex.getIDByPath(event.path);
                     if (nodeIdToDelete) {
                         // RECURSIVE PRUNING: Cleanup all descendants from registries
-                        this.recursivelyCleanupMapping(nodeIdToDelete);
+                        await this.recursivelyCleanupMapping(nodeIdToDelete);
                         
                         this.doc.deleteNode(nodeIdToDelete);
                         this.doc.deleteMetadata(nodeIdToDelete);
-                        this.state.deleteByPath(event.path);
+                        this.treeIndex.deleteCache(event.path);
                     }
                     break;
 
                 case 'rename':
                     if (event.oldPath) {
-                        const nodeIdToMove = this.state.getIdByPath(event.oldPath);
+                        const nodeIdToMove = this.treeIndex.getIDByPath(event.oldPath);
                         if (nodeIdToMove) {
                             const newParentPath = event.path.includes('/') 
                                 ? event.path.substring(0, event.path.lastIndexOf('/')) 
@@ -265,8 +257,8 @@ export class VaultReconciler {
                             }
 
                             
-                            this.state.deleteByPath(event.oldPath);
-                            this.state.setMapping(nodeIdToMove, event.path);
+                            this.treeIndex.deleteCache(event.oldPath);
+                            this.treeIndex.updateCache(event.path, nodeIdToMove);
                         }
                     }
                     break;
@@ -351,7 +343,7 @@ export class VaultReconciler {
                 }
 
                 // Update mapping state
-                this.state.setMapping(id, actualPath);
+                this.treeIndex.updateCache(actualPath, id);
 
                 // 5. Cleanup Force Apply
                 this.forceApplyNodes.delete(id);
@@ -360,8 +352,8 @@ export class VaultReconciler {
             // Phase 2: Cleanup Phase (Process Deletions)
             if (isFullScan) {
                 // Bulk scan: Find all mappings in our memory that are no longer in the active CRDT tree
-                const allMappedIds = this.state.getAllMappedIds();
-                for (const id of allMappedIds) {
+                const allMappings = await this.mappingStorage.getAllMappings();
+                for (const [path, id] of allMappings.entries()) {
                     if (!processedIds.has(id)) {
                         await this.handleRemoteDelete(id);
                     }
@@ -380,7 +372,16 @@ export class VaultReconciler {
      * Uses the Obsidian trash for safety.
      */
     private async handleRemoteDelete(nodeId: string): Promise<void> {
-        const path = this.state.getPath(nodeId);
+        // Find path by ID from mapping storage
+        const allMappings = await this.mappingStorage.getAllMappings();
+        let path: string | undefined;
+        for (const [p, id] of allMappings.entries()) {
+            if (id === nodeId) {
+                path = p;
+                break;
+            }
+        }
+        
         if (!path) return;
 
         try {
@@ -399,9 +400,9 @@ export class VaultReconciler {
 
             // Success - clean up the mapping and any errors
             // RECURSIVE PRUNING: Cleanup descendants if this is a folder
-            this.recursivelyCleanupMapping(nodeId);
+            await this.recursivelyCleanupMapping(nodeId);
             
-            this.state.deleteById(nodeId);
+            this.treeIndex.deleteCache(path);
             this.state.deleteCachedMetadata(path);
             this.state.clearError(nodeId);
         } catch (err) {
@@ -416,7 +417,7 @@ export class VaultReconciler {
      * If two nodes want the same path, the "Collision Suffix" is applied to the loser.
      */
     private async resolveConflictPath(path: string, nodeId: string): Promise<string> {
-        const existingId = this.state.getIdByPath(path);
+        const existingId = this.treeIndex.getIDByPath(path);
         if (!existingId || existingId === nodeId) return path;
 
         // --- Genesis Deduplication ---
@@ -490,19 +491,27 @@ export class VaultReconciler {
         logger.info(`[VaultReconciler] Deduplicating path collision. Winner: ${winner}, Loser: ${loser} (deleted)`);
 
         // Delete the loser from CRDT
-        await this.doc.transact(() => {
+        await this.doc.transact(async () => {
             // RECURSIVE PRUNING: Cleanup descendants if the loser is a folder
-            this.recursivelyCleanupMapping(loser);
+            await this.recursivelyCleanupMapping(loser);
             
             this.doc.deleteNode(loser);
             this.doc.deleteMetadata(loser);
         });
 
         // Update local mapping to the winner
-        const path = this.state.getPath(loser);
+        const allMappings = await this.mappingStorage.getAllMappings();
+        let path: string | undefined;
+        for (const [p, id] of allMappings.entries()) {
+            if (id === loser) {
+                path = p;
+                break;
+            }
+        }
+        
         if (path) {
-            this.state.deleteById(loser);
-            this.state.setMapping(winner, path);
+            this.treeIndex.deleteCache(path);
+            this.treeIndex.updateCache(path, winner);
         }
     }
 
@@ -511,19 +520,27 @@ export class VaultReconciler {
      * for a node and all of its descendants. Essential for deterministic pruning
      * of deleted folders.
      */
-    private recursivelyCleanupMapping(nodeId: string): void {
+    private async recursivelyCleanupMapping(nodeId: string): Promise<void> {
         const children = this.doc.getChildren(nodeId);
         for (const childId of children) {
-            this.recursivelyCleanupMapping(childId);
+            await this.recursivelyCleanupMapping(childId);
         }
 
         // 1. Remove mapping from memory (id -> path, path -> id)
-        const path = this.state.getPath(nodeId);
+        const allMappings = await this.mappingStorage.getAllMappings();
+        let path: string | undefined;
+        for (const [p, id] of allMappings.entries()) {
+            if (id === nodeId) {
+                path = p;
+                break;
+            }
+        }
+        
         if (path) {
-            this.state.deleteByPath(path);
+            this.treeIndex.deleteCache(path);
             this.state.deleteCachedMetadata(path);
         }
-        this.state.deleteById(nodeId);
+        // mapping is also deleted from IMappingStorage inside treeIndex.deleteCache(path)
 
         // 2. Remove hash-to-node mapping if applicable
         const meta = this.doc.getMetadata(nodeId);
@@ -578,7 +595,7 @@ export class VaultReconciler {
             for (const item of diskItems) {
                 if (!this.filter.isSyncable(item.path)) continue;
 
-                let nodeId = this.state.getIdByPath(item.path);
+                let nodeId = this.treeIndex.getIDByPath(item.path);
                 
                 if (!nodeId) {
                     // Ghost File detected - Adopt it

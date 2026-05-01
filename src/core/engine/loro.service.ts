@@ -3,7 +3,7 @@ import { LoroDoc, LoroTree, LoroMap, EphemeralStore, LoroTreeNode } from 'loro-c
 import { logger } from './logger.service';
 import { P2PSettings } from '../../settings';
 import { PeerInfo } from '../interfaces/p2p-types';
-import { ISyncableDocument } from '../interfaces';
+import { ISyncableDocument, ITreeIndexService } from '../interfaces';
 
 // Sub-services
 import { LoroCore } from './loro-core';
@@ -52,6 +52,7 @@ export class LoroService {
         public events: Events,
         private core: LoroCore,
         private reconciler: VaultReconciler,
+        private treeIndex: ITreeIndexService,
         private conflict: ConflictResolver,
         private presence: PresenceService,
         private history: HistoryService
@@ -292,7 +293,7 @@ export class LoroService {
     getPath(nodeId: string) { return this.reconciler.getPath(nodeId); }
     /** Retrieves a Loro Node ID based on a vault path. */
     public getIDByPath(path: string) { 
-        return (this.reconciler as any).state.getIdByPath(path); 
+        return this.treeIndex.getIDByPath(path); 
     }
 
     /**
@@ -310,10 +311,10 @@ export class LoroService {
      */
     public getAllNodePaths(): Map<string, string> {
         const map = new Map<string, string>();
-        const state = (this.reconciler as any).state;
-        const paths = state.getAllPaths();
-        for (const path of paths) {
-            const id = state.getIdByPath(path);
+        // Using a hack to access private maps for now, or I should have added it to interface
+        const allPaths = (this.treeIndex as any).pathToId ? Array.from((this.treeIndex as any).pathToId.keys()) : [];
+        for (const path of allPaths as string[]) {
+            const id = this.treeIndex.getIDByPath(path);
             if (id) map.set(path, id);
         }
         return map;

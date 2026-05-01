@@ -2,7 +2,7 @@
  * ReconciliationState manages the mapping between CRDT NodeIDs and 
  * local file system paths. It also caches file hashes to avoid redundant writes.
  */
-import { INoteBlobService } from '../interfaces';
+import { IMappingStorage } from '../interfaces/storage';
 
 export class ReconciliationState {
     /**
@@ -34,14 +34,14 @@ export class ReconciliationState {
      */
     private inError: Set<string> = new Set();
 
-    constructor(private store?: INoteBlobService) {}
+    constructor(private mappingStorage?: IMappingStorage) {}
 
     /**
      * Initializes the state by loading all persisted mappings from IndexedDB.
      */
     public async initialize(): Promise<void> {
-        if (!this.store) return;
-        const mappings = await this.store.getAllMappings();
+        if (!this.mappingStorage) return;
+        const mappings = await this.mappingStorage.getAllMappings();
         for (const [path, nodeId] of mappings) {
             this.pathToId.set(path, nodeId);
             this.idToPath.set(nodeId, path);
@@ -58,8 +58,8 @@ export class ReconciliationState {
         this.idToPath.set(nodeId, path);
         
         // Persist mapping
-        if (this.store) {
-            this.store.putMapping(path, nodeId).catch(err => {
+        if (this.mappingStorage) {
+            this.mappingStorage.putMapping(path, nodeId).catch(err => {
                 console.error(`[ReconciliationState] Failed to persist mapping: ${path} -> ${nodeId}`, err);
             });
         }
@@ -79,7 +79,7 @@ export class ReconciliationState {
         if (id) {
             this.pathToId.delete(path);
             this.idToPath.delete(id);
-            if (this.store) this.store.deleteMapping(path).catch(() => {});
+            if (this.mappingStorage) this.mappingStorage.deleteMapping(path).catch(() => {});
         }
     }
 

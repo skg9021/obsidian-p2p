@@ -19,6 +19,7 @@ import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { FileTransferService } from './core/engine/file-transfer.service';
 import { VaultReconciler } from './core/reconciler/vault-reconciler.service';
 import { ReconciliationState } from './core/reconciler/reconciliation-state';
+import { TreeIndexService } from './core/engine/tree-index.service';
 import { VaultFilter } from './core/reconciler/vault-filter';
 import { ObsidianFileSystem } from './adapters/obsidian/obsidian-filesystem';
 import { LoroSyncableDocument } from './adapters/obsidian/loro-syncable-document';
@@ -72,6 +73,8 @@ export class P2PBootstrapper {
     public conflict!: ConflictResolver;
     /** State tracking for reconciliation. */
     public reconciliationState!: ReconciliationState;
+    /** Service for fast path lookups. */
+    public treeIndex!: TreeIndexService;
     /** Service for local vault reconciliation. */
     public reconciler!: VaultReconciler;
     /** Filter for vault operations. */
@@ -114,8 +117,8 @@ export class P2PBootstrapper {
             // PHASE 0: Pure Instantiation (Synchronous, Lightweight)
             // No side effects allowed in constructors.
             
-            const blobStorage = new IndexedDBStorageProvider();
-            this.noteBlob = new NoteBlobService(app, settings, events, blobStorage);
+            const storageProvider = new IndexedDBStorageProvider();
+            this.noteBlob = new NoteBlobService(app, settings, events, storageProvider);
             
             this.loroCore = new LoroCore();
             
@@ -123,18 +126,19 @@ export class P2PBootstrapper {
             this.doc = new LoroSyncableDocument(this.loroCore, this.noteBlob);
             const fs = new ObsidianFileSystem(app);
             const watcher = new ObsidianVaultWatcher(app);
-            this.reconciliationState = new ReconciliationState(this.noteBlob);
+            this.treeIndex = new TreeIndexService(storageProvider);
+            this.reconciliationState = new ReconciliationState(storageProvider);
             this.filter = new VaultFilter();
-            this.reconciler = new VaultReconciler(app, fs, this.doc, this.reconciliationState, this.filter, watcher);
+            this.reconciler = new VaultReconciler(app, fs, this.doc, this.reconciliationState, this.treeIndex, storageProvider, this.filter, watcher);
 
             this.presence = new PresenceService(this.loroCore);
             const history = new HistoryService(this.loroCore, this.presence);
             this.conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob, this.reconciliationState);
             
             // LoroService Facade (passing reconciler for legacy compat during transition)
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.conflict, this.presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.treeIndex, this.conflict, this.presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState, this.treeIndex);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
@@ -171,6 +175,9 @@ export class P2PBootstrapper {
             
             logger.info('[Bootstrapper] Initializing Note Blob Service...');
             await this.noteBlob.initialize();
+
+            logger.info('[Bootstrapper] Initializing Tree Index Service...');
+            await this.treeIndex.initialize();
             
             logger.info('[Bootstrapper] Hydrating Reconciliation State...');
             await this.reconciliationState.initialize();

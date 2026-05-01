@@ -2,13 +2,13 @@ import { App, Events, debounce } from 'obsidian';
 import { LoroDoc, encodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
 import { P2PSettings } from '../../settings';
 import { logger } from './logger.service';
-import { IBlobStorage } from '../../adapters/storage/blob-storage';
+import { IDocStorage, IMetadataStorage, NoteLocalMeta } from '../interfaces/storage';
 import { LruCache } from '../../utils/lru-cache';
-import { INoteBlobService, NoteLocalMeta } from '../interfaces';
+import { INoteBlobService } from '../interfaces';
 
 /**
  * Manages the lifecycle of individual Markdown note Loro Documents.
- * Coordinates between RAM (LRU Cache) and Persistence (IBlobStorage).
+ * Coordinates between RAM (LRU Cache) and Persistence (IDocStorage & IMetadataStorage).
  */
 export class NoteBlobService implements INoteBlobService {
     /** RAM cache for open LoroDocs to avoid redundant IndexedDB reads. */
@@ -24,7 +24,7 @@ export class NoteBlobService implements INoteBlobService {
         private app: App,
         private settings: P2PSettings,
         private events: Events,
-        private storage: IBlobStorage
+        private storage: IDocStorage & IMetadataStorage & { initialize(): Promise<void>; destroy(): Promise<void>; clear(): Promise<void> }
     ) {
         // Lightweight constructor - only setup RAM data structures
         this.cache = new LruCache<LoroDoc>({
@@ -72,7 +72,7 @@ export class NoteBlobService implements INoteBlobService {
         let snapshot = initialSnapshot;
         if (!snapshot) {
             try {
-                snapshot = await this.storage.get(nodeId);
+                snapshot = await this.storage.load(nodeId);
             } catch (err) {
                 logger.error(`[NoteBlob] Persistent storage read failed for ${nodeId}`, err);
             }
@@ -159,7 +159,7 @@ export class NoteBlobService implements INoteBlobService {
      */
     async storeExternalSnapshot(hash: string, data: Uint8Array) {
         try {
-            await this.storage.put(hash, data);
+            await this.storage.save(hash, data);
             logger.info(`[NoteBlob] Replicating blob ${hash.substring(0, 8)} to persistence`);
         } catch (err) {
             logger.error(`[NoteBlob] Failed to store external snapshot ${hash}`, err);
@@ -167,7 +167,7 @@ export class NoteBlobService implements INoteBlobService {
     }
 
     async getStoredSnapshot(hash: string): Promise<Uint8Array | undefined> {
-        return this.storage.get(hash);
+        return this.storage.load(hash);
     }
 
     /**
@@ -208,7 +208,7 @@ export class NoteBlobService implements INoteBlobService {
     async flushSnapshot(nodeId: string, doc: LoroDoc, force: boolean = false) {
         try {
             const snapshot = doc.export({ mode: 'snapshot' });
-            await this.storage.put(nodeId, snapshot);
+            await this.storage.save(nodeId, snapshot);
             logger.debug(`[NoteBlob] Saved snapshot for ${nodeId.substring(0, 8)} (${snapshot.byteLength} bytes)`);
             if (force) {
                 const debouncer = this.saveDebouncers.get(nodeId);
@@ -268,30 +268,13 @@ export class NoteBlobService implements INoteBlobService {
 
         for (const [nodeId, _] of allMeta) {
             if (!activeIds.has(nodeId)) {
-                await this.storage.delete(nodeId);
+                await this.storage.remove(nodeId);
                 await this.storage.deleteNoteMeta(nodeId);
                 purgedCount++;
             }
         }
 
         logger.info(`[NoteBlob] GC Complete. Purged ${purgedCount} unreferenced blobs.`);
-    }
-
-    /** Mapping Persistence Delegation */
-    public async getMapping(path: string): Promise<string | undefined> {
-        return this.storage.getMapping(path);
-    }
-
-    public async putMapping(path: string, nodeId: string): Promise<void> {
-        return this.storage.putMapping(path, nodeId);
-    }
-
-    public async deleteMapping(path: string): Promise<void> {
-        return this.storage.deleteMapping(path);
-    }
-
-    public async getAllMappings(): Promise<Map<string, string>> {
-        return this.storage.getAllMappings();
     }
 
     /**

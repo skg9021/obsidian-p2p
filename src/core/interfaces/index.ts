@@ -95,16 +95,6 @@ export interface INoteBlobService {
     replaceDoc(nodeId: string, snapshot: Uint8Array): Promise<void>;
     /** Purges all blobs and metadata whose NodeIDs are not in the provided set. */
     garbageCollect(activeIds: Set<string>): Promise<void>;
-
-    /** Mapping Persistence */
-    getMapping(path: string): Promise<string | undefined>;
-    putMapping(path: string, nodeId: string): Promise<void>;
-    deleteMapping(path: string): Promise<void>;
-    /** 
-     * Retrieves all persisted path-to-NodeID mappings. 
-     * Used during boot to re-hydrate the reconciliation state.
-     */
-    getAllMappings(): Promise<Map<string, string>>;
 }
 
 /**

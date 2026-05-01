@@ -2,7 +2,7 @@ import { App, Events, EventRef } from 'obsidian';
 import { LoroDoc, decodeFrontiers, VersionVector } from 'loro-crdt';
 import { LoroService } from './loro.service';
 import { logger } from './logger.service';
-import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta } from '../interfaces';
+import { IProviderManager, INoteBlobService, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta, ITreeIndexService } from '../interfaces';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 import { ConflictResolver } from './conflict-resolver';
 import { GreedyBatcher } from '../../utils/greedy-batcher';
@@ -27,7 +27,8 @@ export class SyncOrchestrator implements IDestroyable {
         private stateTracker: ISystemStateTracker,
         private reconciler: { isStable: boolean, onStabilityChange(cb: () => void): void, forceApply(nodeId: string): void },
         private conflictResolver: ConflictResolver,
-        private state: ReconciliationState
+        private state: ReconciliationState,
+        private treeIndex: ITreeIndexService
     ) {
         this.batcher = new GreedyBatcher(
             (batch) => this.providerManager.broadcastNotePush(batch),

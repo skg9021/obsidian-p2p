@@ -111,6 +111,8 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
         const mockReconciler = { isStable: true, onStabilityChange: jest.fn(), forceApply: jest.fn() };
         const mockLoro = { refreshMetadataHash: jest.fn(), requestReconcile: jest.fn() };
 
+        const mockTreeIndex = { getIDByPath: jest.fn() };
+
         orchestratorA = new SyncOrchestrator(
             { workspace: { on: jest.fn(), getActiveFile: () => null } } as any,
             mockEventsA,
@@ -120,7 +122,8 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
             mockStateTracker as any,
             mockReconciler as any,
             {} as any,
-            { trackHash: jest.fn() } as any
+            { trackHash: jest.fn() } as any,
+            mockTreeIndex as any
         );
 
         orchestratorB = new SyncOrchestrator(
@@ -132,7 +135,8 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
             mockStateTracker as any,
             mockReconciler as any,
             {} as any,
-            { trackHash: jest.fn() } as any
+            { trackHash: jest.fn() } as any,
+            mockTreeIndex as any
         );
 
         orchestratorA.initialize();

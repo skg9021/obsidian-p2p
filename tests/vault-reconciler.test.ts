@@ -1,7 +1,7 @@
 import { VaultReconciler } from '../src/core/reconciler/vault-reconciler.service';
 import { ReconciliationState } from '../src/core/reconciler/reconciliation-state';
 import { VaultFilter } from '../src/core/reconciler/vault-filter';
-import { IFileSystem, ISyncableDocument, IVaultWatcher } from '../src/core/interfaces';
+import { IFileSystem, ISyncableDocument, IVaultWatcher, IMappingStorage, ITreeIndexService } from '../src/core/interfaces';
 
 // Mock obsidian
 jest.mock('obsidian', () => ({
@@ -30,6 +30,8 @@ describe('VaultReconciler (Unit)', () => {
     let mockFs: jest.Mocked<IFileSystem>;
     let mockDoc: jest.Mocked<ISyncableDocument>;
     let mockWatcher: jest.Mocked<IVaultWatcher>;
+    let mockMappingStorage: jest.Mocked<IMappingStorage>;
+    let mockTreeIndex: jest.Mocked<ITreeIndexService>;
     let state: ReconciliationState;
     let filter: VaultFilter;
     let reconciler: VaultReconciler;
@@ -37,7 +39,11 @@ describe('VaultReconciler (Unit)', () => {
     beforeEach(() => {
         jest.clearAllMocks();
 
-        mockApp = {};
+        mockApp = {
+            workspace: {
+                getActiveFile: jest.fn()
+            }
+        };
 
         mockFs = {
             read: jest.fn(),
@@ -48,9 +54,8 @@ describe('VaultReconciler (Unit)', () => {
             exists: jest.fn(),
             stat: jest.fn(),
             mkdir: jest.fn(),
-            list: jest.fn(),
-            getMarkdownFiles: jest.fn(),
-            getAbstractFileByPath: jest.fn()
+            listRecursive: jest.fn(),
+            hash: jest.fn()
         } as any;
 
         mockDoc = {
@@ -65,11 +70,13 @@ describe('VaultReconciler (Unit)', () => {
             moveNode: jest.fn(),
             setMetadata: jest.fn(),
             createNode: jest.fn(),
-            getTreeRoots: jest.fn(),
-            getNodeChildren: jest.fn(),
+            getRoots: jest.fn(),
+            getChildren: jest.fn(),
             getParent: jest.fn(),
             exportUpdate: jest.fn(),
-            importUpdate: jest.fn()
+            importUpdate: jest.fn(),
+            findNodeByFilename: jest.fn(),
+            transact: jest.fn().mockImplementation(async (cb) => await cb())
         } as any;
 
         mockWatcher = {
@@ -79,40 +86,61 @@ describe('VaultReconciler (Unit)', () => {
             ignoreNext: jest.fn()
         } as any;
 
-        state = new ReconciliationState();
+        mockMappingStorage = {
+            getMapping: jest.fn(),
+            putMapping: jest.fn(),
+            deleteMapping: jest.fn(),
+            getAllMappings: jest.fn().mockResolvedValue(new Map())
+        } as any;
+
+        mockTreeIndex = {
+            getIDByPath: jest.fn(),
+            getPath: jest.fn(),
+            updateCache: jest.fn(),
+            deleteCache: jest.fn(),
+            clearCache: jest.fn(),
+            syncCache: jest.fn(),
+            getNodeById: jest.fn(),
+            getNodeByPath: jest.fn()
+        } as any;
+
+        state = new ReconciliationState(mockMappingStorage);
         filter = new VaultFilter();
 
-        reconciler = new VaultReconciler(mockApp, mockFs, mockDoc, state, filter, mockWatcher);
-        // Spy on getOrCreateNode and others if needed, but for applyToDisk testing we can just populate the state and mock doc methods.
+        reconciler = new VaultReconciler(mockApp, mockFs, mockDoc, state, mockTreeIndex, mockMappingStorage, filter, mockWatcher);
     });
 
     describe('applyToDisk - Pure Structural Root Sync', () => {
         it('should skip write and log message if shadow node detected (Shadow Node Guard)', async () => {
             const nodeId = 'node-123';
+            const path = 'Test.md';
             
-            // 1. Setup mock mapping in state
-            state.setMapping(nodeId, 'Test.md');
+            // 1. Setup mock mapping in treeIndex
+            mockTreeIndex.getIDByPath.mockReturnValue(nodeId);
+            (mockTreeIndex as any).idToPath = new Map([[nodeId, path]]); 
 
-            // 2. Setup mock metadata indicating a non-empty file (has a hash different from EMPTY_HASH)
+            // 2. Setup mock metadata
             mockDoc.getMetadata.mockReturnValue({
                 filename: 'Test.md',
                 type: 'file',
                 hash: 'some-hash-from-registry'
             } as any);
 
-            // 3. Mock CRDT content to be empty (simulating shadow node before NoteBlob sync)
+            // 3. Mock CRDT content to be empty
             mockDoc.getText.mockResolvedValue('');
 
-            // 4. Mock fs stat to return undefined (file doesn't exist yet)
-            mockFs.stat.mockResolvedValue(null);
+            // 4. Mock fs stat to return undefined
+            mockFs.stat.mockResolvedValue(undefined);
+
+            // 5. Mock getRoots to return the node
+            mockDoc.getRoots.mockReturnValue([nodeId]);
+            mockDoc.getChildren.mockReturnValue([]);
 
             // Execute
             await reconciler.applyToDisk(nodeId);
 
             // Verify
-            // Expect write NOT to be called because it's a shadow node
             expect(mockFs.write).not.toHaveBeenCalled();
-            // We could also assert logger was called, but testing no write is the core behavior.
         });
 
         it('should write converged CRDT text to disk even if actual hash mismatches stale registry hash', async () => {
@@ -122,7 +150,8 @@ describe('VaultReconciler (Unit)', () => {
             const actualPath = 'Converged.md';
 
             // 1. Setup mock mapping
-            state.setMapping(nodeId, actualPath);
+            mockTreeIndex.getIDByPath.mockReturnValue(nodeId);
+            (mockTreeIndex as any).idToPath = new Map([[nodeId, actualPath]]);
 
             // 2. Setup metadata with the stale hash
             mockDoc.getMetadata.mockReturnValue({
@@ -134,15 +163,18 @@ describe('VaultReconciler (Unit)', () => {
             // 3. Mock the CRDT returning the successfully merged text
             mockDoc.getText.mockResolvedValue(convergedText);
 
-            // 4. Mock the file existing on disk, but containing old text
-            mockFs.stat.mockResolvedValue({ mtime: 12345, size: 10, type: 'file' } as any);
+            // 4. Mock the file existing on disk
+            mockFs.stat.mockResolvedValue({ mtime: 12345, size: 10 } as any);
             mockFs.read.mockResolvedValue('Old text on disk');
+
+            // 5. Mock getRoots
+            mockDoc.getRoots.mockReturnValue([nodeId]);
+            mockDoc.getChildren.mockReturnValue([]);
 
             // Execute
             await reconciler.applyToDisk(nodeId);
 
             // Verify
-            // It should proceed to write the new text regardless of the stale hash mismatch
             expect(mockFs.write).toHaveBeenCalledWith(actualPath, convergedText);
         });
     });
