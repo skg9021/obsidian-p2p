@@ -5,6 +5,66 @@ export class TaskManager {
     constructor(tasksPath, progressPath) {
         this.tasksPath = tasksPath;
         this.progressPath = progressPath;
+        this.ensureProgressFile();
+    }
+
+    ensureProgressFile() {
+        if (fs.existsSync(this.progressPath)) return;
+
+        console.log(`📝 progress.md missing. Auto-generating from tasks.md...`);
+        const tasksContent = fs.readFileSync(this.tasksPath, 'utf-8');
+        const lines = tasksContent.split('\n');
+        const progressLines = [];
+        
+        let currentTaskId = null;
+        let currentTaskName = null;
+        let inAcceptanceCriteria = false;
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            
+            // Check for task header
+            const headerMatch = line.match(/^## (?:Issue #|Slice )(\d+):\s*(.*)/i);
+            if (headerMatch) {
+                currentTaskId = headerMatch[1];
+                currentTaskName = headerMatch[2].trim();
+                progressLines.push(`- [ ] ${currentTaskName} (#${currentTaskId})`);
+                inAcceptanceCriteria = false;
+                continue;
+            }
+
+            // Check for Acceptance Criteria section
+            if (line.toLowerCase().includes('### acceptance criteria')) {
+                inAcceptanceCriteria = true;
+                continue;
+            }
+
+            // If in AC, grab the check items
+            if (inAcceptanceCriteria && line.trim().startsWith('- [ ]')) {
+                progressLines.push(`  ${line.trim()}`);
+                continue;
+            }
+
+            // Reset AC if we hit a new section or separator
+            if (line.startsWith('---') || line.startsWith('## ') || (inAcceptanceCriteria && line.trim() === '' && lines[i+1]?.startsWith('###'))) {
+                inAcceptanceCriteria = false;
+            }
+        }
+
+        if (progressLines.length === 0) {
+            // Fallback for different header styles (simpler)
+            for (const line of lines) {
+                const match = line.match(/^## (.*)/);
+                if (match && !match[1].toLowerCase().includes('tasks')) {
+                    const idMatch = match[1].match(/(\d+)/);
+                    const id = idMatch ? idMatch[1] : progressLines.length + 1;
+                    const name = match[1].replace(/Slice \d+:|Issue #\d+:/i, '').trim();
+                    progressLines.push(`- [ ] ${name} (#${id})`);
+                }
+            }
+        }
+
+        fs.writeFileSync(this.progressPath, progressLines.join('\n') + '\n');
     }
 
     getDoneTaskIds() {
