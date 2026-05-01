@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import readline from 'readline';
 import { execSync } from 'child_process';
 import { TaskManager } from './task-manager.mjs';
 import { AgentManager } from './agent-manager.mjs';
@@ -86,7 +87,8 @@ export class Orchestrator {
 
         for (let i = startStageIndex; i < this.workflow.stages.length; i++) {
             const stage = this.workflow.stages[i];
-            console.log(`\n🚀 STAGE: ${stage.id} [${stage.persona}] (Iteration ${iteration})`);
+            const prefix = iteration > 1 ? "🔄 [LOOPBACK] " : "🚀 ";
+            console.log(`\n${prefix}STAGE: ${stage.id} [${stage.persona}] (Iteration ${iteration})`);
             
             this.saveState(task.id, stage.id, iteration);
             
@@ -116,6 +118,8 @@ export class Orchestrator {
 
         // 3. Final Verification and Commit
         if (this.taskManager.verifyTask(task.id)) {
+            console.log(`\n🎉 All AI stages for Task #${task.id} are complete.`);
+            await this.pauseForConfirmation();
             await this.finalizeTask(task);
             this.clearState();
         } else {
@@ -168,6 +172,20 @@ export class Orchestrator {
             console.log(`⚠️ Error parsing success condition file: ${e.message}`);
             return false;
         }
+    }
+    
+    async pauseForConfirmation() {
+        const rl = readline.createInterface({
+            input: process.stdin,
+            output: process.stdout
+        });
+
+        return new Promise(resolve => {
+            rl.question('\n👀 AI work is done. Please review the changes on disk.\n👉 Press [Enter] to COMMIT and PUSH, or Ctrl+C to abort...', () => {
+                rl.close();
+                resolve();
+            });
+        });
     }
 
     async finalizeTask(task) {

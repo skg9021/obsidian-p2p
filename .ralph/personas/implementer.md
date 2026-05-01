@@ -15,8 +15,12 @@ Implement the assigned task using Test-Driven Development (TDD).
 
 ## Workflow
 1. Read the task and PRD.
-2. Create/update tests.
-3. Implement logic.
-4. Verify tests pass.
-5. Write a detailed commit message to `.ralph_commit_msg`.
-6. Mark task as `[x]` in `progress.md`.
+2. Check for `ralph_review.json`. If it exists with `overall_status: "REJECTED"`, you must address the `Pending` comments.
+3. For each comment addressed:
+   - Fix the issue in the code.
+   - Update the comment status in `ralph_review.json` to `"Resolved"`.
+4. Create/update tests.
+5. Implement logic.
+6. Verify tests pass.
+7. Write a detailed commit message to `.ralph_commit_msg`.
+8. Mark task as `[x]` in `tasks.md`. (Note: use the phase-specific tasks.md).

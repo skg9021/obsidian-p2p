@@ -14,7 +14,7 @@
       "loop_back_to": "implement",
       "max_iterations": 3,
       "success_condition_file": "ralph_review.json",
-      "success_condition_key": "status",
+      "success_condition_key": "overall_status",
       "success_condition_value": "APPROVED"
     },
     {
