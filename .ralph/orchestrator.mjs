@@ -9,16 +9,26 @@ import { PersonaManager } from './persona-manager.mjs';
 export class Orchestrator {
     constructor(phaseDir, config = {}) {
         this.phaseDir = phaseDir;
+        this.config = config;
         this.model = config.model || 'gemini-3-flash-preview';
         
+        // Create a unique run name from the phase path (e.g., milestone_3-phase_2)
+        const relativePath = path.relative('.planning', phaseDir);
+        const runName = relativePath.replace(/[\\/]/g, '-');
+        
+        this.workDir = path.join('.ralph', '.run', runName);
+        this.logDir = path.join('.ralph', '.run', 'logs');
+
+        if (!fs.existsSync(this.workDir)) fs.mkdirSync(this.workDir, { recursive: true });
+        if (!fs.existsSync(this.logDir)) fs.mkdirSync(this.logDir, { recursive: true });
+
         this.taskManager = new TaskManager(
             `${phaseDir}/tasks.md`,
             `${phaseDir}/progress.md`
         );
-        this.agentManager = new AgentManager(this.model);
+        this.agentManager = new AgentManager(this.model, this.logDir);
         this.personaManager = new PersonaManager();
         this.prdFile = `${phaseDir}/PRD.md`;
-        this.stateFile = path.join(phaseDir, 'state.json');
         
         // Load workflow
         const workflowPath = config.workflowPath || path.join('.ralph', 'workflow.json');
@@ -44,14 +54,15 @@ export class Orchestrator {
     }
 
     getState() {
-        if (fs.existsSync(this.stateFile)) {
-            return JSON.parse(fs.readFileSync(this.stateFile, 'utf-8'));
+        const stateFile = path.join(this.workDir, 'state.json');
+        if (fs.existsSync(stateFile)) {
+            return JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
         }
         return null;
     }
 
     saveState(taskId, stageId, iteration) {
-        fs.writeFileSync(this.stateFile, JSON.stringify({
+        fs.writeFileSync(path.join(this.workDir, 'state.json'), JSON.stringify({
             currentTask: taskId,
             currentStage: stageId,
             iteration: iteration
@@ -59,8 +70,9 @@ export class Orchestrator {
     }
 
     clearState() {
-        if (fs.existsSync(this.stateFile)) {
-            fs.unlinkSync(this.stateFile);
+        const stateFile = path.join(this.workDir, 'state.json');
+        if (fs.existsSync(stateFile)) {
+            fs.unlinkSync(stateFile);
         }
     }
 
@@ -134,7 +146,7 @@ export class Orchestrator {
         
         // Load additional context if review failed
         let previousReview = "";
-        const reviewFile = path.join(this.phaseDir, "ralph_review.json");
+        const reviewFile = path.join(this.workDir, "ralph_review.json");
         if (iteration > 1 && fs.existsSync(reviewFile)) {
             try {
                 previousReview = fs.readFileSync(reviewFile, 'utf-8');
@@ -148,7 +160,9 @@ export class Orchestrator {
             taskSpec: `TASK ID: ${task.id}\nTASK NAME: ${task.name}\nTASK CONTENT: ${task.content}`,
             prd,
             skills,
-            previousReview
+            previousReview,
+            reviewFilePath: reviewFile,
+            runName: path.basename(this.workDir)
         });
 
         // Use stage model override if present
@@ -158,7 +172,7 @@ export class Orchestrator {
     checkSuccess(stage) {
         if (!stage.success_condition_file) return true;
 
-        const filePath = path.join(this.phaseDir, stage.success_condition_file);
+        const filePath = path.join(this.workDir, stage.success_condition_file);
         if (!fs.existsSync(filePath)) {
             console.log(`⚠️ Warning: Success condition file not found: ${filePath}`);
             return false;
@@ -193,8 +207,9 @@ export class Orchestrator {
         execSync('git add .');
         
         const branch = execSync('git rev-parse --abbrev-ref HEAD').toString().trim();
-        const commitMsg = fs.existsSync('.ralph_commit_msg') 
-            ? fs.readFileSync('.ralph_commit_msg', 'utf-8') 
+        const commitMsgFile = path.join(this.workDir, '.ralph_commit_msg');
+        const commitMsg = fs.existsSync(commitMsgFile) 
+            ? fs.readFileSync(commitMsgFile, 'utf-8') 
             : `feat: complete task #${task.id} - ${task.name}`;
 
         console.log(`📝 Committing: ${commitMsg.split('\n')[0]}`);
@@ -202,7 +217,7 @@ export class Orchestrator {
         fs.writeFileSync('.ralph_commit_msg_tmp', commitMsg);
         execSync('git commit -F .ralph_commit_msg_tmp');
         fs.unlinkSync('.ralph_commit_msg_tmp');
-        if (fs.existsSync('.ralph_commit_msg')) fs.unlinkSync('.ralph_commit_msg');
+        if (fs.existsSync(commitMsgFile)) fs.unlinkSync(commitMsgFile);
 
         console.log(`🔄 Pushing to origin ${branch}...`);
         execSync(`git push origin ${branch}`);
