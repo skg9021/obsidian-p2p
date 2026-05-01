@@ -53,5 +53,35 @@ To add a new stage (e.g., a "Security Auditor"):
 2. Open `.ralph/workflow.json`.
 3. Add a new object to the `stages` array referencing your new persona and any required skills.
 
-## Resumption & State
-Ralph automatically tracks progress in `state.json` within your current phase directory. If the process is interrupted, running `./ralph.sh` again will automatically resume from the last incomplete stage of the active task.
+## Resumption & State Management
+
+Ralph uses a dual-state system to ensure robustness and transparency.
+
+### 1. The Source of Truth (`tasks.md`)
+The primary source of truth for the project is the `tasks.md` file located in the phase directory (e.g., `.planning/milestone_3/phase_3/tasks.md`). 
+
+Each slice header is followed by a `Status:` field:
+- **`Status: Todo`**: The task is pending.
+- **`Status: In-progress`**: Ralph is currently executing AI stages for this task.
+- **`Status: Done`**: The task is completed, verified, and committed.
+
+**Manual Control**:
+- **Short-circuiting**: If Ralph is stuck on a stage (e.g., Documentation) but you are happy with the work, you can manually change the status to `Done` in `tasks.md`. Ralph will detect this on the next run, clear its internal state, and move to the next task.
+- **Resetting**: If a task reaches its `max_iterations` limit (e.g., 3/3) and exits, you can manually fix the issue and restart Ralph. If the status is still `In-progress`, Ralph will reset the internal iteration counter to 1 to give the agents a fresh start with your fix.
+
+### 2. Internal Runtime State (`state.json`)
+Ralph maintains a volatile internal state in `.ralph/.run/<phase-name>/state.json`. This tracks the current `stage` and `iteration`. This state is automatically cleared whenever a task transitions to `Done` in the source of truth.
+
+### 3. Visual Progress (`progress.md`)
+The `progress.md` file is an automatically generated visual summary. It is mirrored from `tasks.md` on every run. **Never edit `progress.md` directly**, as your changes will be overwritten by the next Ralph execution.
+
+## Execution
+
+To start or resume the orchestration loop:
+```bash
+./ralph.sh <phase_directory>
+```
+Example:
+```bash
+./ralph.sh .planning/milestone_3/phase_3
+```

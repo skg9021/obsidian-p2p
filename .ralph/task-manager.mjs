@@ -5,30 +5,35 @@ export class TaskManager {
     constructor(tasksPath, progressPath) {
         this.tasksPath = tasksPath;
         this.progressPath = progressPath;
-        this.ensureProgressFile();
+        this.syncProgress();
     }
 
-    ensureProgressFile() {
-        if (fs.existsSync(this.progressPath)) return;
+    syncProgress() {
+        if (!fs.existsSync(this.tasksPath)) return;
 
-        console.log(`📝 progress.md missing. Auto-generating from tasks.md...`);
         const tasksContent = fs.readFileSync(this.tasksPath, 'utf-8');
         const lines = tasksContent.split('\n');
         const progressLines = [];
         
         let currentTaskId = null;
         let currentTaskName = null;
+        let isTaskDone = false;
         let inAcceptanceCriteria = false;
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             
             // Check for task header
-            const headerMatch = line.match(/^## (?:Issue #|Slice )(\d+):\s*(.*)/i);
+            const headerMatch = line.match(/^##\s*(?:Issue #|Slice )(\d+):\s*(.*)/i);
             if (headerMatch) {
                 currentTaskId = headerMatch[1];
                 currentTaskName = headerMatch[2].trim();
-                progressLines.push(`- [ ] ${currentTaskName} (#${currentTaskId})`);
+                
+                // Peek next line for status
+                const nextLine = lines[i+1] || "";
+                isTaskDone = nextLine.toLowerCase().includes('status: done');
+                
+                progressLines.push(`- [${isTaskDone ? 'x' : ' '}] ${currentTaskName} (#${currentTaskId})`);
                 inAcceptanceCriteria = false;
                 continue;
             }
@@ -40,7 +45,7 @@ export class TaskManager {
             }
 
             // If in AC, grab the check items
-            if (inAcceptanceCriteria && line.trim().startsWith('- [ ]')) {
+            if (inAcceptanceCriteria && line.trim().startsWith('- [')) {
                 progressLines.push(`  ${line.trim()}`);
                 continue;
             }
@@ -51,30 +56,52 @@ export class TaskManager {
             }
         }
 
-        if (progressLines.length === 0) {
-            // Fallback for different header styles (simpler)
-            for (const line of lines) {
-                const match = line.match(/^## (.*)/);
-                if (match && !match[1].toLowerCase().includes('tasks')) {
-                    const idMatch = match[1].match(/(\d+)/);
-                    const id = idMatch ? idMatch[1] : progressLines.length + 1;
-                    const name = match[1].replace(/Slice \d+:|Issue #\d+:/i, '').trim();
-                    progressLines.push(`- [ ] ${name} (#${id})`);
-                }
-            }
-        }
-
         fs.writeFileSync(this.progressPath, progressLines.join('\n') + '\n');
     }
 
+    setTaskStatus(taskId, status) {
+        if (!fs.existsSync(this.tasksPath)) return;
+        const content = fs.readFileSync(this.tasksPath, 'utf-8');
+        const lines = content.split('\n');
+        const newLines = [];
+        let updated = false;
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            newLines.push(line);
+            const headerMatch = line.match(new RegExp(`^##\\s*(?:Issue #|Slice )(${taskId})`, 'i'));
+            if (headerMatch) {
+                // Check if next line is already a status line
+                const nextLine = lines[i+1] || "";
+                if (nextLine.toLowerCase().includes('status:')) {
+                    newLines.push(`Status: ${status}`);
+                    i++; // Skip the old status line
+                } else {
+                    newLines.push(`Status: ${status}`);
+                }
+                updated = true;
+            }
+        }
+
+        if (updated) {
+            fs.writeFileSync(this.tasksPath, newLines.join('\n'));
+            this.syncProgress();
+        }
+    }
+
     getDoneTaskIds() {
-        const content = fs.readFileSync(this.progressPath, 'utf-8');
+        const content = fs.readFileSync(this.tasksPath, 'utf-8');
         const lines = content.split('\n');
         const doneIds = new Set();
-        for (const line of lines) {
-            const match = line.match(/^\s*-\s*\[x\]\s*.*\s*\(#(\d+)\)/i);
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const match = line.match(/^##\s*(?:Issue #|Slice )(\d+)/i);
             if (match) {
-                doneIds.add(match[1]);
+                const id = match[1];
+                const nextLine = lines[i+1] || "";
+                if (nextLine.toLowerCase().includes('status: done')) {
+                    doneIds.add(id);
+                }
             }
         }
         return doneIds;
@@ -89,7 +116,7 @@ export class TaskManager {
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const headerMatch = line.match(/^## (?:Issue #|Slice )(\d+)/i);
+            const headerMatch = line.match(/^##\s*(?:Issue #|Slice )(\d+)/i);
             if (headerMatch) {
                 if (currentId) specs[currentId] = currentBlock.join('\n');
                 currentId = headerMatch[1];
@@ -109,17 +136,21 @@ export class TaskManager {
     }
 
     getNextTask() {
-        const progressContent = fs.readFileSync(this.progressPath, 'utf-8');
+        const content = fs.readFileSync(this.tasksPath, 'utf-8');
+        const lines = content.split('\n');
         const doneIds = this.getDoneTaskIds();
         const specs = this.getTaskSpecs();
-        const lines = progressContent.split('\n');
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const match = line.match(/^\s*-\s*\[\s*[ \/]\s*\]\s*(.*)\s*\(#(\d+)\)/);
+            const match = line.match(/^##\s*(?:Issue #|Slice )(\d+):\s*(.*)/i);
             if (match) {
-                const id = match[2];
-                const name = match[1].trim();
+                const id = match[1];
+                const name = match[2].trim();
+                
+                const nextLine = lines[i+1] || "";
+                if (nextLine.toLowerCase().includes('status: done')) continue;
+
                 const spec = specs[id] || "";
 
                 // Parse dependencies
@@ -138,16 +169,17 @@ export class TaskManager {
 
                 if (!blocked) {
                     let subtasks = [];
-                    for (let j = i + 1; j < lines.length; j++) {
-                        const subLine = lines[j];
-                        if (subLine.match(/^\s*-\s*\[/)) {
-                            if (subLine.match(/^\s{2,}-\s*\[/)) {
-                                subtasks.push(subLine);
-                            } else {
-                                break;
-                            }
-                        } else if (subLine.trim() !== '' && !subLine.match(/^\s*$/)) {
-                            break;
+                    let inAC = false;
+                    const specLines = spec.split('\n');
+                    for (const sLine of specLines) {
+                        if (sLine.toLowerCase().includes('### acceptance criteria')) {
+                            inAC = true;
+                            continue;
+                        }
+                        if (inAC && sLine.trim().startsWith('- [')) {
+                            subtasks.push(sLine.trim());
+                        } else if (inAC && sLine.startsWith('###')) {
+                            inAC = false;
                         }
                     }
                     return { name, id, spec, subtasks: subtasks.join('\n') };
@@ -158,8 +190,15 @@ export class TaskManager {
     }
 
     verifyTask(taskId) {
-        const content = fs.readFileSync(this.progressPath, 'utf-8');
+        const content = fs.readFileSync(this.tasksPath, 'utf-8');
         const lines = content.split('\n');
-        return lines.some(line => line.match(/^\s*-\s*\[x\]/i) && line.includes(`(#${taskId})`));
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (line.match(new RegExp(`^##\\s*(?:Issue #|Slice )(${taskId})`, 'i'))) {
+                const nextLine = lines[i+1] || "";
+                return nextLine.toLowerCase().includes('status: done');
+            }
+        }
+        return false;
     }
 }

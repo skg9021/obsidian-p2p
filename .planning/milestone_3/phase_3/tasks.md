@@ -1,15 +1,18 @@
 # Phase 3 Tasks
 
 ## Slice 1: Define Network Protocol and Interfaces
+Status: Done
 
 ### What to build
 Create the `INetworkAdapter` interface and the `SyncMessage` discriminated union to define the network boundary. Create a skeleton `NetworkManager` class that will eventually aggregate multiple adapters. This establishes the structural contract without breaking existing code yet.
 
 ### Acceptance criteria
-- [ ] `INetworkAdapter` interface is defined with standard methods (`connect`, `send`, `broadcast`, etc.) and event emitters.
-- [ ] `SyncMessage` union type is defined with clear literal discriminators for all protocol messages.
-- [ ] `NetworkManager` skeleton is created with methods to register adapters.
-- [ ] Unit tests confirm `NetworkManager` can be instantiated.
+- [x] `INetworkAdapter` interface is defined with standard methods (`connect`, `send`, `broadcast`, etc.) and event emitters.
+- [x] `SyncMessage` union type is defined with clear literal discriminators for all protocol messages.
+- [x] `NetworkManager` skeleton is created with methods to register adapters.
+- [x] Unit tests confirm `NetworkManager` can be instantiated.
+- [x] Check if `src/utils/logger.ts` is imported at all places.
+- [x] Verify build and functionality
 
 ### User Stories Covered
 - User Story 1: Define a strict, strongly-typed SyncMessage protocol.
@@ -22,6 +25,7 @@ Create the `INetworkAdapter` interface and the `SyncMessage` discriminated union
 ---
 
 ## Slice 2: Implement TrysteroAdapter Core & Peer Discovery
+Status: In-progress
 
 ### What to build
 Implement `TrysteroAdapter` passing a WebRTC strategy into its constructor. Connect it to `NetworkManager`. Prove end-to-end that basic `onPeerJoin` and `onPeerLeave` events propagate from Trystero up through the `NetworkManager`.
@@ -42,6 +46,7 @@ Implement `TrysteroAdapter` passing a WebRTC strategy into its constructor. Conn
 ---
 
 ## Slice 3: Migrate Manifest Handshake to Multiplexed Channel
+Status: Todo
 
 ### What to build
 Implement the single `makeAction('sync')` channel in `TrysteroAdapter`. Update `SyncOrchestrator` to listen to `NetworkManager` and implement the `switch(msg.type)` demultiplexer *only for Manifests*. Prove that peers can exchange manifests over the new unified channel.
@@ -61,6 +66,7 @@ Implement the single `makeAction('sync')` channel in `TrysteroAdapter`. Update `
 ---
 
 ## Slice 4: Migrate Updates & Cursors to Multiplexed Channel
+Status: Todo
 
 ### What to build
 Expand the `SyncMessage` protocol and the `SyncOrchestrator` demultiplexer to route the remaining data types: Loro document updates, cursor movements, and awareness states. 
@@ -80,6 +86,7 @@ Expand the `SyncMessage` protocol and the `SyncOrchestrator` demultiplexer to ro
 ---
 
 ## Slice 5: Instantiate MQTT & Local Strategies
+Status: Todo
 
 ### What to build
 Re-use the `TrysteroAdapter` class by instantiating it with the `joinRoomMqtt` and `joinRoomLocal` strategies. Inject them into `NetworkManager` alongside WebRTC, proving that multiple strategies can run in parallel.
@@ -99,6 +106,7 @@ Re-use the `TrysteroAdapter` class by instantiating it with the `joinRoomMqtt` a
 ---
 
 ## Slice 6: Verification and Clean-Cut Cleanup
+Status: Todo
 
 ### What to build
 Delete the legacy `loro-trystero-provider.ts` and old strategy files. Swap the `Bootstrapper` to use the new `NetworkManager` pipeline exclusively. Ensure the test suite passes perfectly with the new architecture.
@@ -116,3 +124,4 @@ Delete the legacy `loro-trystero-provider.ts` and old strategy files. Swap the `
 - Blocked by Slice 5
 
 ---
+

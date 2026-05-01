@@ -78,23 +78,42 @@ export class Orchestrator {
 
     async runTaskLoop() {
         const task = this.taskManager.getNextTask();
+        
+        // Check if the current task in state is actually already done in tasks.md
+        const state = this.getState();
+        if (state && this.taskManager.verifyTask(state.currentTask)) {
+            console.log(`✅ Task #${state.currentTask} detected as completed in tasks.md. Clearing runtime state.`);
+            this.clearState();
+            return this.runTaskLoop();
+        }
+
         if (!task) {
             console.log("✅ No pending tasks found.");
             return;
         }
 
         console.log(`\n🎯 TARGET TASK: [#${task.id}] ${task.name}`);
+        this.taskManager.setTaskStatus(task.id, 'In-progress');
+        
         const prd = fs.readFileSync(this.prdFile, 'utf-8');
 
-        const state = this.getState();
         let startStageIndex = 0;
         let iteration = 1;
 
         if (state && state.currentTask === task.id) {
-            console.log(`🔄 Resuming task #${task.id} from stage '${state.currentStage}' (Iteration ${state.iteration})`);
             startStageIndex = this.workflow.stages.findIndex(s => s.id === state.currentStage);
             if (startStageIndex === -1) startStageIndex = 0;
-            iteration = state.iteration || 1;
+            
+            const currentStage = this.workflow.stages[startStageIndex];
+            const maxIterations = currentStage.max_iterations || 3;
+            
+            if (state.iteration >= maxIterations) {
+                console.log(`🔄 Task #${task.id} was at iteration limit (${state.iteration}/${maxIterations}). Resetting iteration to 1 for manual retry.`);
+                iteration = 1;
+            } else {
+                console.log(`🔄 Resuming task #${task.id} from stage '${state.currentStage}' (Iteration ${state.iteration})`);
+                iteration = state.iteration || 1;
+            }
         }
 
         for (let i = startStageIndex; i < this.workflow.stages.length; i++) {
@@ -129,16 +148,21 @@ export class Orchestrator {
         }
 
         // 3. Final Verification and Commit
+        this.taskManager.syncProgress();
+        
         if (this.taskManager.verifyTask(task.id)) {
             console.log(`\n🎉 All AI stages for Task #${task.id} are complete.`);
             await this.pauseForConfirmation();
             await this.finalizeTask(task);
+            this.taskManager.setTaskStatus(task.id, 'Done');
             this.clearState();
+            return this.runTaskLoop();
         } else {
-            console.log(`⚠️ Task #${task.id} was not marked as [x]. Manual intervention required.`);
+            console.log(`⚠️ Task #${task.id} was not marked as Done. Manual intervention required.`);
             process.exit(1);
         }
     }
+
 
     async runStage(stage, task, prd, iteration) {
         const skills = stage.skills || [];
@@ -157,7 +181,7 @@ export class Orchestrator {
 
         const prompt = await this.personaManager.assemblePrompt({
             role,
-            taskSpec: `TASK ID: ${task.id}\nTASK NAME: ${task.name}\nTASK CONTENT: ${task.content}`,
+            taskSpec: `TASK ID: ${task.id}\nTASK NAME: ${task.name}\nTASK CONTENT: ${task.spec}`,
             prd,
             skills,
             previousReview,
