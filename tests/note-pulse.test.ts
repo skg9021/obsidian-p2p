@@ -1,7 +1,6 @@
 
 import { SyncOrchestrator } from '../src/core/engine/sync-orchestrator';
 import { Events, App } from 'obsidian';
-import { GreedyBatcher } from '../src/utils/greedy-batcher';
 
 jest.mock('obsidian', () => ({
     Events: class {
@@ -24,7 +23,7 @@ describe('SyncOrchestrator Note Pulse', () => {
     let mockConflictResolver: any;
     let mockState: any;
 
-    beforeEach(() => {
+    beforeEach(async () => {
         jest.useFakeTimers();
         mockApp = {
             workspace: {
@@ -34,21 +33,25 @@ describe('SyncOrchestrator Note Pulse', () => {
             },
         };
         mockEvents = new Events();
-        mockLoro = {};
+        mockLoro = {
+            getIDByPath: jest.fn(),
+        };
         mockNoteBlob = {
             flushAll: jest.fn().mockResolvedValue(undefined),
             buildManifest: jest.fn().mockResolvedValue({}),
         };
         mockProviderManager = {
-            broadcastNotePush: jest.fn(),
             broadcast: jest.fn(),
-            broadcastNoteManifest: jest.fn(),
+            send: jest.fn(),
+            onMessage: jest.fn(),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
         mockStateTracker = {
             getState: () => 4, // READY
             onStateChange: jest.fn(),
         };
-        mockReconciler = {};
+        mockReconciler = { isStable: true };
         mockConflictResolver = {};
         mockState = {};
 
@@ -65,6 +68,10 @@ describe('SyncOrchestrator Note Pulse', () => {
             {} as any // treeIndex
         );
         orchestrator.initialize();
+        
+        // Wait for initial manifest broadcast and clear it
+        await Promise.resolve();
+        mockProviderManager.broadcast.mockClear();
     });
 
     afterEach(() => {
@@ -72,7 +79,7 @@ describe('SyncOrchestrator Note Pulse', () => {
         jest.useRealTimers();
     });
 
-    it('should batch multiple local note updates and broadcast them', () => {
+    it('should batch multiple local note updates and broadcast them', async () => {
         const nodeId1 = 'node1';
         const update1 = new Uint8Array([1]);
         const nodeId2 = 'node2';
@@ -83,19 +90,21 @@ describe('SyncOrchestrator Note Pulse', () => {
         
         // 1. First update - should be emitted immediately by GreedyBatcher
         handler(nodeId1, update1);
-        expect(mockProviderManager.broadcastNotePush).toHaveBeenCalledWith([
-            { nodeId: nodeId1, update: update1 }
-        ]);
+        expect(mockProviderManager.broadcast).toHaveBeenCalledWith({
+            type: 'n-push',
+            payload: { batches: [{ nodeId: nodeId1, update: update1 }] }
+        });
 
         // 2. Second update - should be batched
         handler(nodeId2, update2);
-        expect(mockProviderManager.broadcastNotePush).toHaveBeenCalledTimes(1);
+        expect(mockProviderManager.broadcast).toHaveBeenCalledTimes(1);
 
         // 3. Advance timers to flush the batch
         jest.advanceTimersByTime(300);
-        expect(mockProviderManager.broadcastNotePush).toHaveBeenCalledTimes(2);
-        expect(mockProviderManager.broadcastNotePush).toHaveBeenLastCalledWith([
-            { nodeId: nodeId2, update: update2 }
-        ]);
+        expect(mockProviderManager.broadcast).toHaveBeenCalledTimes(2);
+        expect(mockProviderManager.broadcast).toHaveBeenLastCalledWith({
+            type: 'n-push',
+            payload: { batches: [{ nodeId: nodeId2, update: update2 }] }
+        });
     });
 });

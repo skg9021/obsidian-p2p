@@ -50,14 +50,15 @@ describe('Bidirectional Sync (TDD)', () => {
             buildManifest: jest.fn(),
             flushAll: jest.fn().mockResolvedValue(undefined),
             importRemoteUpdate: jest.fn().mockResolvedValue(undefined),
+            replaceDoc: jest.fn().mockResolvedValue(undefined),
         };
 
         mockProviderManager = {
-            broadcastNoteUpdate: jest.fn(),
-            sendNoteVVReq: jest.fn(),
-            sendNoteRequest: jest.fn(),
-            sendNoteReset: jest.fn(),
-            broadcastNoteManifest: jest.fn(),
+            broadcast: jest.fn(),
+            send: jest.fn(),
+            onMessage: jest.fn(),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
 
         mockReconciler = {
@@ -137,7 +138,10 @@ describe('Bidirectional Sync (TDD)', () => {
         // Note: Loro's frontiersToVV(docB.frontiers()) might still fail if docA doesn't have Peer 2's specific changes yet.
         // But the key is verifying Stage 2 happens regardless.
         
-        expect(mockProviderManager.sendNoteVVReq).toHaveBeenCalledWith(nodeId, expect.any(Uint8Array), peerId);
+        expect(mockProviderManager.send).toHaveBeenCalledWith({
+            type: 'n-vv-req',
+            payload: { nodeId, vv: expect.any(Uint8Array) }
+        }, peerId, undefined);
         
         const pending = (orchestrator as any).pendingNoteSyncs.get(nodeId);
         expect(pending).toBeDefined();

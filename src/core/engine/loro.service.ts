@@ -199,6 +199,17 @@ export class LoroService {
     }
 
     /**
+     * Proxied call to import a full document snapshot.
+     */
+    importSnapshot(snapshot: Uint8Array) {
+        try {
+            this.core.importSnapshot(snapshot);
+        } catch (err) {
+            logger.error('[LoroService] Failed to import remote snapshot (possible corruption)', err);
+        }
+    }
+
+    /**
      * Proxied call to export a full document snapshot.
      */
     exportSnapshot() { return this.core.exportSnapshot(); }

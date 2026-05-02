@@ -22,8 +22,9 @@ describe('SyncOrchestrator Ghost Buffer', () => {
     let mockReconciler: any;
     let mockConflictResolver: any;
     let mockState: any;
+    let networkCallback: any;
 
-    beforeEach(() => {
+    beforeEach(async () => {
         jest.useFakeTimers();
         mockApp = {
             workspace: {
@@ -43,17 +44,17 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             flushAll: jest.fn().mockResolvedValue(undefined),
             buildManifest: jest.fn().mockResolvedValue({}),
             importRemoteUpdate: jest.fn().mockResolvedValue(undefined),
-            getNoteMeta: jest.fn(),
+            getNoteMeta: jest.fn().mockResolvedValue(undefined),
             getDoc: jest.fn().mockResolvedValue({
                 version: () => ({ encode: () => new Uint8Array() }),
             }),
         };
         mockProviderManager = {
-            broadcastNotePush: jest.fn(),
             broadcast: jest.fn(),
-            broadcastNoteManifest: jest.fn(),
-            sendNoteVVReq: jest.fn(),
-            sendNoteRequest: jest.fn(),
+            send: jest.fn(),
+            onMessage: jest.fn(cb => networkCallback = cb),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
         mockStateTracker = {
             getState: () => 4, // READY
@@ -80,6 +81,9 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             {} as any // treeIndex
         );
         orchestrator.initialize();
+        
+        await Promise.resolve();
+        mockProviderManager.broadcast.mockClear();
     });
 
     afterEach(() => {
@@ -96,9 +100,8 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         // Mock isNodeMaterialized to return false (unknown node)
         mockLoro.isNodeMaterialized.mockReturnValue(false);
 
-        const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
-        
-        await pushHandler(batches);
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
 
         // Should NOT be applied yet
         expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalled();
@@ -110,20 +113,26 @@ describe('SyncOrchestrator Ghost Buffer', () => {
             { nodeId: nodeId, update: new Uint8Array([1]) },
         ];
         
-        mockLoro.isNodeMaterialized.mockReturnValueOnce(false); // Unknown during push
-
-        const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
-        const manifestHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:manifest-received')[1];
-        
-        await pushHandler(batches);
+        mockLoro.isNodeMaterialized.mockReturnValue(false); // Unknown during push
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
         
         // Now manifest arrives
         mockLoro.isNodeMaterialized.mockReturnValue(true); // Now known
+        // We must also mock getNoteMeta to return something so processManifestEntry doesn't request a snapshot and skip
+        mockNoteBlob.getNoteMeta.mockResolvedValue({ hash: 'remote', frontiers: new Uint8Array() });
+        
         const manifest = {
             [nodeId]: { hash: 'remote', frontiers: new Uint8Array() }
         };
 
-        await manifestHandler(manifest, 'peer1');
+        networkCallback({ type: 'n-manifest', payload: manifest }, 'peer1');
+        
+        // Wait for async handleManifest and processManifestEntry loop
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
 
         // Should be applied from ghost buffer
         expect(mockNoteBlob.importRemoteUpdate).toHaveBeenCalledWith(nodeId, batches[0].update);
@@ -137,14 +146,12 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         
         mockLoro.isNodeMaterialized.mockReturnValue(false);
 
-        const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
-        const manifestHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:manifest-received')[1];
-        
         // Use setSystemTime for precise control
         const startTime = 1000000;
         jest.setSystemTime(startTime);
         
-        await pushHandler(batches);
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
         
         // Advance time 6 seconds
         jest.setSystemTime(startTime + 6000);

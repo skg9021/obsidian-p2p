@@ -2,7 +2,7 @@ import { App, Events, EventRef } from 'obsidian';
 import { LoroDoc, decodeFrontiers, VersionVector } from 'loro-crdt';
 import { LoroService } from './loro.service';
 import { logger } from '../../utils/logger';
-import { IProviderManager, IDocRepository, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta, ITreeIndexService } from '../interfaces';
+import { INetworkManager, IDocRepository, ISystemStateTracker, SystemState, IDestroyable, NoteLocalMeta, ITreeIndexService, SyncMessage } from '../interfaces';
 import { ReconciliationState } from '../reconciler/reconciliation-state';
 import { ConflictResolver } from './conflict-resolver';
 import { GreedyBatcher } from '../../utils/greedy-batcher';
@@ -23,7 +23,7 @@ export class SyncOrchestrator implements IDestroyable {
         private events: Events,
         private loro: LoroService,
         private noteBlob: IDocRepository,
-        private providerManager: IProviderManager,
+        private networkManager: INetworkManager,
         private stateTracker: ISystemStateTracker,
         private reconciler: { isStable: boolean, onStabilityChange(cb: () => void): void, forceApply(nodeId: string): void },
         private conflictResolver: ConflictResolver,
@@ -31,7 +31,7 @@ export class SyncOrchestrator implements IDestroyable {
         private treeIndex: ITreeIndexService
     ) {
         this.batcher = new GreedyBatcher(
-            (batch) => this.providerManager.broadcastNotePush(batch),
+            (batch) => this.networkManager.broadcast({ type: 'n-push', payload: { batches: batch } }),
             50 // 50ms batch window for real-time responsiveness
         );
     }
@@ -66,6 +66,7 @@ export class SyncOrchestrator implements IDestroyable {
 
     public initialize() {
         this.setupEventListeners();
+        this.setupNetworkListeners();
 
         // Catch-up: If we missed the loro:sync-session-complete event because we weren't READY yet,
         // broadcast as soon as we transition to READY.
@@ -83,6 +84,108 @@ export class SyncOrchestrator implements IDestroyable {
         
         this.startHealingLoop();
         this.startWatchdog();
+    }
+
+    /**
+     * Initializes network event listeners by hooking into the NetworkManager.
+     * This method implements the demultiplexing logic for the unified 'sync' channel.
+     * It routes incoming SyncMessages to their respective handlers based on their type.
+     */
+    private setupNetworkListeners() {
+        this.networkManager.onPeerJoin((peerId, adapterId) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info(`[SyncOrchestrator] Peer ${peerId} joined via ${adapterId} -> Triggering manifest broadcast`);
+            this.broadcastManifest();
+        });
+
+        this.networkManager.onMessage((msg: SyncMessage, peerId: string, adapterId: string) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+
+            switch (msg.type) {
+                case 'n-manifest':
+                    this.handleManifest(msg.payload, peerId, adapterId);
+                    break;
+                
+                case 'loro-upd':
+                    this.loro.importUpdate(msg.payload);
+                    break;
+                
+                case 'loro-snap':
+                    this.loro.importSnapshot(msg.payload);
+                    break;
+
+                case 'n-push':
+                    this.events.trigger('note:push-received', msg.payload.batches);
+                    break;
+
+                case 'n-req':
+                    this.events.trigger('note:snapshot-requested', msg.payload, peerId, adapterId);
+                    break;
+
+                case 'n-snap':
+                    this.events.trigger('note:snapshot-received', msg.payload.nodeId, msg.payload.snapshot, peerId);
+                    break;
+
+                case 'n-vv-req':
+                    this.events.trigger('note:vv-req-received', msg.payload.nodeId, msg.payload.vv, peerId, adapterId);
+                    break;
+
+                case 'n-vv-res':
+                    this.events.trigger('note:vv-res-received', msg.payload.nodeId, msg.payload.update, peerId);
+                    break;
+
+                case 'n-reset':
+                    this.events.trigger('note:reset-received', msg.payload.nodeId, msg.payload.resetHash, msg.payload.snapshot, peerId);
+                    break;
+
+                case 'presence':
+                    // Handle remote presence by updating the ephemeral store directly via core
+                    if ((this.loro as any).core?.ephemeral) {
+                        (this.loro as any).core.ephemeral.set(msg.payload.id, msg.payload);
+                        this.loro.refreshPeerList([]); // Trigger UI refresh
+                    }
+                    break;
+
+                default:
+                    logger.debug(`[SyncOrchestrator] Unhandled SyncMessage type: ${msg.type}`);
+            }
+        });
+    }
+
+    /**
+     * Handles an incoming note manifest from a remote peer.
+     * 
+     * The manifest contains a mapping of NodeIDs to their latest local metadata (frontiers, hashes).
+     * This method performs a 4-case diffing logic:
+     * 1. Missing Locally: Request full snapshot.
+     * 2. Frontiers Match: Already in sync, ignore.
+     * 3. Hash Match, Frontiers Differ: Perform Frontier Reset (Adopt remote state).
+     * 4. Both Differ: Initiate Stage 2 VersionVector handshake to pull deltas.
+     * 
+     * @param manifest Map of NodeID to NoteLocalMeta from the remote peer.
+     * @param peerId The sender's unique peer identifier.
+     * @param adapterId The identifier of the adapter the message was received through.
+     */
+    private async handleManifest(manifest: Record<string, NoteLocalMeta>, peerId: string, adapterId: string) {
+        // --- PHASED SYNC GATE ---
+        // If the reconciler is busy with structural changes, wait for it to stabilize
+        // before we start pulling blobs for potentially duplicate nodes.
+        if (!this.reconciler.isStable) {
+            logger.info('[SyncOrchestrator] Deferring manifest processing: Reconciler is unstable');
+            this.reconciler.onStabilityChange(() => {
+                this.handleManifest(manifest, peerId, adapterId);
+            });
+            return;
+        }
+
+        logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} via ${adapterId} (${Object.keys(manifest).length} entries)`);
+
+        for (const [nodeId, remoteMeta] of Object.entries(manifest)) {
+            await this.processManifestEntry(nodeId, remoteMeta, peerId, adapterId);
+        }
+
+        // Process ghost buffer for nodes that might have just materialized
+        this.processGhostBuffer();
     }
 
     public destroy(): void {
@@ -131,68 +234,51 @@ export class SyncOrchestrator implements IDestroyable {
     }
 
     private setupEventListeners() {
-        // --- Note Manifest Handshake (Stage 1) ---
-
-        /**
-         * Handles a remote peer's note manifest.
-         * Implementation of the Phase 2 Handshake logic.
-         */
-        this.registerInternalEvent('note:manifest-received', async (
-            manifest: Record<string, NoteLocalMeta>,
-            peerId: string,
-            strategyId: string
-        ) => {
-            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-
-            // --- PHASED SYNC GATE ---
-            // If the reconciler is busy with structural changes, wait for it to stabilize
-            // before we start pulling blobs for potentially duplicate nodes.
-            if (!this.reconciler.isStable) {
-                logger.info('[SyncOrchestrator] Deferring manifest processing: Reconciler is unstable');
-                this.reconciler.onStabilityChange(() => {
-                    this.events.trigger('note:manifest-received', manifest, peerId, strategyId);
-                });
-                return;
-            }
-
-            logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} (${Object.keys(manifest).length} entries)`);
-
-            for (const [nodeId, remoteMeta] of Object.entries(manifest)) {
-                await this.processManifestEntry(nodeId, remoteMeta, peerId);
-            }
-
-            // Process ghost buffer for nodes that might have just materialized
-            this.processGhostBuffer();
-        });
-
         // --- Note Data Exchange (Stage 2 & 3) ---
 
         // 1. Snapshot Requested (Someone needs a full note)
-        this.registerInternalEvent('note:snapshot-requested', async (nodeId: string, peerId: string) => {
+        this.registerInternalEvent('note:snapshot-requested', async (nodeId: string, peerId: string, adapterId?: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            logger.info(`[SyncOrchestrator] Peer ${peerId} requested snapshot for note ${nodeId.substring(0, 8)}`);
+            logger.info(`[SyncOrchestrator] Peer ${peerId} requested snapshot for note ${nodeId.substring(0, 8)} via ${adapterId}`);
             try {
                 const doc = await this.noteBlob.getDoc(nodeId);
                 const snapshot = doc.export({ mode: 'snapshot' });
-                this.providerManager.sendNoteSnapshot(nodeId, snapshot, peerId);
+                this.networkManager.send({
+                    type: 'n-snap',
+                    payload: { nodeId, snapshot }
+                }, peerId, adapterId);
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to fulfill snapshot request for ${nodeId}`, e);
             }
         });
 
-        // 2. VV Request Received (Someone needs a delta)
-        this.registerInternalEvent('note:vv-req-received', async (nodeId: string, vv: Uint8Array, peerId: string) => {
+        // 1b. Snapshot Received (Adopt full note)
+        this.registerInternalEvent('note:snapshot-received', async (nodeId: string, snapshot: Uint8Array, peerId: string) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            logger.debug(`[SyncOrchestrator] Peer ${peerId} requested VV delta for note ${nodeId.substring(0, 8)}`);
+            logger.info(`[SyncOrchestrator] Received snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
+            try {
+                await this.noteBlob.importRemoteUpdate(nodeId, snapshot);
+                this.pendingNoteSyncs.delete(nodeId);
+                this.loro.requestReconcile();
+            } catch (e) {
+                logger.error(`[SyncOrchestrator] Failed to apply snapshot for ${nodeId}`, e);
+            }
+        });
+
+        // 2. VV Request Received (Someone needs a delta)
+        this.registerInternalEvent('note:vv-req-received', async (nodeId: string, vv: Uint8Array, peerId: string, adapterId?: string) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.debug(`[SyncOrchestrator] Peer ${peerId} requested VV delta for note ${nodeId.substring(0, 8)} via ${adapterId}`);
             try {
                 const doc = await this.noteBlob.getDoc(nodeId);
-                const delta = doc.export({ mode: 'update', from: doc.version() }); // Simplification: in real impl use VV
-                // Actually use the VV provided
                 const remoteVV = VersionVector.decode(vv);
                 const actualDelta = doc.export({ mode: 'update', from: remoteVV });
                 
                 if (actualDelta.byteLength > 0) {
-                    this.providerManager.sendNoteVVRes(nodeId, actualDelta, peerId);
+                    this.networkManager.send({
+                        type: 'n-vv-res',
+                        payload: { nodeId, update: actualDelta }
+                    }, peerId, adapterId);
                 }
             } catch (e) {
                 logger.error(`[SyncOrchestrator] Failed to fulfill VV request for ${nodeId}`, e);
@@ -266,7 +352,7 @@ export class SyncOrchestrator implements IDestroyable {
         // 7. Loro CRDT Update -> Broadcast to Network (Root Doc)
         this.registerInternalEvent('loro:local-update', (update: Uint8Array) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            this.providerManager.broadcast(update);
+            this.networkManager.broadcast({ type: 'loro-upd', payload: update });
         });
 
         // 7. Sync Complete (Root Doc)
@@ -287,11 +373,11 @@ export class SyncOrchestrator implements IDestroyable {
         return true;
     }
 
-    private async handleDivergence(nodeId: string, localMeta: NoteLocalMeta, remote: any, peerId: string) {
-        await this.processManifestEntry(nodeId, remote, peerId);
+    private async handleDivergence(nodeId: string, localMeta: NoteLocalMeta, remote: any, peerId: string, adapterId?: string) {
+        await this.processManifestEntry(nodeId, remote, peerId, adapterId);
     }
 
-    private async processManifestEntry(nodeId: string, remoteMeta: NoteLocalMeta, peerId: string) {
+    private async processManifestEntry(nodeId: string, remoteMeta: NoteLocalMeta, peerId: string, adapterId?: string) {
         if (this.isDestroyed) return;
         try {
             const localMeta = await this.noteBlob.getNoteMeta(nodeId);
@@ -300,9 +386,9 @@ export class SyncOrchestrator implements IDestroyable {
             // Case 1: We don't have this note at all → request full snapshot
             if (!localMeta) {
                 if (this.pendingNoteSyncs.has(nodeId)) return;
-                logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId}`);
+                logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)} missing locally. Requesting snapshot from ${peerId} via ${adapterId}`);
                 this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'snapshot', isActive: nodeId === this.getActiveNodeId() });
-                this.providerManager.sendNoteRequest(nodeId, peerId);
+                this.networkManager.send({ type: 'n-req', payload: nodeId }, peerId, adapterId);
                 return;
             }
 
@@ -317,10 +403,13 @@ export class SyncOrchestrator implements IDestroyable {
                 // Deterministic leader: lower peer_id string sends the canonical reset
                 const localPeerId = this.loro.peerIdStr;
                 if (localPeerId < peerId) {
-                    logger.info(`[SyncOrchestrator] Note ${nodeId}: hash match, sending canonical reset to ${peerId}`);
+                    logger.info(`[SyncOrchestrator] Note ${nodeId}: hash match, sending canonical reset to ${peerId} via ${adapterId}`);
                     const doc = await this.noteBlob.getDoc(nodeId);
                     const snapshot = doc.export({ mode: 'snapshot' });
-                    this.providerManager.sendNoteReset(nodeId, localMeta.hash, snapshot, peerId);
+                    this.networkManager.send({
+                        type: 'n-reset',
+                        payload: { nodeId, resetHash: localMeta.hash, snapshot }
+                    }, peerId, adapterId);
                 } else {
                     logger.debug(`[SyncOrchestrator] Note ${nodeId}: hash match, waiting for reset from ${peerId}`);
                 }
@@ -330,12 +419,15 @@ export class SyncOrchestrator implements IDestroyable {
             // Case 4: Both differ → Initiate Stage 2 (VV Handshake)
             if (this.pendingNoteSyncs.has(nodeId)) return;
 
-            logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged. Requesting VV delta from ${peerId}`);
+            logger.info(`[SyncOrchestrator] Note ${nodeId.substring(0, 8)}: diverged. Requesting VV delta from ${peerId} via ${adapterId}`);
             this.pendingNoteSyncs.set(nodeId, { peerId, timestamp: Date.now(), stage: 'vv', isActive: nodeId === this.getActiveNodeId() });
 
             const doc = await this.noteBlob.getDoc(nodeId);
             const localVV = doc.version().encode();
-            this.providerManager.sendNoteVVReq(nodeId, localVV, peerId);
+            this.networkManager.send({
+                type: 'n-vv-req',
+                payload: { nodeId, vv: localVV }
+            }, peerId, adapterId);
 
         } catch (e) {
             logger.error(`[SyncOrchestrator] Manifest diff failed for note ${nodeId}`, e);
@@ -353,7 +445,7 @@ export class SyncOrchestrator implements IDestroyable {
         try {
             await this.noteBlob.flushAll();
             const manifest = await this.noteBlob.buildManifest();
-            this.providerManager.broadcastNoteManifest(manifest);
+            this.networkManager.broadcast({ type: 'n-manifest', payload: manifest });
         } catch (e) {
             logger.error('[SyncOrchestrator] Failed to broadcast manifest', e);
         }

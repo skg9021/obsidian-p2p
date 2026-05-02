@@ -41,15 +41,16 @@ describe('SyncOrchestrator Healing Loop', () => {
             buildManifest: jest.fn().mockResolvedValue({}),
         };
         mockProviderManager = {
-            broadcastNotePush: jest.fn(),
             broadcast: jest.fn(),
-            broadcastNoteManifest: jest.fn(),
+            onMessage: jest.fn(),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
         mockStateTracker = {
             getState: () => 4, // READY
             onStateChange: jest.fn(),
         };
-        mockReconciler = {};
+        mockReconciler = { isStable: true };
         mockConflictResolver = {};
         mockState = {};
 

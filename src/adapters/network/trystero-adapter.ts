@@ -1,6 +1,7 @@
 import { INetworkAdapter, SyncMessage, ConnectionStatus } from '../../core/interfaces';
 import { P2PSettings } from '../../settings';
 import { logger } from '../../utils/logger';
+import { encode, decode } from '@msgpack/msgpack';
 
 /**
  * TrysteroAdapter: A generic wrapper for any Trystero-based transport strategy.
@@ -15,6 +16,10 @@ export class TrysteroAdapter implements INetworkAdapter {
     private room: any | null = null;
     private status: ConnectionStatus = 'disconnected';
     
+    private syncAction: any = null;
+    private sendSync: any = null;
+    private onSync: any = null;
+
     private messageListeners: Array<(msg: SyncMessage, peerId: string) => void> = [];
     private peerJoinListeners: Array<(peerId: string) => void> = [];
     private peerLeaveListeners: Array<(peerId: string) => void> = [];
@@ -31,6 +36,12 @@ export class TrysteroAdapter implements INetworkAdapter {
 
     /**
      * Initializes the Trystero room and sets up peer discovery listeners.
+     * 
+     * It also registers the primary 'sync' action channel using Trystero's `makeAction`.
+     * This channel is used to multiplex all SyncMessage types (manifests, updates, snapshots)
+     * over a single binary stream, ensuring compatibility with future transport adapters
+     * that might not support Trystero's native sub-channel system.
+     * 
      * @param roomName The unique room identifier to join.
      * @param settings User settings containing credentials and transport config.
      */
@@ -48,6 +59,21 @@ export class TrysteroAdapter implements INetworkAdapter {
                 settings // Some strategies (like local) need the full settings
             };
             this.room = this.joinRoom(config, roomName);
+
+            // Initialize the multiplexed sync channel
+            // We only use ONE Trystero action ('sync') for all protocol messages.
+            [this.sendSync, this.onSync] = this.room.makeAction('sync');
+            
+            this.onSync((data: Uint8Array, peerId: string) => {
+                try {
+                    // All messages are binary encoded using MessagePack for efficiency
+                    const msg = decode(data) as SyncMessage;
+                    logger.debug(`[TrysteroAdapter:${this.id}] Message RECEIVED from ${peerId}: ${msg.type}`);
+                    this.messageListeners.forEach(cb => cb(msg, peerId));
+                } catch (err) {
+                    logger.error(`[TrysteroAdapter:${this.id}] Failed to decode incoming message from ${peerId}`, err);
+                }
+            });
 
             this.room.onPeerJoin((peerId: string) => {
                 logger.info(`[TrysteroAdapter:${this.id}] Peer joined: ${peerId}`);
@@ -75,29 +101,53 @@ export class TrysteroAdapter implements INetworkAdapter {
             logger.info(`[TrysteroAdapter:${this.id}] Disconnecting`);
             this.room.leave();
             this.room = null;
+            this.sendSync = null;
+            this.onSync = null;
             this.status = 'disconnected';
         }
     }
 
     /**
      * Broadcasts a SyncMessage to all peers in the room.
-     * NOTE: Actual implementation of the multiplexed action channel 
-     * is scheduled for Slice 3.
+     * 
+     * Every message is binary encoded using MessagePack and wrapped in 
+     * the multiplexed 'sync' channel before transmission.
+     * 
      * @param msg The conformant protocol message to broadcast.
      */
     broadcast(msg: SyncMessage): void {
-        // To be implemented in next slice
+        if (!this.sendSync) {
+            logger.warn(`[TrysteroAdapter:${this.id}] Attempted to broadcast while disconnected`);
+            return;
+        }
+        try {
+            const encoded = encode(msg);
+            this.sendSync(encoded);
+        } catch (err) {
+            logger.error(`[TrysteroAdapter:${this.id}] Failed to encode broadcast message`, err);
+        }
     }
 
     /**
      * Sends a SyncMessage to a specific peer in the room.
-     * NOTE: Actual implementation of the multiplexed action channel 
-     * is scheduled for Slice 3.
+     * 
+     * Every message is binary encoded using MessagePack and wrapped in 
+     * the multiplexed 'sync' channel before transmission.
+     * 
      * @param msg The conformant protocol message to send.
      * @param peerId The target Trystero peer ID.
      */
     send(msg: SyncMessage, peerId: string): void {
-        // To be implemented in next slice
+        if (!this.sendSync) {
+            logger.warn(`[TrysteroAdapter:${this.id}] Attempted to send while disconnected`);
+            return;
+        }
+        try {
+            const encoded = encode(msg);
+            this.sendSync(encoded, peerId);
+        } catch (err) {
+            logger.error(`[TrysteroAdapter:${this.id}] Failed to encode message for peer ${peerId}`, err);
+        }
     }
 
     /**

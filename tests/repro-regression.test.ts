@@ -49,6 +49,9 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
     
     let mockEventsA: any;
     let mockEventsB: any;
+
+    let networkCallbackA: any;
+    let networkCallbackB: any;
     
     const nodeId = 'test-node-id';
 
@@ -88,39 +91,27 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
 
         // Mock ProviderManagers to route events between A and B
         mockProviderManagerA = {
-            sendNoteVVReq: jest.fn().mockImplementation(async (id, vv, peer) => {
-                await mockEventsB.trigger('note:vv-req-received', id, vv, 'peer-A');
+            send: jest.fn().mockImplementation(async (msg, peer) => {
+                if (networkCallbackB) networkCallbackB(msg, 'peer-A', 'adapter-1');
             }),
-            sendNoteVVRes: jest.fn().mockImplementation(async (id, update, peer) => {
-                await mockEventsB.trigger('note:vv-res-received', id, update, 'peer-A');
+            broadcast: jest.fn().mockImplementation(async (msg) => {
+                if (networkCallbackB) networkCallbackB(msg, 'peer-A', 'adapter-1');
             }),
-            sendNoteRequest: jest.fn().mockImplementation(async (id, peer) => {
-                await mockEventsB.trigger('note:snapshot-requested', id, 'peer-A');
-            }),
-            sendNoteSnapshot: jest.fn().mockImplementation(async (id, snapshot, peer) => {
-                await mockEventsB.trigger('note:remote-update', id, snapshot);
-            }),
-            broadcastNoteManifest: jest.fn().mockImplementation(async (manifest) => {
-                await mockEventsB.trigger('note:manifest-received', manifest, 'peer-A');
-            }),
+            onMessage: jest.fn((cb) => networkCallbackA = cb),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
 
         mockProviderManagerB = {
-            sendNoteVVReq: jest.fn().mockImplementation(async (id, vv, peer) => {
-                await mockEventsA.trigger('note:vv-req-received', id, vv, 'peer-B');
+            send: jest.fn().mockImplementation(async (msg, peer) => {
+                if (networkCallbackA) networkCallbackA(msg, 'peer-B', 'adapter-1');
             }),
-            sendNoteVVRes: jest.fn().mockImplementation(async (id, update, peer) => {
-                await mockEventsA.trigger('note:vv-res-received', id, update, 'peer-B');
+            broadcast: jest.fn().mockImplementation(async (msg) => {
+                if (networkCallbackA) networkCallbackA(msg, 'peer-B', 'adapter-1');
             }),
-            sendNoteRequest: jest.fn().mockImplementation(async (id, peer) => {
-                await mockEventsA.trigger('note:snapshot-requested', id, 'peer-B');
-            }),
-            sendNoteSnapshot: jest.fn().mockImplementation(async (id, snapshot, peer) => {
-                await mockEventsA.trigger('note:remote-update', id, snapshot);
-            }),
-            broadcastNoteManifest: jest.fn().mockImplementation(async (manifest) => {
-                await mockEventsA.trigger('note:manifest-received', manifest, 'peer-B');
-            }),
+            onMessage: jest.fn((cb) => networkCallbackB = cb),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
 
         const mockStateTracker = { getState: () => 4, onStateChange: jest.fn() };
@@ -157,6 +148,11 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
 
         orchestratorA.initialize();
         orchestratorB.initialize();
+        await Promise.resolve();
+        mockProviderManagerA.broadcast.mockClear();
+        mockProviderManagerA.send.mockClear();
+        mockProviderManagerB.broadcast.mockClear();
+        mockProviderManagerB.send.mockClear();
     });
 
     it('should NOT overwrite offline edits when reconnecting', async () => {
@@ -195,21 +191,21 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
         mockNoteBlobB.getNoteMeta.mockResolvedValue(metaB);
 
         // Peer A sends manifest to B
-        await mockProviderManagerA.broadcastNoteManifest({ [nodeId]: metaA });
+        await mockProviderManagerA.broadcast({ type: 'n-manifest', payload: { [nodeId]: metaA } });
 
         // Peer B should have received it, detected divergence, and requested VV delta
         // Then Peer A should have received VV request and sent VV response
         // Then Peer B should have received VV response and merged
 
         // Now Peer B sends manifest to A
-        await mockProviderManagerB.broadcastNoteManifest({ [nodeId]: metaB });
+        await mockProviderManagerB.broadcast({ type: 'n-manifest', payload: { [nodeId]: metaB } });
+
+        // Wait for async message chain to settle
+        for (let i = 0; i < 10; i++) await Promise.resolve();
 
         // Verify merge on both sides
         const finalA = docA.getText('text').toString();
         const finalB = docB.getText('text').toString();
-
-        console.log('Final Text A:', finalA);
-        console.log('Final Text B:', finalB);
 
         // Deterministic merge: "Initial - Peer B - Peer A" or similar
         expect(finalA).toContain('Peer A');

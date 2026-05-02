@@ -10,6 +10,19 @@
 - **NoteBlobService**: Manages the persistence of individual notes as CRDT blobs in IndexedDB.
 - **LoroService**: Provides the low-level Loro CRDT operations and manages the primary `LoroDoc` instances.
 - **NetworkManager**: Aggregates multiple generic `INetworkAdapter`s (e.g., Trystero, MQTT, Local) to provide a unified P2P transport layer. It handles multiplexing of outgoing messages and demultiplexing of incoming ones.
+
+```mermaid
+graph TD
+    SyncOrchestrator -->|broadcast/send| NetworkManager
+    NetworkManager -->|onMessage/onPeerJoin| SyncOrchestrator
+    NetworkManager -->|multiplex| AdapterA[TrysteroAdapter:WebRTC]
+    NetworkManager -->|multiplex| AdapterB[TrysteroAdapter:MQTT]
+    NetworkManager -->|multiplex| AdapterC[TrysteroAdapter:Local]
+    AdapterA -->|demultiplex| NetworkManager
+    AdapterB -->|demultiplex| NetworkManager
+    AdapterC -->|demultiplex| NetworkManager
+```
+
 - **ConflictResolver**: Handles semantic merging and conflict resolution for file path collisions and divergent content.
 
 ## Data Flow

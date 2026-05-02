@@ -13,6 +13,7 @@ import { PresenceService } from './core/engine/presence.service';
 import { HistoryService } from './core/engine/history.service';
 import { LoroService } from './core/engine/loro.service';
 import { ProviderManager } from './core/engine/provider-manager.service';
+import { NetworkManager } from './core/engine/network-manager.service';
 import { LocalStrategy } from './adapters/network/local-strategy';
 import { MqttStrategy } from './adapters/network/mqtt-strategy';
 import { SyncOrchestrator } from './core/engine/sync-orchestrator';
@@ -49,6 +50,8 @@ export class P2PBootstrapper {
     public loroService!: LoroService;
     /** Manager for network strategies (Local, MQTT, etc.). */
     public providerManager!: ProviderManager;
+    /** Manager for network adapters (WebRTC, MQTT, etc.). */
+    public networkManager!: NetworkManager;
     /** Orchestrator for peer synchronization and handshakes. */
     public syncOrchestrator!: SyncOrchestrator;
     /** Service for large binary asset transfers. */
@@ -97,6 +100,7 @@ export class P2PBootstrapper {
         this.providerManager = new ProviderManager(events);
         this.providerManager.registerStrategy(new LocalStrategy());
         this.providerManager.registerStrategy(new MqttStrategy());
+        this.networkManager = new NetworkManager();
     }
 
     /**
@@ -138,7 +142,7 @@ export class P2PBootstrapper {
             // LoroService Facade (passing reconciler for legacy compat during transition)
             this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.treeIndex, this.conflict, this.presence, history);
             
-            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.providerManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState, this.treeIndex);
+            this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.networkManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState, this.treeIndex);
             
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
@@ -303,6 +307,7 @@ export class P2PBootstrapper {
             
             // Network layer
             this.providerManager?.destroy();
+            this.networkManager?.destroy();
             
             // Storage flush (critical)
             if (this.noteBlob) {

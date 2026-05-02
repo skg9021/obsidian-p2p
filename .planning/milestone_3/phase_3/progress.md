@@ -10,10 +10,11 @@
   - [x] Adapter accepts a Trystero `joinRoom` function injection.
   - [x] Adapter correctly listens for peer join/leave events and bubbles them up.
   - [x] `NetworkManager` unit tests pass, proving it properly aggregates peer events from the adapter.
-- [ ] Migrate Manifest Handshake to Multiplexed Channel (#3)
-  - [ ] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
-  - [ ] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.
-  - [ ] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
+  - [x] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
+  - [x] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.
+  - [x] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
+  - [x] JSDoc documentation updated for `TrysteroAdapter`, `NetworkManager`, and `SyncOrchestrator`.
+  - [x] `ARCHITECTURE.md` and `INTEGRATIONS.md` updated to reflect the multiplexed transport layer.
 - [ ] Migrate Updates & Cursors to Multiplexed Channel (#4)
   - [ ] `SyncMessage` types extended for updates, cursors, and awareness.
   - [ ] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.

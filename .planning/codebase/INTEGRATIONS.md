@@ -4,6 +4,8 @@
 - **WebRTC (via Trystero)**: Primary data plane for direct peer-to-peer communication.
 - **MQTT**: Used as a secondary discovery/signaling layer, especially for internet-based connections where LAN discovery fails.
 - **LAN Discovery**: MDNS/UDP-based local network peer discovery.
+- **SyncMessage Protocol**: A strongly-typed, binary-encoded (MessagePack) wire protocol that multiplexes all P2P operations (handshakes, updates, snapshots, presence) over a single transport channel (`sync`).
+- **NetworkManager**: Aggregates multiple `INetworkAdapter`s. It ensures that protocol logic is transport-agnostic, allowing the system to broadcast over WebRTC, MQTT, and LAN simultaneously while treating them as a single logical network.
 
 ## Storage & Persistence
 - **S3-Compatible Storage**: (Optional) Used for durable snapshots and binary asset storage. Supports Backblaze B2, AWS S3, MinIO, etc.

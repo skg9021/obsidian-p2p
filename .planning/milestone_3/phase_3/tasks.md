@@ -45,16 +45,18 @@ Implement `TrysteroAdapter` passing a WebRTC strategy into its constructor. Conn
 
 ---
 
-## Slice 3: Migrate Manifest Handshake to Multiplexed Channel
-Status: Todo
+### Slice 3: Migrate Manifest Handshake to Multiplexed Channel
+Status: Completed [x]
 
 ### What to build
 Implement the single `makeAction('sync')` channel in `TrysteroAdapter`. Update `SyncOrchestrator` to listen to `NetworkManager` and implement the `switch(msg.type)` demultiplexer *only for Manifests*. Prove that peers can exchange manifests over the new unified channel.
 
 ### Acceptance criteria
-- [ ] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
-- [ ] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.
-- [ ] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
+- [x] `TrysteroAdapter` registers a single `makeAction('sync')` channel for data transmission.
+- [x] `SyncOrchestrator` listens to `NetworkManager` and routes messages with type `manifest`.
+- [x] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
+- [x] JSDoc documentation updated for `TrysteroAdapter`, `NetworkManager`, and `SyncOrchestrator`.
+- [x] `ARCHITECTURE.md` and `INTEGRATIONS.md` updated to reflect the multiplexed transport layer.
 
 ### User Stories Covered
 - User Story 3: P2P protocol messages multiplexed over single channel.

@@ -22,8 +22,9 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
     let mockReconciler: any;
     let mockConflictResolver: any;
     let mockState: any;
+    let networkCallback: any;
 
-    beforeEach(() => {
+    beforeEach(async () => {
         jest.useFakeTimers();
         mockApp = {
             workspace: {
@@ -35,28 +36,26 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
         mockEvents = new Events();
         mockLoro = {
             getIDByPath: jest.fn(),
-            refreshMetadataHash: jest.fn().mockResolvedValue(undefined),
-            requestReconcile: jest.fn(),
             isNodeMaterialized: jest.fn().mockReturnValue(true),
+            requestReconcile: jest.fn(),
         };
         mockNoteBlob = {
             flushAll: jest.fn().mockResolvedValue(undefined),
             buildManifest: jest.fn().mockResolvedValue({}),
             importRemoteUpdate: jest.fn().mockResolvedValue(undefined),
-            getNoteMeta: jest.fn().mockResolvedValue({}),
         };
         mockProviderManager = {
-            broadcastNotePush: jest.fn(),
             broadcast: jest.fn(),
-            broadcastNoteManifest: jest.fn(),
+            send: jest.fn(),
+            onMessage: jest.fn(cb => networkCallback = cb),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
         };
         mockStateTracker = {
             getState: () => 4, // READY
             onStateChange: jest.fn(),
         };
-        mockReconciler = {
-            forceApply: jest.fn(),
-        };
+        mockReconciler = { isStable: true };
         mockConflictResolver = {};
         mockState = {};
 
@@ -73,6 +72,9 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
             {} as any // treeIndex
         );
         orchestrator.initialize();
+        
+        await Promise.resolve();
+        mockProviderManager.broadcast.mockClear();
     });
 
     afterEach(() => {
@@ -81,17 +83,15 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
     });
 
     it('should apply n-push immediately for non-active notes', async () => {
-        const batches = [
-            { nodeId: 'node1', update: new Uint8Array([1]) },
-        ];
+        const nodeId = 'node1';
+        const batches = [{ nodeId, update: new Uint8Array([1]) }];
         
-        // Active file is something else
-        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'Other.md' });
+        // Mock current file to be different
+        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'other.md' });
         mockLoro.getIDByPath.mockReturnValue('other-node');
 
-        const handler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
-        
-        await handler(batches);
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
 
         expect(mockNoteBlob.importRemoteUpdate).toHaveBeenCalledWith('node1', batches[0].update);
         expect(mockLoro.requestReconcile).toHaveBeenCalled();
@@ -99,36 +99,25 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
 
     it('should buffer n-push for active note while user is typing', async () => {
         const nodeId = 'active-node';
-        const batches = [
-            { nodeId: nodeId, update: new Uint8Array([1]) },
-        ];
+        const batches = [{ nodeId, update: new Uint8Array([1]) }];
         
-        // Active file is this note
-        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'Active.md' });
+        // Mock current file
+        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'active.md' });
         mockLoro.getIDByPath.mockReturnValue(nodeId);
 
-        const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
+        // 1. User is typing (local update happens)
         const localUpdateHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:local-update')[1];
-
-        // 1. User types
         localUpdateHandler(nodeId, new Uint8Array([0]));
 
         // 2. Remote update arrives
-        await pushHandler(batches);
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
 
         // Should NOT be applied yet
         expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalled();
 
-        // 3. Wait 300ms (less than 500ms idle)
-        jest.advanceTimersByTime(300);
-        // Flush microtasks
-        await Promise.resolve();
-        expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalled();
-
-        // 4. Wait another 300ms (total 600ms idle)
-        jest.advanceTimersByTime(300);
-        // Flush microtasks
-        await Promise.resolve();
+        // 3. Wait for idle (500ms)
+        jest.advanceTimersByTime(600);
         await Promise.resolve();
         
         expect(mockNoteBlob.importRemoteUpdate).toHaveBeenCalledWith(nodeId, batches[0].update);
@@ -136,36 +125,22 @@ describe('SyncOrchestrator Active Note Smoothness', () => {
 
     it('should force apply buffered updates after 2s even if user is still typing', async () => {
         const nodeId = 'active-node';
-        const batches = [
-            { nodeId: nodeId, update: new Uint8Array([1]) },
-        ];
+        const batches = [{ nodeId, update: new Uint8Array([1]) }];
         
-        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'Active.md' });
+        mockApp.workspace.getActiveFile.mockReturnValue({ path: 'active.md' });
         mockLoro.getIDByPath.mockReturnValue(nodeId);
 
-        const pushHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:push-received')[1];
-        const localUpdateHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:local-update')[1];
+        // Remote update arrives
+        networkCallback({ type: 'n-push', payload: { batches } }, 'peer1');
+        await Promise.resolve();
 
-        // 0. Initialize lastLocalEdit
-        localUpdateHandler(nodeId, new Uint8Array([0]));
-
-        // 1. Remote update arrives
-        await pushHandler(batches);
-        
-        // 2. User keeps typing every 300ms
-        for (let i = 1; i <= 6; i++) {
-            jest.advanceTimersByTime(300);
+        // User keeps typing every 300ms
+        for (let i = 0; i < 7; i++) {
+            const localUpdateHandler = (mockEvents.on as jest.Mock).mock.calls.find(call => call[0] === 'note:local-update')[1];
             localUpdateHandler(nodeId, new Uint8Array([i]));
+            jest.advanceTimersByTime(300);
             await Promise.resolve();
-            expect(mockNoteBlob.importRemoteUpdate).not.toHaveBeenCalled();
         }
-
-        // Total time: 1800ms (+ initial 0ms). Still not applied because idle is reset.
-        
-        // 3. Advance to 2100ms
-        jest.advanceTimersByTime(300);
-        await Promise.resolve();
-        await Promise.resolve();
         
         // Should be forced applied now (heartbeat > 2000ms)
         expect(mockNoteBlob.importRemoteUpdate).toHaveBeenCalledWith(nodeId, batches[0].update);

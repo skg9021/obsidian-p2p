@@ -1,18 +1,24 @@
 import { TrysteroAdapter } from '../src/adapters/network/trystero-adapter';
 import { P2PSettings } from '../src/settings';
+import { SyncMessage } from '../src/core/interfaces';
+import { encode } from '@msgpack/msgpack';
 
 describe('TrysteroAdapter', () => {
     let adapter: TrysteroAdapter;
     let mockRoom: any;
     let mockJoinRoom: jest.Mock;
+    let mockSendSync: jest.Mock;
+    let mockOnSync: jest.Mock;
 
     beforeEach(() => {
+        mockSendSync = jest.fn();
+        mockOnSync = jest.fn();
         mockRoom = {
             onPeerJoin: jest.fn(),
             onPeerLeave: jest.fn(),
             leave: jest.fn(),
             getPeers: jest.fn().mockReturnValue(['peer1', 'peer2']),
-            makeAction: jest.fn().mockReturnValue([jest.fn(), jest.fn()])
+            makeAction: jest.fn().mockReturnValue([mockSendSync, mockOnSync])
         };
         mockJoinRoom = jest.fn().mockReturnValue(mockRoom);
         adapter = new TrysteroAdapter('test-adapter', mockJoinRoom);
@@ -34,6 +40,8 @@ describe('TrysteroAdapter', () => {
         );
         expect(mockRoom.onPeerJoin).toHaveBeenCalled();
         expect(mockRoom.onPeerLeave).toHaveBeenCalled();
+        expect(mockRoom.makeAction).toHaveBeenCalledWith('sync');
+        expect(mockOnSync).toHaveBeenCalled();
         expect(adapter.getStatus()).toBe('connected');
     });
 
@@ -61,6 +69,43 @@ describe('TrysteroAdapter', () => {
         internalLeaveCallback('gone-peer');
 
         expect(leaveCallback).toHaveBeenCalledWith('gone-peer');
+    });
+
+    it('should broadcast messages', async () => {
+        await adapter.connect('test-room', {} as P2PSettings);
+        const msg: SyncMessage = { type: 'n-manifest', payload: {} };
+        adapter.broadcast(msg);
+
+        expect(mockSendSync).toHaveBeenCalledWith(expect.any(Uint8Array));
+        // Verify it was encoded
+        const encoded = mockSendSync.mock.calls[0][0];
+        expect(encoded).toEqual(encode(msg));
+    });
+
+    it('should send targeted messages', async () => {
+        await adapter.connect('test-room', {} as P2PSettings);
+        const msg: SyncMessage = { type: 'n-req', payload: 'note1' };
+        adapter.send(msg, 'peer1');
+
+        expect(mockSendSync).toHaveBeenCalledWith(expect.any(Uint8Array), 'peer1');
+        const encoded = mockSendSync.mock.calls[0][0];
+        expect(encoded).toEqual(encode(msg));
+    });
+
+    it('should decode and propagate incoming messages', async () => {
+        const messageCallback = jest.fn();
+        adapter.onMessage(messageCallback);
+
+        await adapter.connect('test-room', {} as P2PSettings);
+        
+        const msg: SyncMessage = { type: 'loro-upd', payload: new Uint8Array([1, 2, 3]) };
+        const encoded = encode(msg);
+
+        // Trigger the onSync callback
+        const internalOnSyncCallback = mockOnSync.mock.calls[0][0];
+        internalOnSyncCallback(encoded, 'sender-peer');
+
+        expect(messageCallback).toHaveBeenCalledWith(msg, 'sender-peer');
     });
 
     it('should disconnect and cleanup', async () => {
