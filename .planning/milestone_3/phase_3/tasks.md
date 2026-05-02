@@ -46,7 +46,7 @@ Implement `TrysteroAdapter` passing a WebRTC strategy into its constructor. Conn
 ---
 
 ### Slice 3: Migrate Manifest Handshake to Multiplexed Channel
-Status: Completed [x]
+Status: Done
 
 ### What to build
 Implement the single `makeAction('sync')` channel in `TrysteroAdapter`. Update `SyncOrchestrator` to listen to `NetworkManager` and implement the `switch(msg.type)` demultiplexer *only for Manifests*. Prove that peers can exchange manifests over the new unified channel.
