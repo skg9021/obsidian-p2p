@@ -12,7 +12,6 @@ styles.css.map
 .cache/
 
 # Ralph Orchestrator
-.ralph/.run/
-.ralph/diagnostics/**
+.ralph/
 .ralph_logs/
 PROMPT.md

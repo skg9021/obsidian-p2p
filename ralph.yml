@@ -4,6 +4,7 @@
 
 cli:
   backend: "gemini"
+  model: "gemini-3-flash-preview"
 
 core:
   scratchpad: ".ralph/agent/scratchpad.md"
@@ -25,39 +26,39 @@ hats:
     description: "Focuses on a specific phase/spec and selects the next pending task."
     triggers: ["start"]
     publishes: ["task.selected"]
-    system_prompt_file: ".ralph/agent/planner.md"
+    system_prompt_file: ".agents/planner.md"
 
   builder:
     name: "Builder"
     description: "Implements the task using the TDD skill."
     triggers: ["task.selected", "review.changes_requested"]
     publishes: ["build.done", "build.failed"]
-    system_prompt_file: ".ralph/agent/builder.md"
+    system_prompt_file: ".agents/builder.md"
 
   reviewer:
     name: "Reviewer"
     description: "Ensures the implementation meets quality standards and AGENTS.md conventions."
     triggers: ["build.done"]
     publishes: ["review.approved", "review.changes_requested"]
-    system_prompt_file: ".ralph/agent/reviewer.md"
+    system_prompt_file: ".agents/reviewer.md"
 
   documenter:
     name: "Documenter"
     description: "Updates project documentation in docs/ following the implementation."
     triggers: ["review.approved"]
     publishes: ["docs.done"]
-    system_prompt_file: ".ralph/agent/documenter.md"
+    system_prompt_file: ".agents/documenter.md"
 
   finalizer:
     name: "Finalizer"
     description: "Stages all work and prepares for user review."
     triggers: ["docs.done"]
     publishes: ["LOOP_COMPLETE"]
-    system_prompt_file: ".ralph/agent/finalizer.md"
+    system_prompt_file: ".agents/finalizer.md"
 
   committer:
     name: "Committer"
     description: "Executes the final git commit after user approval."
     triggers: ["user.approved"]
     publishes: ["LOOP_COMPLETE"]
-    system_prompt_file: ".ralph/agent/committer.md"
+    system_prompt_file: ".agents/committer.md"
