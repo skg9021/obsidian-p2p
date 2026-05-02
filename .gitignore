@@ -10,4 +10,9 @@ main.js
 /styles.css
 styles.css.map
 .cache/
+
+# Ralph Orchestrator
 .ralph/.run/
+.ralph/diagnostics/**
+.ralph_logs/
+PROMPT.md

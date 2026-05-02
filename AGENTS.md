@@ -3,7 +3,7 @@
 These rules apply to all AI agents working on this codebase.
 
 ## 1. Code Standards & Architecture
-- **Logging**: NEVER use `console.log`. Use the `logger` instance (Pino).
+- **Logging**: NEVER use `console.log`. Use the `logger` instance.
   - Usage: `import { logger } from "./utils/logger";` then `logger.info(...)`, `logger.error(...)`.
 - **CRDT Safety (Loro)**: Always guard `.children()` calls. 
   - Pattern: `(node.children() || [])` to prevent "is not iterable" errors.
