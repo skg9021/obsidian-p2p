@@ -18,6 +18,7 @@ hats:
     triggers:
     - start
     - work.resume # Delegated resume event (task.resume is reserved by Ralph)
+    - build.failed # Retry-once-then-halt on Builder failure
     publishes:
     - task.selected
     system_prompt_file: .agents/planner.md
