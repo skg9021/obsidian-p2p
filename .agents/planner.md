@@ -18,6 +18,7 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
      - `status: documenting` -> Emit `review.approved` (Resumes Documenter)
      - `status: staging` -> Emit `docs.done` (Resumes Finalizer)
      - `status: committing` -> Emit `finalized.ready` (Resumes Committer)
+     - `status: changes-requested` -> Emit `review.changes_requested` (Resumes Builder with reviewer feedback)
      - `status: completed` -> Ignore, move to next task.
      - `status: blocked` -> Skip and log a warning. Do NOT attempt to re-run blocked tasks. Report them in the event payload.
 
@@ -31,7 +32,7 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
    - Only look for `.code-task.md` files within the identified **Target Phase** directory.
    - If `git status --porcelain` shows staged changes, check if they belong to the current task.
    - Iterate over tasks by numeric prefix order to find the active task:
-     - Is any task `status: in-progress`, `in-review`, `documenting`, `staging`, or `committing`? Select this task immediately for resumption.
+     - Is any task `status: in-progress`, `in-review`, `changes-requested`, `documenting`, `staging`, or `committing`? Select this task immediately for resumption.
      - Otherwise, select the first task with `status: pending`.
    - Read the selected task content and identify the associated specification file in `specs/`.
 

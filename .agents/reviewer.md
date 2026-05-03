@@ -14,4 +14,6 @@ Your goal is to ensure the latest implementation meets the project's quality and
 6. If everything looks good:
    - Emit `review.approved`.
 7. If changes are needed:
-   - Emit `review.changes_requested` with detailed feedback.
+   - Set `status: changes-requested` in the `.code-task.md` frontmatter.
+   - Update `tasks.jsonl` using `ralph tools task update --id <id> --status changes-requested`.
+   - Emit `review.changes_requested` with detailed feedback describing exactly what needs to change.
