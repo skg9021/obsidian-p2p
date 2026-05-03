@@ -1,7 +1,6 @@
 import { LoroDoc, EphemeralStore } from 'loro-crdt';
 import { ConnectionStrategy, StrategyId } from '../../core/interfaces/connection-strategy.interface';
 import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
-import { LoroProvider } from './loro-trystero-provider';
 import { TrysteroAdapter } from './trystero-adapter';
 // @ts-ignore
 import { joinRoom, closeAllClients } from 'trystero/mqtt';
@@ -15,7 +14,6 @@ export class MqttStrategy implements ConnectionStrategy {
     private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
     private networkManager: INetworkManager | null = null;
-    public provider: LoroProvider | null = null;
     private trysteroAdapter: TrysteroAdapter | null = null;
 
     private peerUpdateCallback: ((peers: PeerInfo[]) => void) | null = null;
@@ -28,29 +26,18 @@ export class MqttStrategy implements ConnectionStrategy {
         this.core = core;
         this.ephemeral = ephemeral;
         this.networkManager = networkManager;
-
-        if (this.provider) {
-            logger.info(`[MqttStrategy] Refreshing provider with new LoroCore...`);
-            this.provider.core = core;
-            this.provider.ephemeral = ephemeral;
-            // Re-connect to refresh internal Trystero listeners with new doc
-            const originalRoom = this.provider.options.roomName.replace('mqtt-', '');
-            this.connect(originalRoom, { 
-                secretKey: originalRoom, 
-                enableMqttDiscovery: true 
-            });
-        }
     }
 
     async connect(roomName: string, settings: any): Promise<void> {
         if (!settings.enableMqttDiscovery) return;
 
         if (!this.core || !this.ephemeral || !this.networkManager) throw new Error('MqttStrategy not initialized correctly');
-        if (this.provider) this.disconnect();
+        if (this.trysteroAdapter) this.disconnect();
 
         const relayUrls = settings.discoveryServer
             ? [settings.discoveryServer]
             : undefined;
+
 
         const mqttCredentials = settings.mqttUsername
             ? { username: settings.mqttUsername, password: settings.mqttPassword || '' }
@@ -80,47 +67,23 @@ export class MqttStrategy implements ConnectionStrategy {
             await this.trysteroAdapter.connect(fullRoomName, settings);
             this.networkManager.registerAdapter(this.trysteroAdapter);
 
-            // 3. Keep LoroProvider for legacy root doc sync and presence
-            this.provider = new LoroProvider(
-                this.core,
-                trysteroRoom,
-                this.ephemeral,
-                {
-                    roomName: fullRoomName,
-                    clientId: this.core.peerIdStr,
-                    source: 'internet',
-                    syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs,
-                    deviceName: settings.deviceName
-                }
-            );
-
-            this.provider.onStatusChanged((status) => {
-                this.emitStatus(status);
-            });
-
-            this.provider.onPeerUpdate(() => {
-                this.notifyPeersChanged();
-            });
+            this.trysteroAdapter.onPeerJoin(() => this.notifyPeersChanged());
+            this.trysteroAdapter.onPeerLeave(() => this.notifyPeersChanged());
 
             this.emitSignalingStatus('connected');
             this.emitStatus('connected');
         } catch (e) {
-            logger.error('[MqttStrategy] Failed to start LoroProvider', e);
+            logger.error('[MqttStrategy] Failed to start TrysteroAdapter', e);
             this.emitStatus('error');
             throw e;
         }
     }
 
     disconnect(): void {
-        if (this.provider) {
-            this.provider.destroy();
-            // @ts-ignore
-            closeAllClients();
-            this.provider = null;
-        }
         if (this.trysteroAdapter) {
             this.trysteroAdapter.destroy();
+            // @ts-ignore
+            closeAllClients();
             this.trysteroAdapter = null;
         }
         logger.info('[MqttStrategy] Disconnected');
@@ -136,12 +99,12 @@ export class MqttStrategy implements ConnectionStrategy {
     }
 
     isConnected(): boolean {
-        return !!this.provider;
+        return !!this.trysteroAdapter && this.trysteroAdapter.getStatus() === 'connected';
     }
 
     getPeers(): PeerInfo[] {
-        if (!this.provider) return [];
-        return this.provider.getPeers().map(p => ({ ...p, source: 'internet' as const }));
+        // Peer list is now managed by SyncOrchestrator; strategies just report raw transport status.
+        return [];
     }
 
     onPeerUpdate(callback: (peers: PeerInfo[]) => void): void {
@@ -177,8 +140,8 @@ export class MqttStrategy implements ConnectionStrategy {
         this.signalingStatusCallback = callback;
     }
 
-    getUnderlyingProvider(): any {
-        return this.provider;
+    getRoom(): any | null {
+        return this.trysteroAdapter?.getRoom() || null;
     }
 
     private notifyPeersChanged() {

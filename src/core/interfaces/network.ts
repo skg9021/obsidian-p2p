@@ -11,7 +11,7 @@ import { P2PSettings } from '../../settings';
 export type SyncMessage =
     // --- Loro CRDT Core Protocol ---
     /** Loro CRDT binary update (partial) */
-    | { type: 'loro-upd', payload: Uint8Array }
+    | { type: 'update', payload: Uint8Array }
     /** Loro CRDT full snapshot */
     | { type: 'loro-snap', payload: Uint8Array }
     /** Loro Sync Hello (version vector exchange) */
@@ -46,8 +46,12 @@ export type SyncMessage =
     | { type: 'n-vv-res', payload: { nodeId: string, update: Uint8Array } }
 
     // --- Presence & Awareness ---
-    /** Ephemeral peer state (cursor position, active file, display name) */
+    /** Ephemeral peer state (full presence object) */
     | { type: 'presence', payload: PresencePayload }
+    /** Ephemeral cursor position update (partial) */
+    | { type: 'cursor', payload: CursorPayload }
+    /** Ephemeral awareness state update (partial) */
+    | { type: 'awareness', payload: AwarenessPayload }
 
     // --- Configuration & Settings ---
     /** Request for shared plugin configuration/keys */
@@ -109,6 +113,28 @@ export interface PresencePayload {
     selection?: SelectionRange; 
     /** Relative path of the file currently open in their editor */
     activeFile?: string; 
+}
+
+/**
+ * Payload for cursor updates (Partial presence).
+ */
+export interface CursorPayload {
+    /** Unique Loro PeerId string for the peer */
+    id: string;
+    /** Current cursor/selection in the active file */
+    selection: SelectionRange;
+    /** Relative path of the file currently open in their editor */
+    activeFile?: string;
+}
+
+/**
+ * Payload for generic awareness updates.
+ */
+export interface AwarenessPayload {
+    /** Unique Loro PeerId string for the peer */
+    id: string;
+    /** Arbitrary awareness data */
+    [key: string]: any;
 }
 
 /** 

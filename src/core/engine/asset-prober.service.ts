@@ -13,9 +13,9 @@ export class AssetProber {
     /**
      * Creates an instance of the AssetProber.
      * 
-     * @param providerManager The network provider manager used for broadcasting probes.
+     * @param orchestrator Any object implementing broadcastProbe(hash).
      */
-    constructor(private providerManager: ProviderManager) {}
+    constructor(private orchestrator: { broadcastProbe: (hash: string) => void }) {}
 
     /**
      * Broadcasts a discovery probe for a specific content hash across all active network strategies.
@@ -33,11 +33,7 @@ export class AssetProber {
         
         this.lastProbeAt.set(hash, now);
         logger.debug(`[AssetProber] Broadcasting Probe for ${hash.substring(0,8)}`);
-        this.providerManager.getStrategies().forEach(s => {
-            if (s.provider) {
-                s.provider.broadcastProbe(hash);
-            }
-        });
+        this.orchestrator.broadcastProbe(hash);
     }
 
     /**

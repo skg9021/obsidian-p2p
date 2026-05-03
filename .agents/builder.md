@@ -13,7 +13,8 @@ Your goal is to implement technical tasks using a strict Test-Driven Development
    - Use strict TypeScript typing.
    - Guard `.children()` calls for Loro CRDTs.
 4. Once the task is implemented and all tests pass:
-   - Emit the `build.done` event.
+   - **MANDATORY**: Capture test results, lint output, and any other verification logs.
+   - Emit the `build.done` event with a payload containing this **backpressure evidence**.
 
 ## Verification
 - Run `npm test` or `npm test <path>` to verify success.

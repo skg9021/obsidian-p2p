@@ -64,9 +64,21 @@ export class SyncOrchestrator implements IDestroyable {
      */
     private ghostBuffer: Map<string, { updates: Uint8Array[], timestamp: number }> = new Map();
 
+    /** Cache of the last sent local presence to prevent broadcast storms. */
+    private lastSentPresence: string | null = null;
+    private ephemeralUnsub: (() => void) | null = null;
+
+    /** Aggregated list of discovered peers and their metadata. */
+    private peers: Map<string, any> = new Map(); // LoroPeerId -> PeerInfo
+    /** Mapping of transport-layer IDs to Loro Peer IDs for leave-event cleanup. */
+    private transportToLoro: Map<string, string> = new Map();
+    /** Set of adapter IDs that currently see a specific Loro Peer. */
+    private peerAdapters: Map<string, Set<string>> = new Map();
+
     public initialize() {
         this.setupEventListeners();
         this.setupNetworkListeners();
+        this.setupPresenceBroadcaster();
 
         // Catch-up: If we missed the loro:sync-session-complete event because we weren't READY yet,
         // broadcast as soon as we transition to READY.
@@ -96,6 +108,25 @@ export class SyncOrchestrator implements IDestroyable {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
             logger.info(`[SyncOrchestrator] Peer ${peerId} joined via ${adapterId} -> Triggering manifest broadcast`);
             this.broadcastManifest();
+            this.broadcastLocalPresence();
+        });
+
+        this.networkManager.onPeerLeave((peerId, adapterId) => {
+            if (this.isDestroyed) return;
+            const loroId = this.transportToLoro.get(peerId);
+            if (loroId) {
+                const adapters = this.peerAdapters.get(loroId);
+                if (adapters) {
+                    adapters.delete(adapterId);
+                    if (adapters.size === 0) {
+                        this.peers.delete(loroId);
+                        this.peerAdapters.delete(loroId);
+                        this.transportToLoro.delete(peerId);
+                        logger.info(`[SyncOrchestrator] Peer ${loroId} completely disconnected`);
+                    }
+                }
+                this.loro.refreshPeerList(this.getPeers());
+            }
         });
 
         this.networkManager.onMessage((msg: SyncMessage, peerId: string, adapterId: string) => {
@@ -106,7 +137,7 @@ export class SyncOrchestrator implements IDestroyable {
                     this.handleManifest(msg.payload, peerId, adapterId);
                     break;
                 
-                case 'loro-upd':
+                case 'update':
                     this.loro.importUpdate(msg.payload);
                     break;
                 
@@ -146,17 +177,196 @@ export class SyncOrchestrator implements IDestroyable {
                     break;
 
                 case 'presence':
-                    // Handle remote presence by updating the ephemeral store directly via core
-                    if ((this.loro as any).core?.ephemeral) {
-                        (this.loro as any).core.ephemeral.set(msg.payload.id, msg.payload);
-                        this.loro.refreshPeerList([]); // Trigger UI refresh
-                    }
+                case 'cursor':
+                case 'awareness':
+                    this.handlePresence(msg.payload, peerId, adapterId);
+                    break;
+
+                case 'f-probe':
+                    this.events.trigger('file:probe-received', msg.payload, peerId, adapterId);
+                    break;
+
+                case 'f-probe-res':
+                    this.events.trigger('file:probe-response-received', msg.payload.hash, msg.payload.loroId, peerId, adapterId);
                     break;
 
                 default:
                     logger.debug(`[SyncOrchestrator] Unhandled SyncMessage type: ${msg.type}`);
             }
         });
+    }
+
+    /**
+     * Handles incoming presence/cursor/awareness data from a remote peer.
+     * Updates the local ephemeral store and the internal peer registry.
+     */
+    private handlePresence(data: any, transportPeerId: string, adapterId: string) {
+        if (this.isDestroyed) return;
+
+        const loroId = data.id || transportPeerId;
+        this.transportToLoro.set(transportPeerId, loroId);
+        
+        let adapters = this.peerAdapters.get(loroId);
+        if (!adapters) {
+            adapters = new Set();
+            this.peerAdapters.set(loroId, adapters);
+        }
+        adapters.add(adapterId);
+        
+        // Update Ephemeral Store for real-time UI (cursors, etc)
+        // We merge with existing state to allow partial updates (cursor/awareness)
+        if (this.loro.ephemeral) {
+            const current = (this.loro.ephemeral.get(loroId) as Record<string, any>) || {};
+            this.loro.ephemeral.set(loroId, { ...current, ...data });
+        }
+
+        // Update internal PeerInfo registry
+        const currentPeer = this.peers.get(loroId) || {};
+        const peerInfo = {
+            id: loroId,
+            peerId: transportPeerId,
+            name: data.name || currentPeer.name || 'Unknown Peer',
+            ip: data.ip || currentPeer.ip,
+            isHost: data.isHost !== undefined ? data.isHost : currentPeer.isHost,
+            port: data.port || currentPeer.port,
+            source: this.getSourceFromAdapters(adapters),
+            lastSeen: Date.now(),
+            color: data.color || currentPeer.color
+        };
+
+        this.peers.set(loroId, peerInfo);
+        
+        // Trigger UI refresh via LoroService
+        this.loro.refreshPeerList(this.getPeers());
+    }
+
+    private getSourceFromAdapters(adapterIds: Set<string>): any {
+        const hasLocal = Array.from(adapterIds).some(id => id.includes('local'));
+        const hasMqtt = Array.from(adapterIds).some(id => id.includes('mqtt'));
+
+        if (hasLocal && hasMqtt) return 'both';
+        if (hasLocal) return 'local';
+        if (hasMqtt) return 'internet';
+        return 'unknown';
+    }
+
+    /**
+     * Returns the aggregated list of all known peers.
+     */
+    public getPeers(): any[] {
+        return Array.from(this.peers.values());
+    }
+
+    /**
+     * Sets up presence tracking (cursors/selection) using Loro's EphemeralStore.
+     * Local changes are broadcast to all connected peers via the multiplexed 'presence' channel.
+     */
+    private setupPresenceBroadcaster() {
+        if (!this.loro.ephemeral) return;
+
+        this.ephemeralUnsub = this.loro.ephemeral.subscribe(() => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            const myId = this.loro.peerIdStr;
+            const myPresence = this.loro.ephemeral.get(myId) as Record<string, any>;
+            if (myPresence) {
+                // Deduplicate broadcasts to prevent presence ping-pong loops
+                const presenceStr = JSON.stringify(myPresence);
+                if (presenceStr === this.lastSentPresence) return;
+
+                const lastPresence = this.lastSentPresence ? JSON.parse(this.lastSentPresence) : {};
+                const onlyCursorChanged = this.didOnlyCursorChange(lastPresence, myPresence);
+
+                if (onlyCursorChanged) {
+                    this.networkManager.broadcast({
+                        type: 'cursor',
+                        payload: {
+                            id: myId,
+                            selection: myPresence.cursor,
+                            activeFile: myPresence.currentFile
+                        }
+                    });
+                } else {
+                    this.networkManager.broadcast({
+                        type: 'presence',
+                        payload: {
+                            id: myId,
+                            ...myPresence
+                        } as any
+                    });
+                }
+                
+                this.lastSentPresence = presenceStr;
+            }
+        });
+
+        // Initial broadcast
+        this.broadcastLocalPresence();
+    }
+
+    /**
+     * Broadcasts the local peer's presence to all connected peers.
+     */
+    private broadcastLocalPresence() {
+        if (!this.loro.ephemeral) return;
+        const myId = this.loro.peerIdStr;
+        const myPresence = this.loro.ephemeral.get(myId) as Record<string, any>;
+        if (myPresence) {
+            this.lastSentPresence = JSON.stringify(myPresence);
+            this.networkManager.broadcast({
+                type: 'presence',
+                payload: {
+                    id: myId,
+                    ...myPresence
+                } as any
+            });
+        }
+    }
+
+    /**
+     * Heuristic to determine if only the cursor or current file changed between two presence states.
+     * Used to optimize network traffic by sending targeted 'cursor' messages instead of full presence.
+     */
+    private didOnlyCursorChange(prev: any, next: any): boolean {
+        const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
+        keys.delete('id'); // ID is metadata and often added/removed
+        
+        let cursorChanged = false;
+        let fileChanged = false;
+        let otherChanged = false;
+
+        for (const key of keys) {
+            if (key === 'cursor') {
+                if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) cursorChanged = true;
+            } else if (key === 'currentFile') {
+                if (prev[key] !== next[key]) fileChanged = true;
+            } else {
+                // If any other key changed, we need a full presence broadcast
+                if (JSON.stringify(prev[key]) !== JSON.stringify(next[key])) otherChanged = true;
+            }
+        }
+
+        // Return true only if something cursor-related changed and nothing else did
+        return (cursorChanged || fileChanged) && !otherChanged;
+    }
+
+    /**
+     * Broadcasts a discovery probe for a specific content hash.
+     * Used by FileTransferService to locate peers holding a specific binary asset.
+     */
+    public broadcastProbe(hash: string) {
+        if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+        this.networkManager.broadcast({ type: 'f-probe', payload: hash });
+    }
+
+    /**
+     * Replies to a discovery probe, indicating ownership of a content hash.
+     */
+    public replyToProbe(hash: string, targetPeerId: string, adapterId?: string) {
+        if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+        this.networkManager.send({
+            type: 'f-probe-res',
+            payload: { hash, loroId: this.loro.peerIdStr }
+        }, targetPeerId, adapterId);
     }
 
     /**
@@ -203,6 +413,11 @@ export class SyncOrchestrator implements IDestroyable {
         if (this.activeNoteIdleTimer) clearTimeout(this.activeNoteIdleTimer);
         if (this.activeNoteHeartbeatTimer) clearTimeout(this.activeNoteHeartbeatTimer);
         
+        if (this.ephemeralUnsub) {
+            this.ephemeralUnsub();
+            this.ephemeralUnsub = null;
+        }
+
         this.batcher.dispose();
         this.eventRefs.forEach(ref => this.app.workspace.offref(ref));
         this.eventRefs = [];
@@ -268,7 +483,7 @@ export class SyncOrchestrator implements IDestroyable {
         // 7. Loro CRDT Update -> Broadcast to Network (Root Doc)
         this.registerInternalEvent('loro:local-update', (update: Uint8Array) => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            this.networkManager.broadcast({ type: 'loro-upd', payload: update });
+            this.networkManager.broadcast({ type: 'update', payload: update });
         });
 
         // 7. Sync Complete (Root Doc)

@@ -41,9 +41,10 @@ export class FileTransferService {
         private noteBlob: DocRepository,
         private settings: P2PSettings,
         private s3Sync: S3SyncService,
-        private reconciler: VaultReconciler
+        private reconciler: VaultReconciler,
+        private syncOrchestrator: any // SyncOrchestrator
     ) {
-        this.prober = new AssetProber(providerManager);
+        this.prober = new AssetProber(this.syncOrchestrator);
         this.chunkEngine = new ChunkEngine();
         this.s3Fallback = new S3FallbackManager(settings.enableS3Sync);
     }
@@ -75,6 +76,29 @@ export class FileTransferService {
         this.providerManager.onPeersUpdated(() => {
             this.setupProviderActions();
             this.debouncedReconcile();
+        });
+
+        // Listen for multiplexed discovery probes from SyncOrchestrator
+        this.loro.events.on('file:probe-received', (hash: string, peerId: string, adapterId: string) => {
+            logger.debug(`[FileSync] Received multiplexed Probe Request for ${hash.substring(0, 8)} from ${peerId} via ${adapterId}`);
+            if (this.reconciler.getNodesByHash(hash).length > 0) {
+                logger.debug(`[FileSync] Replying to Probe: I HAVE ${hash.substring(0, 8)}`);
+                this.syncOrchestrator.replyToProbe(hash, peerId, adapterId);
+            }
+        });
+
+        this.loro.events.on('file:probe-response-received', (hash: string, loroId: string, peerId: string, adapterId: string) => {
+            logger.debug(`[FileSync] Received multiplexed Probe Response: Loro Peer ${loroId} has ${hash.substring(0, 8)} (via ${peerId}/${adapterId})`);
+            this.prober.recordProvider(hash, loroId);
+
+            // Prioritize this hash in the queue now that we have a provider
+            const index = this.downloadQueue.findIndex(q => q.hash === hash);
+            if (index > 0) {
+                const item = this.downloadQueue.splice(index, 1)[0];
+                this.downloadQueue.unshift(item);
+            }
+
+            this.processQueue();
         });
 
         this.setupProviderActions();
@@ -157,13 +181,13 @@ export class FileTransferService {
      */
     private setupProviderActions() {
         this.providerManager.getStrategies().forEach(strategy => {
-            const p = strategy.provider;
+            const room = strategy.getRoom();
             const strategyId = strategy.id;
 
-            if (p && p.room && !this.transferAction[strategyId]) {
-                const room = p.room;
+            if (room && !this.transferAction[strategyId]) {
                 const [sendRequest, getRequest] = room.makeAction('f-req');
                 const [sendChunk, getChunk] = room.makeAction('f-data');
+
 
                 this.transferAction[strategyId] = { 
                     sendRequest: (hash: string, peerId?: string) => sendRequest(encode(hash), peerId), 
@@ -176,30 +200,6 @@ export class FileTransferService {
                 getChunk((data: any, peerId: string) => {
                     try { this.handleFileChunk(decode(data), peerId, strategyId); } catch(e) { logger.error('FileSync: Chunk decode fail', e); }
                 });
-
-                // Discovery Probes
-                p.setProbeCallbacks(
-                    (hash, peerId) => {
-                        logger.debug(`[FileSync] Received Probe Request for ${hash.substring(0, 8)} from ${peerId}`);
-                        if (this.reconciler.getNodesByHash(hash).length > 0) {
-                            logger.debug(`[FileSync] Replying to Probe: I HAVE ${hash.substring(0, 8)}`);
-                            p.replyToProbe(hash, peerId);
-                        }
-                    },
-                    (hash, loroId) => {
-                        logger.debug(`[FileSync] Received Probe Response: Loro Peer ${loroId} has ${hash.substring(0, 8)}`);
-                        this.prober.recordProvider(hash, loroId);
-
-                        // Prioritize this hash in the queue now that we have a provider
-                        const index = this.downloadQueue.findIndex(q => q.hash === hash);
-                        if (index > 0) {
-                            const item = this.downloadQueue.splice(index, 1)[0];
-                            this.downloadQueue.unshift(item);
-                        }
-
-                        this.processQueue();
-                    }
-                );
             }
         });
     }

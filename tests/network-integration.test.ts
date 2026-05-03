@@ -69,7 +69,7 @@ describe('Network Integration: Manager + TrysteroAdapter', () => {
         manager.registerAdapter(adapter);
         await adapter.connect('test-room', {} as P2PSettings);
 
-        const msg: any = { type: 'loro-upd', payload: new Uint8Array() };
+        const msg: any = { type: 'update', payload: new Uint8Array() };
         
         expect(() => manager.broadcast(msg)).not.toThrow();
         expect(() => manager.send(msg, 'peer-123')).not.toThrow();

@@ -1,0 +1,37 @@
+# Build and dependency directories
+node_modules/
+dist/
+build/
+.cache/
+.tmp*/
+.ralph*/
+
+# Version control
+.git/
+.jj/
+
+# Large lock files
+package-lock.json
+
+# Design files (handled via specialized tools)
+*.pen
+
+# Media and artifacts
+artifacts/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.svg
+*.pdf
+
+# Test coverage
+coverage/
+
+# Editor and IDE settings
+.vscode/
+.idea/
+
+# Local logs and temp files
+*.log
+.tmp/

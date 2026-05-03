@@ -61,14 +61,14 @@ export class ConfigSharingService {
     }
 
     async requestConfig(peerId: string) {
-        // Find which provider has this peer
-        const provider = this.providerManager.getPeerProvider(peerId) as any;
+        // Find which strategy has this peer
+        const peerConn = this.providerManager.getPeerProvider(peerId);
         
-        if (provider) {
-            const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';
+        if (peerConn) {
+            const strategyId = peerConn.strategyId;
             if (this.actions[strategyId]) {
                 new Notice(`Requesting configuration from peer...`);
-                this.actions[strategyId].sendReq(true, peerId);
+                this.actions[strategyId].sendReq(true, peerConn.peer.peerId);
                 return;
             }
         }
@@ -76,17 +76,18 @@ export class ConfigSharingService {
     }
 
     async shareConfig(peerId: string) {
-        const provider = this.providerManager.getPeerProvider(peerId) as any;
+        const peerConn = this.providerManager.getPeerProvider(peerId);
 
-        if (provider) {
-            const strategyId = provider.options.roomName.startsWith('lan-') ? 'local' : 'mqtt';
+        if (peerConn) {
+            const strategyId = peerConn.strategyId;
             if (this.actions[strategyId]) {
-                await this.sendConfig(peerId, strategyId);
+                await this.sendConfig(peerConn.peer.peerId || null, strategyId);
                 return;
             }
         }
         new Notice(`Peer not reachable for config sharing.`);
     }
+
 
     private async sendConfig(peerId: string | null, providerName: string) {
         const sensitiveKeys: (keyof P2PSettings)[] = [

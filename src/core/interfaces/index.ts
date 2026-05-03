@@ -120,8 +120,8 @@ export interface IProviderManager {
     onPeersUpdated(cb: (peers: PeerInfo[]) => void): void;
     /** Returns the current list of discovered peers. */
     getPeers(): PeerInfo[];
-    /** Retrieves the network provider associated with a specific Loro PeerID. */
-    getPeerProvider(loroId: string): any;
+    /** Returns the network strategy and peer info associated with a specific Loro PeerID. */
+    getPeerProvider(loroId: string): { strategyId: string, peer: PeerInfo } | null;
     /** Connects all registered strategies to the specified room/network. */
     connectAll(roomName: string, settings: any): Promise<void>;
     /** Disconnects all network strategies. */

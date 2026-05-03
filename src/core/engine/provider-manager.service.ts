@@ -35,7 +35,13 @@ export class ProviderManager implements IProviderManager {
     public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
-    constructor(private events: Events, private networkManager: INetworkManager) { }
+    constructor(private events: Events, private networkManager: INetworkManager) {
+        // Listen to the unified peer list from SyncOrchestrator
+        this.events.on('loro:peers-updated', (peers: PeerInfo[]) => {
+            this.aggregatedPeers = peers;
+            this.onPeersUpdatedCallbacks.forEach(cb => cb(this.aggregatedPeers));
+        });
+    }
 
     /**
      * Initialize strategies with the Loro document core and network manager.
@@ -56,33 +62,10 @@ export class ProviderManager implements IProviderManager {
         this.strategies.set(strategy.id, strategy);
         this.strategyStatuses.set(strategy.id, 'disconnected');
 
-        // Listen to peer updates from this strategy
-        strategy.onPeerUpdate(() => {
-            this.recalculateAggregatedPeers();
-        });
-
         // Listen to status updates from this strategy
         strategy.onStatusChanged((status) => {
             this.strategyStatuses.set(strategy.id, status);
             this.recalculateAggregatedStatus();
-            
-            // If connected, sync the note-sync callbacks
-            if (status === 'connected' && strategy.provider) {
-                this.setupNoteSyncCallbacks(strategy);
-                
-                // Wire the provider's sync-complete signal to the internal event bus.
-                // This triggers SyncOrchestrator to broadcast the note manifest to peers.
-                if (
-                    typeof strategy.provider.onSyncSessionComplete === 'function' && 
-                    !this.syncCompleteRegistered.has(strategy.provider)
-                ) {
-                    this.syncCompleteRegistered.add(strategy.provider);
-                    strategy.provider.onSyncSessionComplete(() => {
-                        logger.debug('[ProviderManager] Sync session complete. Triggering manifest broadcast.');
-                        this.events.trigger('loro:sync-session-complete');
-                    });
-                }
-            }
         });
 
         // Listen to signaling status updates
@@ -201,16 +184,16 @@ export class ProviderManager implements IProviderManager {
         const connections: { peer: PeerInfo, strategyId: StrategyId, sourceType: string, trysteroId: string }[] = [];
         
         this.strategies.forEach((strategy, id) => {
-            const provider = strategy.provider;
-            if (strategy.isConnected() && provider && (provider as any).room) {
-                const trysteroPeers: string[] = (provider as any).room.getPeers() || [];
+            const room = strategy.getRoom();
+            if (strategy.isConnected() && room) {
+                const trysteroPeers: string[] = room.getPeers() || [];
                 trysteroPeers.forEach(tId => {
-                    const peer = (provider as any).getPeers().find((p: any) => p.peerId === tId);
+                    const peer = this.aggregatedPeers.find(p => p.peerId === tId);
                     if (peer) {
                         connections.push({
                             peer,
                             strategyId: id,
-                            sourceType: (provider as any).getSourceType ? (provider as any).getSourceType() : id,
+                            sourceType: id,
                             trysteroId: tId
                         });
                     }
@@ -229,99 +212,18 @@ export class ProviderManager implements IProviderManager {
         return statuses;
     }
 
-    public getPeerProvider(loroId: string): { provider: any, strategyId: StrategyId, peer: PeerInfo } | null {
-        // Return the provider and strategy associated with the peer if available
+    public getPeerProvider(loroId: string): { strategyId: StrategyId, peer: PeerInfo } | null {
         for (const strategy of this.strategies.values()) {
-            const provider = strategy.provider;
-            if (provider && (provider as any).getPeerByLoroId) {
-                const peer = (provider as any).getPeerByLoroId(loroId);
+            const room = strategy.getRoom();
+            if (room) {
+                const trysteroPeers: string[] = room.getPeers() || [];
+                const peer = this.aggregatedPeers.find(p => p.id === loroId && trysteroPeers.includes(p.peerId || ''));
                 if (peer) {
-                    return { provider, strategyId: strategy.id, peer };
+                    return { strategyId: strategy.id, peer };
                 }
             }
         }
         return null;
-    }
-
-    /**
-     * Aggregates peers from all strategies and merges duplicate clients.
-     * Determines 'source' (local, internet, both) based on which strategies see the client.
-     */
-    public recalculateAggregatedPeers = debounce(() => {
-        // Map of PeerId -> Set of StrategyIds that see this client
-        const peerNoticedBy = new Map<string, Set<StrategyId>>();
-        // Map of PeerId -> Basic Peer Info (name, ip, isHost) - keep latest
-        const peerData = new Map<string, Omit<PeerInfo, 'source'>>();
-
-        this.strategies.forEach((strategy, strategyId) => {
-            const strategyPeers = strategy.getPeers();
-            strategyPeers.forEach(peer => {
-                if (!peerNoticedBy.has(peer.id)) {
-                    peerNoticedBy.set(peer.id, new Set());
-                }
-                peerNoticedBy.get(peer.id)?.add(strategyId);
-
-                // Update basic data
-                peerData.set(peer.id, {
-                    id: peer.id,
-                    name: peer.name,
-                    ip: peer.ip,
-                    port: peer.port,
-                    isHost: peer.isHost || peerData.get(peer.id)?.isHost
-                });
-            });
-        });
-
-        const newAggregatedList: PeerInfo[] = [];
-
-        peerData.forEach((info, peerId) => {
-            const seenBy = peerNoticedBy.get(peerId);
-            if (!seenBy) return;
-
-            let source: PeerInfo['source'] = 'unknown';
-            const seenByLocal = seenBy.has('local');
-            const seenByMqtt = seenBy.has('mqtt');
-
-            if (seenByLocal && seenByMqtt) {
-                source = 'both';
-            } else if (seenByLocal) {
-                source = 'local';
-            } else if (seenByMqtt) {
-                source = 'internet';
-            } else {
-                source = 'internet';
-            }
-
-            newAggregatedList.push({
-                ...info,
-                source
-            });
-        });
-
-        // Equality check: only emit if the list has actually changed
-        if (this.isPeerListEqual(this.aggregatedPeers, newAggregatedList)) {
-            return;
-        }
-
-        this.aggregatedPeers = newAggregatedList;
-        this.onPeersUpdatedCallbacks.forEach(cb => cb(this.aggregatedPeers));
-    }, 500, true);
-
-    private isPeerListEqual(listA: PeerInfo[], listB: PeerInfo[]): boolean {
-        if (listA.length !== listB.length) return false;
-        
-        // Sort both by ID to compare
-        const sortedA = [...listA].sort((a,b) => a.id.localeCompare(b.id));
-        const sortedB = [...listB].sort((a,b) => a.id.localeCompare(b.id));
-
-        for (let i = 0; i < sortedA.length; i++) {
-            const a = sortedA[i];
-            const b = sortedB[i];
-            if (a.id !== b.id || a.source !== b.source || a.name !== b.name || a.isHost !== b.isHost || a.ip !== b.ip) {
-                return false;
-            }
-        }
-        return true;
     }
 
     private recalculateAggregatedStatus() {

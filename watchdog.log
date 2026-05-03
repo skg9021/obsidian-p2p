@@ -1,0 +1,3 @@
+Monitoring .ralph/events-20260503-055154.jsonl (threshold: 5m)
+ [31m[STALL DETECTED] [0m No activity for 20 minutes in .ralph/events-20260503-055154.jsonl
+ [31m[STALL DETECTED] [0m No activity for 21 minutes in .ralph/events-20260503-055154.jsonl

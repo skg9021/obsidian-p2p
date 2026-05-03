@@ -31,7 +31,6 @@ class MockStrategy implements ConnectionStrategy {
     peerCallback: ((peers: PeerInfo[]) => void) | null = null;
     statusCallback: ((status: any) => void) | null = null;
     connected: boolean = false;
-    underlyingProvider: any = {};
 
     constructor(id: string, name: string) {
         this.id = id;
@@ -72,9 +71,7 @@ class MockStrategy implements ConnectionStrategy {
 
     onSignalingStatusChanged(callback: (status: SignalingStatus) => void): void { }
 
-    getUnderlyingProvider(): any {
-        return this.underlyingProvider;
-    }
+    getRoom(): any | null { return null; }
 
     // Helper for tests
     emitPeers(peers: PeerInfo[]) {
@@ -139,7 +136,9 @@ describe('ProviderManager', () => {
     test('should aggregate peers correctly - single source', () => {
         const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
 
-        mqttStrategy.emitPeers([p1]);
+        // Simulate SyncOrchestrator broadcasting the updated peer list
+        const onPeersUpdated = (mockEvents.on as jest.Mock).mock.calls.find(c => c[0] === 'loro:peers-updated')[1];
+        onPeersUpdated([p1]);
 
         const peers = manager.getPeers();
         expect(peers.length).toBe(1);
@@ -148,11 +147,10 @@ describe('ProviderManager', () => {
     });
 
     test('should aggregate peers correctly - both sources', () => {
-        const p1_mqtt: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
-        const p1_local: PeerInfo = { id: '1', name: 'User1', source: 'local' };
+        const p1: PeerInfo = { id: '1', name: 'User1', source: 'both' };
 
-        mqttStrategy.emitPeers([p1_mqtt]);
-        localStrategy.emitPeers([p1_local]);
+        const onPeersUpdated = (mockEvents.on as jest.Mock).mock.calls.find(c => c[0] === 'loro:peers-updated')[1];
+        onPeersUpdated([p1]);
 
         const peers = manager.getPeers();
         expect(peers.length).toBe(1);
@@ -164,8 +162,8 @@ describe('ProviderManager', () => {
         const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
         const p2: PeerInfo = { id: '2', name: 'User2', source: 'local' };
 
-        mqttStrategy.emitPeers([p1]);
-        localStrategy.emitPeers([p2]);
+        const onPeersUpdated = (mockEvents.on as jest.Mock).mock.calls.find(c => c[0] === 'loro:peers-updated')[1];
+        onPeersUpdated([p1, p2]);
 
         const peers = manager.getPeers();
         expect(peers.length).toBe(2);
@@ -185,7 +183,8 @@ describe('ProviderManager', () => {
         manager.onPeersUpdated(callback);
 
         const p1: PeerInfo = { id: '1', name: 'User1', source: 'internet' };
-        mqttStrategy.emitPeers([p1]);
+        const onPeersUpdated = (mockEvents.on as jest.Mock).mock.calls.find(c => c[0] === 'loro:peers-updated')[1];
+        onPeersUpdated([p1]);
 
         expect(callback).toHaveBeenCalled();
         expect(callback).toHaveBeenCalledWith(expect.arrayContaining([

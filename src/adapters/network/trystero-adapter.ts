@@ -182,6 +182,14 @@ export class TrysteroAdapter implements INetworkAdapter {
     }
 
     /**
+     * Returns the underlying Trystero room instance.
+     * Useful for services that need to register custom actions outside the core sync channel.
+     */
+    getRoom(): any | null {
+        return this.room;
+    }
+
+    /**
      * Returns the current connection status (disconnected, connecting, connected, error).
      */
     getStatus(): ConnectionStatus {

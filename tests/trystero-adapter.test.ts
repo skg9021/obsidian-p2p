@@ -98,7 +98,7 @@ describe('TrysteroAdapter', () => {
 
         await adapter.connect('test-room', {} as P2PSettings);
         
-        const msg: SyncMessage = { type: 'loro-upd', payload: new Uint8Array([1, 2, 3]) };
+        const msg: SyncMessage = { type: 'update', payload: new Uint8Array([1, 2, 3]) };
         const encoded = encode(msg);
 
         // Trigger the onSync callback

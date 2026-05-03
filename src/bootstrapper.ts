@@ -147,14 +147,13 @@ export class P2PBootstrapper {
             this.security = new SecurityService(settings.secretKey);
             this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
             
-            const prober = new AssetProber(this.providerManager);
             const chunkEngine = new ChunkEngine();
             const s3Fallback = new S3FallbackManager(settings.enableS3Sync);
             this.s3Sync = new S3SyncService(settings, this.loroService, this.security, this.leaderElection);
             
             this.fileTransfer = new FileTransferService(
                 app, this.loroService, this.providerManager, this.noteBlob, settings, 
-                this.s3Sync, this.reconciler
+                this.s3Sync, this.reconciler, this.syncOrchestrator
             );
 
             this.configSharing = new ConfigSharingService(

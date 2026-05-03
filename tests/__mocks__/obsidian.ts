@@ -75,7 +75,26 @@ export class Setting {
 }
 
 export class Events {
-    on(name: string, callback: (...data: any[]) => any, ctx?: any): any { return this; }
-    off(name: string, callback: (...data: any[]) => any): any { return this; }
-    trigger(name: string, ...data: any[]): void { }
+    private listeners: Map<string, Array<(...data: any[]) => any>> = new Map();
+
+    on(name: string, callback: (...data: any[]) => any, ctx?: any): any {
+        const handlers = this.listeners.get(name) || [];
+        handlers.push(callback);
+        this.listeners.set(name, handlers);
+        return this;
+    }
+
+    off(name: string, callback: (...data: any[]) => any): any {
+        const handlers = this.listeners.get(name) || [];
+        const index = handlers.indexOf(callback);
+        if (index > -1) {
+            handlers.splice(index, 1);
+        }
+        return this;
+    }
+
+    trigger(name: string, ...data: any[]): void {
+        const handlers = this.listeners.get(name) || [];
+        handlers.forEach(handler => handler(...data));
+    }
 }

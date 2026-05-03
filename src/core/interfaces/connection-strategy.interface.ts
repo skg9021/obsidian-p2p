@@ -7,7 +7,6 @@ export type StrategyId = 'mqtt' | 'local' | string;
 export interface ConnectionStrategy {
     id: StrategyId;
     name: string; // Human readable name
-    provider?: any; // The underlying provider instance (e.g. LoroProvider)
 
     /**
      * Initialize the strategy with the Loro document, ephemeral store and network manager.
@@ -57,7 +56,7 @@ export interface ConnectionStrategy {
     onSignalingStatusChanged(callback: (status: import('./p2p-types').SignalingStatus) => void): void;
 
     /**
-     * Returns the underlying provider instance (e.g. LoroProvider).
+     * Returns the underlying Trystero room instance if connected.
      */
-    getUnderlyingProvider(): any;
+    getRoom(): any | null;
 }

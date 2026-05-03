@@ -1,7 +1,6 @@
 import { LoroDoc, EphemeralStore } from 'loro-crdt';
 import { ConnectionStrategy, StrategyId } from '../../core/interfaces/connection-strategy.interface';
 import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
-import { LoroProvider } from './loro-trystero-provider';
 import { joinRoom as joinLocalRoom } from './trystero-local-strategy';
 import { TrysteroAdapter } from './trystero-adapter';
 import { logger } from '../../utils/logger';
@@ -14,7 +13,6 @@ export class LocalStrategy implements ConnectionStrategy {
     private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
     private networkManager: INetworkManager | null = null;
-    public provider: LoroProvider | null = null;
     private trysteroAdapter: TrysteroAdapter | null = null;
 
     private peerUpdateCallback: ((peers: PeerInfo[]) => void) | null = null;
@@ -26,25 +24,9 @@ export class LocalStrategy implements ConnectionStrategy {
     constructor() {}
 
     initialize(core: ILoroCore, ephemeral: EphemeralStore, networkManager: INetworkManager): void {
-        const isNewCore = this.core !== core;
-        const coreIdChanged = this.core?.peerIdStr !== core.peerIdStr;
-        
         this.core = core;
         this.ephemeral = ephemeral;
         this.networkManager = networkManager;
-        
-        if (this.provider && isNewCore && coreIdChanged) {
-            logger.info(`[LocalStrategy] LoroCore PeerID changed. Refreshing provider...`);
-            
-            const currentRoomName = this.provider.options.roomName.replace('lan-', '');
-            this.connect(currentRoomName, { 
-                ...this.provider.options,
-                enableLocalSync: true,
-                discoveredLocalAddress: this.provider.room.url
-            }).catch(err => {
-                logger.error('[LocalStrategy] Failed to refresh provider after core change', err);
-            });
-        }
     }
 
     async connect(roomName: string, settings: any): Promise<void> {
@@ -73,10 +55,9 @@ export class LocalStrategy implements ConnectionStrategy {
         const fullRoomName = `lan-${roomName}`;
         
         // Skip if already connected to the same room and URL
-        if (this.provider && 
-            this.provider.options.roomName === fullRoomName && 
-            this.currentSignalingUrl === signalingUrl &&
-            this.provider.core === this.core) {
+        if (this.trysteroAdapter && 
+            this.trysteroAdapter.getStatus() === 'connected' &&
+            this.currentSignalingUrl === signalingUrl) {
             logger.debug(`[LocalStrategy] Already connected to ${fullRoomName} at ${signalingUrl}. Skipping.`);
             return;
         }
@@ -84,13 +65,14 @@ export class LocalStrategy implements ConnectionStrategy {
         this.currentSignalingUrl = signalingUrl;
         this.isConnecting = true;
         try {
-            if (this.provider) {
-                logger.info(`[LocalStrategy] Disconnecting existing provider before connecting to ${fullRoomName}`);
+            if (this.trysteroAdapter) {
+                logger.info(`[LocalStrategy] Disconnecting existing adapter before connecting to ${fullRoomName}`);
                 this.disconnect();
             }
 
             logger.info(`[LocalStrategy] Connecting to room: ${fullRoomName} via ${signalingUrl}`);
             this.emitStatus('connecting');
+
 
             const trysteroRoom = joinLocalRoom({
                 appId: 'obsidian-p2p-local',
@@ -111,31 +93,12 @@ export class LocalStrategy implements ConnectionStrategy {
             await this.trysteroAdapter.connect(fullRoomName, settings);
             this.networkManager.registerAdapter(this.trysteroAdapter);
 
-            this.provider = new LoroProvider(
-                this.core,
-                trysteroRoom,
-                this.ephemeral,
-                {
-                    roomName: fullRoomName,
-                    clientId: this.core.peerIdStr,
-                    source: 'local',
-                    syncDeltaFrequency: settings.syncDeltaFrequency,
-                    enableDebugLogs: settings.enableDebugLogs,
-                    deviceName: settings.deviceName
-                }
-            );
-
-            this.provider.onStatusChanged((status) => {
-                this.emitStatus(status);
-            });
-
-            this.provider.onPeerUpdate(() => {
-                this.notifyPeersChanged();
-            });
+            this.trysteroAdapter.onPeerJoin(() => this.notifyPeersChanged());
+            this.trysteroAdapter.onPeerLeave(() => this.notifyPeersChanged());
 
             this.emitStatus('connected');
         } catch (e) {
-            logger.error('[LocalStrategy] Failed to start LoroProvider', e);
+            logger.error('[LocalStrategy] Failed to start TrysteroAdapter', e);
             this.emitStatus('error');
             throw e;
         } finally {
@@ -144,10 +107,6 @@ export class LocalStrategy implements ConnectionStrategy {
     }
 
     disconnect(): void {
-        if (this.provider) {
-            this.provider.destroy();
-            this.provider = null;
-        }
         if (this.trysteroAdapter) {
             this.trysteroAdapter.destroy();
             this.trysteroAdapter = null;
@@ -166,12 +125,12 @@ export class LocalStrategy implements ConnectionStrategy {
     }
 
     isConnected(): boolean {
-        return !!this.provider;
+        return !!this.trysteroAdapter && this.trysteroAdapter.getStatus() === 'connected';
     }
 
     getPeers(): PeerInfo[] {
-        if (!this.provider) return [];
-        return this.provider.getPeers().map(p => ({ ...p, source: 'local' as const }));
+        // Peer list is now managed by SyncOrchestrator; strategies just report raw transport status.
+        return [];
     }
 
     onPeerUpdate(callback: (peers: PeerInfo[]) => void): void {
@@ -207,8 +166,8 @@ export class LocalStrategy implements ConnectionStrategy {
         this.signalingStatusCallback = callback;
     }
 
-    getUnderlyingProvider(): any {
-        return this.provider;
+    getRoom(): any | null {
+        return this.trysteroAdapter?.getRoom() || null;
     }
 
     private notifyPeersChanged() {
