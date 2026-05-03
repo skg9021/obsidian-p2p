@@ -43,6 +43,7 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
 6. **Context Bootstrapping & Emitting Event**:
    - Verify all necessary tools (e.g., `tdd`) are available.
    - Summarize the task requirements and the architectural context from the spec.
+   - **Dirty Working Tree Check**: If the task `status` is `in-progress` (resuming a crashed Builder), run `git diff --stat` and `git diff --name-only`. If there are uncommitted changes, include them in the event payload under an `## Existing Changes` section so the Builder knows what was already done and can build on it rather than starting from scratch.
    - Emit the correct resume event based on the status table in step 2.
    - Include the task path, spec path, and full context in the event payload.
 
