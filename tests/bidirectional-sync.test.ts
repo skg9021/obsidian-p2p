@@ -122,10 +122,12 @@ describe('Bidirectional Sync (TDD)', () => {
         const localMeta = {
             hash: 'hash-A',
             frontiers: encodeFrontiers(docA.frontiers()),
+            versionVector: docA.version().encode(),
         };
         const remoteMeta = {
             hash: 'hash-B',
             frontiers: encodeFrontiers(docB.frontiers()),
+            versionVector: docB.version().encode(),
         };
 
         mockNoteBlob.getNoteMeta.mockResolvedValue(localMeta);

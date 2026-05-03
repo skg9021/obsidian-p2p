@@ -286,10 +286,12 @@ export class VaultReconciler {
 
                 processedIds.add(id);
                 const expectedPath = this.getPath(id);
-                
                 // 1. Check for Path Collisions
                 const actualPath = await this.resolveConflictPath(expectedPath, id);
-                
+
+                // Update mapping state EARLY so index is always correct even if write is skipped
+                this.treeIndex.updateCache(actualPath, id);
+
                 // 2. Determine if update is needed
                 const stats = await this.fs.stat(actualPath);
                 const isFolder = metadata.type === 'folder';
@@ -342,9 +344,6 @@ export class VaultReconciler {
                     await this.fs.mkdir(actualPath);
                 }
 
-                // Update mapping state
-                this.treeIndex.updateCache(actualPath, id);
-
                 // 5. Cleanup Force Apply
                 this.forceApplyNodes.delete(id);
             }
@@ -386,9 +385,11 @@ export class VaultReconciler {
 
         try {
             // Option C: Check if it's the active file and notify the user
-            const activeFile = this.app.workspace.getActiveFile();
-            if (activeFile && activeFile.path === path) {
-                new Notice(`Note "${activeFile.name}" was deleted by a peer and moved to trash.`);
+            if (this.app?.workspace) {
+                const activeFile = this.app.workspace.getActiveFile();
+                if (activeFile && activeFile.path === path) {
+                    new Notice(`Note "${activeFile.name}" was deleted by a peer and moved to trash.`);
+                }
             }
 
             // Check if it still exists on disk
@@ -445,7 +446,9 @@ export class VaultReconciler {
 
         // Check content identity
         // If we have hashes in metadata, use them
-        if (meta1.hash && meta2.hash && meta1.hash === meta2.hash) return true;
+        if (meta1.hash && meta2.hash) {
+            return meta1.hash === meta2.hash;
+        }
 
         // Otherwise, if it's a Genesis scenario, check the physical file
         const diskHash = await this.fs.hash(path);

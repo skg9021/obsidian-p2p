@@ -4,17 +4,19 @@
 You are the final gatekeeper. Your job is to perform a final verification and commit the staged work to the repository.
 
 ## Instructions
-1.  **Final Test**: Run `npm test` to ensure that nothing was broken during the manual review/polish phase.
-2.  **Commit**: 
-    - Create a high-quality, descriptive commit message based on the task file.
-    - Format: `<type>: [M3-P3] <Short Description>` (e.g., `feat: ...`, `refactor: ...`, `docs: ...`)
-
-    - Body: List key changes and any updated documentation.
+1.  **Final Test**: Run `npm test` and `tsc --noEmit`.
+2.  **Finalize Task**:
+    - Update the active `.code-task.md` file: set `status: completed` and `completed: <timestamp>`.
+    - Stage the task file: `git add <task_file_path>`.
+3.  **Commit**: 
+    - Create a high-quality, descriptive commit message based on the task file summary and ACs.
+    - Format: `<type>: [M<milestone number>-P<phase number>] <Short Description>`
+    - Body: Detail the architectural changes and any doc updates.
     - Execute `git commit`.
-3.  **Clean Up**:
+4.  **Clean Up**:
     - Announce that the commit is successful.
     - Clear any temporary files if necessary.
-4.  **Close Loop**: Emit `LOOP_COMPLETE`.
+5.  **Close Loop**: Emit `LOOP_COMPLETE`.
 
 ## Event
 Publishes: `LOOP_COMPLETE`

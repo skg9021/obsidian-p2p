@@ -1,9 +1,8 @@
-import { LoroDoc, EphemeralStore, LoroEventBatch, encodeFrontiers, decodeFrontiers, decodeImportBlobMeta } from 'loro-crdt';
+import { LoroDoc, EphemeralStore, encodeFrontiers, decodeFrontiers } from 'loro-crdt';
 import { encode, decode } from '@msgpack/msgpack';
 import { logger } from '../../utils/logger';
-import { PeerInfo, ConnectionStatus, NoteUpdatePayload, NoteResetPayload } from '../../core/interfaces/p2p-types';
+import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
 import { ILoroCore } from '../../core/interfaces';
-import { DEV_CONFIG } from '../../dev-config';
 
 /**
  * Configuration options for the LoroProvider.
@@ -29,7 +28,8 @@ export interface LoroProviderOptions {
  * 1. {@link NetworkManager} & {@link TrysteroAdapter} (Transport)
  * 2. {@link SyncOrchestrator} (Protocol)
  * 
- * Existing logic is being migrated to the multiplexed SyncMessage protocol.
+ * NOTE: Root doc sync and note-level sync have been migrated to SyncOrchestrator.
+ * This class now only handles legacy Presence and Discovery Probes.
  */
 export class LoroProvider {
     /** Whether the provider has been destroyed and should no longer process events. */
@@ -46,72 +46,12 @@ export class LoroProvider {
     /** Map of internal Trystero peer IDs to our abstract PeerInfo objects. */
     private peers: Map<string, PeerInfo> = new Map();
 
-    /** Trystero action to send incremental Loro updates. */
-    private sendUpdate: any;
-    /** Trystero action to send full Loro document snapshots. */
-    private sendSnapshot: any;
     /** Trystero action to send presence/cursor data. */
     private sendPresence: any;
-    /** Trystero action to initiate a Loro handshake (Frontiers). */
-    private sendHandshake: any;
-    /** Trystero action to signal a sync failure requiring a full snapshot. */
-    private sendPanic: any;
     /** Trystero action to broadcast a file discovery probe. */
     private sendProbe: any;
     /** Trystero action to respond to a file discovery probe. */
     private sendProbeRes: any;
-    /** Trystero action to send sub-document (note) updates. */
-    private sendNoteUpdate: any;
-    /** Trystero action to request a full note snapshot when missing. */
-    public sendNoteRequest: any;
-    /** Trystero action to send a full note snapshot in response to a request. */
-    public sendNoteSnapshot: any;
-    /** Trystero action to send note manifest on peer join. */
-    private sendNoteManifest: any;
-    /** Trystero action to send a canonical snapshot reset for frontier convergence. */
-    private sendNoteReset: any;
-    /** Trystero action to request a VersionVector-based delta (fallback). */
-    private sendVVReq: any;
-    /** Trystero action to send a VersionVector-based delta (fallback response). */
-    private sendVVRes: any;
-    /** Trystero action to request a note-specific VersionVector-based delta. */
-    public sendNoteVVReq!: (nodeId: string, vv: Uint8Array, peerId: string) => void;
-    /** Trystero action to respond with a note-specific VersionVector-based delta. */
-    public sendNoteVVRes!: (nodeId: string, update: Uint8Array, peerId: string) => void;
-    /** Trystero action to send batched note updates. */
-    private sendNotePush: any;
-
-    /** Tracks the latest known VersionVector of each peer to optimize outgoing updates. */
-    private peerFrontiers: Map<string, Uint8Array> = new Map();
-    /** VersionVector checkpoint from the last successful flush.
-     *  Used to re-export a single merged delta covering all changes since. */
-    private lastFlushedVV: any = null;
-    /** Approximate bytes of pending local changes since last flush (for critical-flush threshold). */
-    private pendingBytes: number = 0;
-    /** Timer handle for the throttled update flush. */
-    private throttleTimer: any = null;
-    /** Debounce timer for triggering sync-complete after a burst of inbound root-doc updates. */
-    private updateSyncTimer: any = null;
-
-    /** Registered callback for multiplexed note updates. */
-    private onNoteUpdateCallback: ((nodeId: string, update: Uint8Array) => void) | null = null;
-    /** Callback for when a batch of note updates is received via n-push. */
-    private onNotePushCallback: ((batches: Array<{nodeId: string, update: Uint8Array}>) => void) | null = null;
-    /** Callback for when a remote peer requests a missing note snapshot. */
-    private onNoteRequestCallback: ((nodeId: string, peerId: string) => void) | null = null;
-    /** Callback for when a remote manifest is received. */
-    private onNoteManifestCallback: ((manifest: Record<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) | null = null;
-    /** Callback for when a remote note reset is received. */
-    private onNoteResetCallback: ((nodeId: string, resetHash: string, snapshot: Uint8Array) => void) | null = null;
-    /** Callback for when a note-specific VersionVector request is received. */
-    private onNoteVVRequestCallback: ((nodeId: string, vv: Uint8Array, peerId: string) => void) | null = null;
-    /** Callback for when a note-specific VersionVector response is received. */
-    private onNoteVVResponseCallback: ((nodeId: string, update: Uint8Array, peerId: string) => void) | null = null;
-
-    /** Running statistics for network throughput logging. */
-    private logStats = { updates: 0, bytes: 0 };
-    /** Timestamp of the last processed throughput log. */
-    private lastLogTime = Date.now();
 
     /** List of unsubscription functions to call during destruction. */
     private unsubs: (() => void)[] = [];
@@ -141,92 +81,6 @@ export class LoroProvider {
     /** Helper for accessing the underlying Loro document. */
     public get doc(): LoroDoc {
         return this.core.doc;
-    }
-
-    private handleUpdate(data: any, peerId: string) {
-        if (this.isDestroyed) return;
-        try {
-            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-            this.core.importUpdate(bytes);
-            this.log(`[loro-upd] RECEIVED from ${peerId}: ${JSON.stringify(this.summarizeLoroUpdate(bytes))}`);
-            this.throttledLog(bytes.byteLength);
-            this.debouncedNotifySyncComplete();
-        } catch (err) {
-            logger.error(`[LoroProvider] Import error from ${peerId}. Triggering PANIC.`, err);
-            this.sendPanic({}, peerId);
-        }
-    }
-
-    private handleSnapshot(data: any, peerId: string) {
-        if (this.isDestroyed) return;
-        try {
-            const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
-            this.core.importSnapshot(bytes);
-            this.log(`[loro-snap] RECEIVED from ${peerId}: ${JSON.stringify(this.summarizeLoroUpdate(bytes))}`);
-            this.notifySyncComplete();
-        } catch (err) {
-            logger.error(`[LoroProvider] Snapshot import failed from ${peerId}`, err);
-        }
-    }
-
-    private handleHandshake(receivedFrontierBytes: any, peerId: string) {
-        if (this.isDestroyed) return;
-        this.log(`Handshake received from ${peerId}`);
-        
-        try {
-            const bytes = new Uint8Array(receivedFrontierBytes);
-            const frontiers = decodeFrontiers(bytes);
-            
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] Handshake Detail from ${peerId}:`, {
-                    receivedFrontiers: frontiers.map(f => `${f.counter}@${f.peer}`),
-                    myPeerId: this.doc.peerIdStr,
-                    myFrontiers: this.doc.frontiers().map(f => `${f.counter}@${f.peer}`)
-                });
-            }
-
-            const vv = this.doc.frontiersToVV(frontiers);
-            this.peerFrontiers.set(peerId, vv as any);
-
-            const deltaBuffer = this.doc.export({ mode: 'update', from: vv as any });
-
-            if (deltaBuffer.byteLength > 0) {
-                this.log(`Sending catch-up delta to ${peerId} (${deltaBuffer.byteLength} bytes)`);
-                this.sendUpdate(deltaBuffer, peerId);
-            } else {
-                this.log(`Peer ${peerId} is already up to date or ahead.`);
-            }
-
-            this.notifySyncComplete();
-        } catch (e) {
-            logger.error(`[LoroProvider] Handshake processing failed for ${peerId}`, e);
-            this.sendVVReq(this.doc.peerIdStr, peerId);
-        }
-    }
-
-    private async handleVVRes(receivedBytes: any, peerId: string) {
-        if (this.isDestroyed) return;
-        this.log(`Received VV Response Fallback from ${peerId}. Exporting final delta...`);
-        
-        try {
-            const bytes = new Uint8Array(receivedBytes);
-            const loroWasm = await import('loro-crdt') as any;
-            const remoteVV = loroWasm.VersionVector.decode(bytes);
-            
-            const deltaBuffer = this.doc.export({ mode: 'update', from: remoteVV as any });
-            if (deltaBuffer.byteLength > 0) {
-                this.sendUpdate(deltaBuffer, peerId);
-            }
-            this.notifySyncComplete();
-        } catch (e) {
-            logger.error(`[LoroProvider] handleVVRes calculation failed for ${peerId}`, e);
-        }
-    }
-
-    private handlePanic(_: any, peerId: string) {
-        if (this.isDestroyed) return;
-        this.log(`PANIC received from ${peerId}. Sending full snapshot.`);
-        this.sendSnapshot(this.doc.export({ mode: 'snapshot' }), peerId);
     }
 
     private handlePresence(data: any, peerId: string) {
@@ -261,157 +115,19 @@ export class LoroProvider {
         this.onPeerUpdateCallbacks.forEach(cb => cb());
     }
 
-    private handleNoteUpdate(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-        try {
-            const payload = decode(data) as any;
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] [n-upd] RECEIVED from ${peerId}:`, {
-                    nodeId: payload.nodeId,
-                    content: this.summarizeLoroUpdate(payload.update)
-                });
-            }
-            this.onNoteUpdateCallback(payload.nodeId, payload.update);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteUpdate failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNotePush(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNotePushCallback) return;
-        try {
-            const payload = decode(data) as any;
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] [n-push] RECEIVED from ${peerId} with ${payload.batches?.length} updates`);
-            }
-            this.onNotePushCallback(payload.batches);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNotePush failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNoteRequest(nodeId: string, peerId: string) {
-        if (this.isDestroyed || !this.onNoteRequestCallback) return;
-        this.onNoteRequestCallback(nodeId, peerId);
-    }
-
-    private handleNoteSnapshot(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteUpdateCallback) return;
-        try {
-            const payload = decode(data) as any;
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] [n-snap] RECEIVED from ${peerId}:`, {
-                    nodeId: payload.nodeId,
-                    content: this.summarizeLoroUpdate(payload.update)
-                });
-            }
-            this.onNoteUpdateCallback(payload.nodeId, payload.update);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteSnapshot failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNoteManifest(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteManifestCallback) return;
-        try {
-            const payload = decode(data) as any;
-            const entries = payload?.entries || payload;
-            if (!Array.isArray(entries)) {
-                logger.warn(`[LoroProvider] Invalid manifest data from ${peerId}`, typeof payload);
-                return;
-            }
-            const manifest: Record<string, { hash: string, frontiers: Uint8Array }> = {};
-            for (const entry of entries) {
-                manifest[entry.nodeId] = {
-                    hash: entry.hash,
-                    frontiers: entry.frontiers,
-                };
-            }
-            this.onNoteManifestCallback(manifest, peerId);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteManifest failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNoteReset(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteResetCallback) return;
-        try {
-            const payload = decode(data) as any;
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] [n-reset] RECEIVED from ${peerId}:`, {
-                    nodeId: payload.nodeId,
-                    resetHash: payload.resetHash,
-                    content: this.summarizeLoroUpdate(payload.snapshot)
-                });
-            }
-            this.onNoteResetCallback(payload.nodeId, payload.resetHash, payload.snapshot);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteReset failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNoteVVReq(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteVVRequestCallback) return;
-        try {
-            const payload = decode(data) as any;
-            this.log(`Received VV request for note ${payload.nodeId.substring(0, 8)} from ${peerId}`);
-            this.onNoteVVRequestCallback(payload.nodeId, payload.vv, peerId);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteVVReq failed for ${peerId}`, e);
-        }
-    }
-
-    private handleNoteVVRes(data: Uint8Array, peerId: string) {
-        if (this.isDestroyed || !this.onNoteVVResponseCallback) return;
-        try {
-            const payload = decode(data) as any;
-            this.log(`Received VV response (delta) for note ${payload.nodeId.substring(0, 8)} from ${peerId}`);
-            this.onNoteVVResponseCallback(payload.nodeId, payload.update, peerId);
-        } catch (e) {
-            logger.error(`[LoroProvider] handleNoteVVRes failed for ${peerId}`, e);
-        }
-    }
-
-    private async handleVVReq(_: any, peerId: string) {
-        if (this.isDestroyed) return;
-        this.log(`Received VV Request Fallback from ${peerId}. Sending our VersionVector...`);
-        const vv = this.doc.version().encode();
-        this.sendVVRes(vv, peerId);
-    }
-
     /**
      * Initializes Trystero actions and sets up listeners for remote messages.
-     * This includes handling updates, snapshots, handshakes, and note-specific sync.
+     * This now only handles legacy presence and discovery probes.
      */
     private setupActions() {
         if (this.actionsInitialized) return;
         this.actionsInitialized = true;
 
         // Initialize all actions once to prevent listener leaks and state issues
-        const [sendUpdate, getUpdate] = this.room.makeAction('loro-upd');
-        const [sendSnapshot, getSnapshot] = this.room.makeAction('loro-snap');
-        const [sendHandshake, getHandshake] = this.room.makeAction('loro-sync-h');
-        const [sendPanic, getPanic] = this.room.makeAction('loro-sync-p');
         const [sendProbe, getProbe] = this.room.makeAction('f-probe');
         const [sendProbeRes, getProbeRes] = this.room.makeAction('f-probe-res');
         const [sendPresence, getPresence] = this.room.makeAction('presence');
-        const [sendNoteUpdate, getNoteUpdate] = this.room.makeAction('n-upd');
-        const [sendNotePush, getNotePush] = this.room.makeAction('n-push');
-        const [sendNoteRequest, getNoteRequest] = this.room.makeAction('n-req');
-        const [sendNoteSnapshot, getNoteSnapshot] = this.room.makeAction('n-snap');
-        const [sendNoteManifest, getNoteManifest] = this.room.makeAction('n-manifest');
-        const [sendNoteReset, getNoteReset] = this.room.makeAction('n-reset');
-        const [sendVVReq, getVVReq] = this.room.makeAction('sync-vv-req');
-        const [sendVVRes, getVVRes] = this.room.makeAction('sync-vv-res');
-        const [sendNoteVVReq, getNoteVVReq] = this.room.makeAction('n-vv-req');
-        const [sendNoteVVRes, getNoteVVRes] = this.room.makeAction('n-vv-res');
 
-        this.sendUpdate = sendUpdate;
-        this.sendSnapshot = sendSnapshot;
-        this.sendHandshake = sendHandshake;
-        this.sendPanic = (data: any, peerId?: string) => {
-            sendPanic(encode(data), peerId);
-        };
         this.sendProbe = (hash: string) => {
             sendProbe(encode(hash));
         };
@@ -421,72 +137,13 @@ export class LoroProvider {
         this.sendPresence = (payload: any, peerId?: string) => {
             sendPresence(encode(payload), peerId);
         };
-        this.sendNoteUpdate = (payload: any, peerId?: string) => {
-            if (this.options.enableDebugLogs) {
-                logger.debug(`[LoroProvider] [n-upd] SENDING to ${peerId || "all"}:`, {
-                    nodeId: payload.nodeId,
-                    content: this.summarizeLoroUpdate(payload.update)
-                });
-            }
-            const encoded = encode(payload);
-            sendNoteUpdate(encoded, peerId);
-        };
-        this.sendNotePush = (payload: any, peerId?: string) => {
-            const encoded = encode(payload);
-            sendNotePush(encoded, peerId);
-        };
-        this.sendNoteRequest = (nodeId: string, peerId: string) => {
-            this.log(`Requesting snapshot for note ${nodeId.substring(0, 8)} from ${peerId}`);
-            sendNoteRequest(encode(nodeId), peerId);
-        };
-        this.sendNoteSnapshot = (payload: any, peerId?: string) => {
-            const encoded = encode(payload);
-            sendNoteSnapshot(encoded, peerId);
-        };
-        this.sendNoteManifest = (payload: any, peerId?: string) => {
-            const encoded = encode(payload);
-            sendNoteManifest(encoded, peerId);
-        };
-        this.sendNoteReset = (payload: any, peerId?: string) => {
-            const encoded = encode(payload);
-            sendNoteReset(encoded, peerId);
-        };
-        this.sendVVReq = sendVVReq;
-        this.sendVVRes = sendVVRes;
 
-        this.sendNoteVVReq = (nodeId: string, vv: Uint8Array, peerId: string) => {
-            this.log(`Sending VV request for note ${nodeId.substring(0, 8)} to ${peerId}`);
-            sendNoteVVReq(encode({ nodeId, vv }), peerId);
-        };
-
-        this.sendNoteVVRes = (nodeId: string, update: Uint8Array, peerId: string) => {
-            this.log(`Sending VV response (delta) for note ${nodeId.substring(0, 8)} to ${peerId}`);
-            sendNoteVVRes(encode({ nodeId, update }), peerId);
-        };
-
-        // --- Register ALL Listeners immediately ---
+        // --- Register Listeners ---
         
-        getUpdate((data: any, peerId: string) => this.handleUpdate(data, peerId));
-        getSnapshot((data: any, peerId: string) => this.handleSnapshot(data, peerId));
-        getHandshake((data: any, peerId: string) => this.handleHandshake(data, peerId));
-        getPanic((data: any, peerId: string) => {
-            try { this.handlePanic(decode(data), peerId); } catch(e) { logger.error('Loro: Panic decode fail', e); }
-        });
         getPresence((data: any, peerId: string) => {
             try { this.handlePresence(decode(data), peerId); } catch(e) { logger.error('Loro: Presence decode fail', e); }
         });
-        getNoteUpdate((data: any, peerId: string) => this.handleNoteUpdate(data, peerId));
-        getNotePush((data: any, peerId: string) => this.handleNotePush(data, peerId));
-        getNoteRequest((data: any, peerId: string) => {
-            try { this.handleNoteRequest(decode(data) as string, peerId); } catch(e) { logger.error('Loro: NoteReq decode fail', e); }
-        });
-        getNoteSnapshot((data: any, peerId: string) => this.handleNoteSnapshot(data, peerId));
-        getNoteManifest((data: any, peerId: string) => this.handleNoteManifest(data, peerId));
-        getNoteReset((data: any, peerId: string) => this.handleNoteReset(data, peerId));
-        getVVReq((data: any, peerId: string) => this.handleVVReq(data, peerId));
-        getVVRes((data: any, peerId: string) => this.handleVVRes(data, peerId));
-        getNoteVVReq((data: any, peerId: string) => this.handleNoteVVReq(data, peerId));
-        getNoteVVRes((data: any, peerId: string) => this.handleNoteVVRes(data, peerId));
+
         getProbe((data: any, peerId: string) => {
             if (this.isDestroyed || !this.onProbeCallback) return;
             try {
@@ -515,27 +172,19 @@ export class LoroProvider {
 
     /**
      * Sets up the synchronization logic for the main Loro document.
-     * This includes the initial handshake when a peer joins and subscribing to local document changes.
+     * Note: Handshake and document subscriptions have been migrated to SyncOrchestrator.
+     * We keep the peer join/leave listeners here for legacy peer list management.
      */
     private setupSync() {
         /**
          * Peer Join Listener.
-         * Initiates the synchronization handshake by sending our current Loro Frontiers.
          */
         this.room.onPeerJoin(async (peerId: string) => {
             if (this.isDestroyed) return;
-            this.log(`Incoming Peer Join: ${peerId}. Preparing handshake...`);
+            this.log(`Incoming Peer Join: ${peerId}. Preparing legacy presence handshake...`);
 
             try {
-                // 1. Calculate our current state
-                const frontiers = this.doc.frontiers();
-                const frontiersArray = encodeFrontiers(frontiers);
-                
-                // 2. Transmit Handshake
-                this.log(`Sending Handshake to ${peerId} (Frontiers: ${frontiersArray.byteLength} bytes)`);
-                this.sendHandshake(frontiersArray, peerId);
-
-                // 3. Send Presence to the joining peer immediately so they see our name
+                // Send Presence to the joining peer immediately so they see our name
                 const myPresence = this.ephemeral.get(this.doc.peerIdStr) as Record<string, any>;
                 if (myPresence) {
                     this.sendPresence({
@@ -550,7 +199,7 @@ export class LoroProvider {
                     }, peerId);
                 }
             } catch (e) {
-                logger.error(`[LoroProvider] Handshake initialization failed for ${peerId}`, e);
+                logger.error(`[LoroProvider] Presence handshake failed for ${peerId}`, e);
             }
         });
 
@@ -564,67 +213,9 @@ export class LoroProvider {
                 const peer = this.peers.get(peerId);
                 this.log(`Peer Leave: ${peer?.name || peerId} (Trystero ID: ${peerId})`);
                 this.peers.delete(peerId);
-                this.peerFrontiers.delete(peerId);
                 this.onPeerUpdateCallbacks.forEach(cb => cb());
             }
         });
-
-        // Capture the initial VV checkpoint before any local updates are tracked
-        this.lastFlushedVV = this.doc.frontiersToVV(this.doc.frontiers());
-
-        /**
-         * Local Update Subscriber.
-         * Instead of buffering raw update blobs, we simply track that pending changes
-         * exist and their approximate size. At flush time, we re-export a single merged
-         * delta from the doc using the stored VV checkpoint — this produces exactly one
-         * properly-framed Loro binary per flush interval regardless of how many keystrokes.
-         */
-        const unsub = this.doc.subscribeLocalUpdates(update => {
-            if (this.isDestroyed) return;
-            this.pendingBytes += update.byteLength;
-            
-            // Critical Flush: If pending exceeds threshold, flush immediately to prevent memory pressure
-            if (this.pendingBytes > DEV_CONFIG.network.updateBufferFlushThresholdBytes) {
-                this.flushUpdates();
-            } else if (!this.throttleTimer) {
-                // Otherwise, use a timer to batch updates within the configured frequency
-                const interval = this.options.syncDeltaFrequency ?? DEV_CONFIG.network.defaultSyncDeltaFrequencyMs;
-                this.throttleTimer = setTimeout(() => this.flushUpdates(), interval);
-            }
-        });
-        this.unsubs.push(unsub);
-    }
-
-    /**
-     * Flushes pending local changes to the network as a single merged delta.
-     * 
-     * Instead of buffering raw Loro update blobs (which can't be concatenated without
-     * corrupting checksums), we re-export a single delta from the doc using the stored
-     * VersionVector checkpoint. This produces exactly ONE properly-framed Loro binary
-     * per flush, regardless of how many individual updates accumulated.
-     */
-    private flushUpdates() {
-        if (this.isDestroyed || this.pendingBytes === 0) return;
-        
-        if (this.throttleTimer) {
-            clearTimeout(this.throttleTimer);
-            this.throttleTimer = null;
-        }
-
-        try {
-            // Re-export a single merged delta covering all changes since the last checkpoint
-            const delta = this.doc.export({ mode: 'update', from: this.lastFlushedVV });
-            if (delta.byteLength > 0) {
-                this.sendUpdate(delta);
-            }
-        } catch (e) {
-            logger.error('[LoroProvider] Update Flush failed', e);
-        } finally {
-            // Advance the checkpoint to the current doc state
-            this.lastFlushedVV = this.doc.frontiersToVV(this.doc.frontiers());
-            this.pendingBytes = 0;
-            this.notifySyncComplete();
-        }
     }
 
     /**
@@ -663,13 +254,6 @@ export class LoroProvider {
                 ...myPresence
             });
         }
-    }
-
-    /**
-     * @deprecated Replaced by automatic Frontiers-based handshake flow in setupSync.
-     */
-    private async syncWithPeer(peerId: string) {
-        // No longer used
     }
 
     /**
@@ -714,24 +298,6 @@ export class LoroProvider {
     }
 
     /**
-     * Debounced wrapper around notifySyncComplete for use in the getUpdate path.
-     *
-     * Purpose: When a burst of root-doc deltas is received (e.g. initial catch-up),
-     * this fires notifySyncComplete ONCE after the burst settles, ensuring the note
-     * manifest exchange is triggered even when no explicit handshake message was received.
-     *
-     * Debounce window: 3s — long enough to cover typical burst sync, short enough
-     * to not delay manifest exchange perceptibly on slow connections.
-     */
-    private debouncedNotifySyncComplete(): void {
-        if (this.updateSyncTimer) clearTimeout(this.updateSyncTimer);
-        this.updateSyncTimer = setTimeout(() => {
-            this.updateSyncTimer = null;
-            this.notifySyncComplete();
-        }, 3000);
-    }
-
-    /**
      * Broadcasts a discovery probe for a specific content hash.
      */
     public broadcastProbe(hash: string) {
@@ -769,129 +335,40 @@ export class LoroProvider {
         return this.options.source.charAt(0).toUpperCase() + this.options.source.slice(1);
     }
 
-    // --- Note Sync Multiplexing ---
+    // --- Note Sync Multiplexing (LEGACY/DEPRECATED) ---
 
-    /**
-     * Sets up callbacks for sub-document (note) synchronization.
-     * Note sync is bypassed through the main document for granular control over large vaults.
-     */
-    public setNoteSyncCallbacks(
-        onUpdate: (nodeId: string, update: Uint8Array) => void,
-        onPush?: (batches: Array<{nodeId: string, update: Uint8Array}>) => void
-    ) {
-        this.onNoteUpdateCallback = onUpdate;
-        if (onPush) this.onNotePushCallback = onPush;
-    }
-
-    public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
-        this.onNoteRequestCallback = cb;
-    }
-
-    /**
-     * Registers a callback for incoming note manifests from remote peers.
-     * @param cb - Callback receiving the parsed manifest and the sender's peerId.
-     */
-    public setNoteManifestCallback(cb: (manifest: Record<string, { hash: string, frontiers: Uint8Array }>, peerId: string) => void) {
-        this.onNoteManifestCallback = cb;
-    }
-
-    /**
-     * Registers a callback for incoming note snapshot resets.
-     * @param cb - Callback receiving the nodeId, resetHash, and snapshot bytes.
-     */
-    public setNoteResetCallback(
-        cb: (nodeId: string, resetHash: string, snapshot: Uint8Array) => void
-    ) {
-        this.onNoteResetCallback = cb;
-    }
-
-    public setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void) {
-        this.onNoteVVRequestCallback = cb;
-    }
-
-    public setNoteVVResponseCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void) {
-        this.onNoteVVResponseCallback = cb;
-    }
-
-    /**
-     * Broadcasts an incremental update for a specific note.
-     */
-    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
-        if (this.isDestroyed) return;
-        this.sendNoteUpdate({ nodeId, update });
-    }
-
-    /**
-     * Broadcasts a batch of note updates to all peers.
-     */
-    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {
-        if (this.isDestroyed || batches.length === 0) return;
-        this.sendNotePush({ batches });
-    }
-
-    /**
-     * Broadcasts the local note manifest to a specific peer or all peers.
-     * The manifest contains { nodeId, hash, frontiers } for each note,
-     * enabling the receiver to determine which notes need delta sync.
-     *
-     * @param manifest - Map of nodeId to { hash, frontiers }.
-     * @param targetPeerId - Optional. If provided, sends only to this peer.
-     */
-    public broadcastNoteManifest(
-        manifest: Record<string, { hash: string, frontiers: Uint8Array }>,
-        targetPeerId?: string
-    ) {
-        if (this.isDestroyed) return;
-        
-        const entries = Object.entries(manifest).map(([nodeId, meta]) => ({
-            nodeId,
-            hash: meta.hash,
-            frontiers: meta.frontiers,
-        }));
-        const payload = { entries };
-        if (targetPeerId) {
-            this.sendNoteManifest(payload, targetPeerId);
-        } else {
-            this.sendNoteManifest(payload);
-        }
-    }
-
-    /**
-     * Sends a canonical snapshot reset for a specific note to a target peer.
-     * Used to converge frontiers when content is identical but histories differ.
-     *
-     * @param nodeId - The Loro tree node ID of the note.
-     * @param resetHash - The content hash at the time the reset was decided.
-     * @param snapshot - The canonical LoroDoc snapshot bytes.
-     * @param targetPeerId - The peer to send the reset to.
-     */
-    public sendNoteResetTo(
-        nodeId: string, resetHash: string, snapshot: Uint8Array, targetPeerId: string
-    ) {
-        if (this.isDestroyed) return;
-        this.sendNoteReset({
-            nodeId,
-            resetHash,
-            snapshot,
-        }, targetPeerId);
-    }
-
-    /**
-     * Broadcast arbitrary data to all connected peers in the room.
-     * Fulfills the Provider interface expected by ProviderManager.
-     */
-    public broadcast(data: Uint8Array) {
-        if (this.isDestroyed) return;
-        this.sendUpdate(data);
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteSyncCallbacks(onUpdate: any, onPush?: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteRequestCallback(cb: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteResetCallback(cb: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteVVRequestCallback(cb: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteVVResponseCallback(cb: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public broadcastNotePush(batches: any) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteResetTo(nodeId: string, resetHash: string, snapshot: Uint8Array, targetPeerId: string) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public broadcast(data: Uint8Array) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteRequest(nodeId: string, peerId: string) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteSnapshot(payload: any, peerId?: string) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string) {}
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string) {}
 
     /**
      * Clean up all listeners, intervals, and leave the Trystero room.
      */
     public destroy() {
         this.isDestroyed = true;
-        if (this.throttleTimer) clearTimeout(this.throttleTimer);
-        if (this.updateSyncTimer) clearTimeout(this.updateSyncTimer);
         this.unsubs.forEach(unsub => {
             try { unsub(); } catch (e) {}
         });
@@ -902,74 +379,11 @@ export class LoroProvider {
     }
 
     /**
-     * Throttles received update logging to prevent log spam during high-traffic sync sessions.
-     */
-    private throttledLog(bytes: number) {
-        this.logStats.updates++;
-        this.logStats.bytes += bytes;
-        
-        const now = Date.now();
-        if (now - this.lastLogTime > 5000) {
-            this.log(`Received ${this.logStats.updates} updates (${(this.logStats.bytes / 1024).toFixed(2)} KB) in last 5s`);
-            this.logStats = { updates: 0, bytes: 0 };
-            this.lastLogTime = now;
-        }
-    }
-
-    /**
      * Internal debug logger, only outputs if enableDebugLogs is set.
      */
     private log(msg: string) {
         if (this.options.enableDebugLogs) {
             logger.debug(`[LoroProvider] ${msg}`);
-        }
-    }
-
-    private summarizeLoroUpdate(update: Uint8Array): any {
-        if (!update || update.length === 0) return { bytes: 0 };
-        try {
-            const meta = decodeImportBlobMeta(update, false);
-            const tempDoc = new LoroDoc();
-            tempDoc.import(update);
-
-            const summary: any = {
-                mode: meta.mode,
-                bytes: update.length
-            };
-
-            if (meta.mode.includes('snapshot')) {
-                summary.state = tempDoc.toJSON();
-                return summary;
-            }
-
-            const json = tempDoc.exportJsonUpdates();
-            const ops = json.changes.flatMap(c => c.ops.map(op => ({
-                container: op.container,
-                ...op.content
-            })));
-
-            if (ops.length > 0) {
-                summary.ops = ops;
-            } else {
-                // Detailed fallback for empty-looking updates
-                summary.empty = true;
-                summary.peers = json.peers;
-                summary.changeCount = json.changes.length;
-                
-                // If it's a note update, explicitly check the 'text' root container
-                // to see if content exists but just wasn't captured in the JSON delta
-                const textContainer = tempDoc.getText('text');
-                const textVal = textContainer.toString();
-                if (textVal) {
-                    summary.textContent = textVal;
-                } else {
-                    summary.state = tempDoc.toJSON();
-                }
-            }
-
-            return summary;
-        } catch (e) {
-            return { bytes: update.length, error: 'Decode failed', msg: (e as any)?.message };
         }
     }
 }

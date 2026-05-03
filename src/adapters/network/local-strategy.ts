@@ -3,8 +3,9 @@ import { ConnectionStrategy, StrategyId } from '../../core/interfaces/connection
 import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
 import { LoroProvider } from './loro-trystero-provider';
 import { joinRoom as joinLocalRoom } from './trystero-local-strategy';
+import { TrysteroAdapter } from './trystero-adapter';
 import { logger } from '../../utils/logger';
-import { ILoroCore } from '../../core/interfaces';
+import { ILoroCore, INetworkManager } from '../../core/interfaces';
 
 export class LocalStrategy implements ConnectionStrategy {
     id: StrategyId = 'local';
@@ -12,7 +13,9 @@ export class LocalStrategy implements ConnectionStrategy {
 
     private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
+    private networkManager: INetworkManager | null = null;
     public provider: LoroProvider | null = null;
+    private trysteroAdapter: TrysteroAdapter | null = null;
 
     private peerUpdateCallback: ((peers: PeerInfo[]) => void) | null = null;
     private statusCallback: (status: ConnectionStatus) => void = () => { };
@@ -22,12 +25,13 @@ export class LocalStrategy implements ConnectionStrategy {
 
     constructor() {}
 
-    initialize(core: ILoroCore, ephemeral: EphemeralStore): void {
+    initialize(core: ILoroCore, ephemeral: EphemeralStore, networkManager: INetworkManager): void {
         const isNewCore = this.core !== core;
         const coreIdChanged = this.core?.peerIdStr !== core.peerIdStr;
         
         this.core = core;
         this.ephemeral = ephemeral;
+        this.networkManager = networkManager;
         
         if (this.provider && isNewCore && coreIdChanged) {
             logger.info(`[LocalStrategy] LoroCore PeerID changed. Refreshing provider...`);
@@ -56,8 +60,8 @@ export class LocalStrategy implements ConnectionStrategy {
             return;
         }
 
-        if (!this.core || !this.ephemeral) {
-            logger.warn('[LocalStrategy] Cannot connect: core or ephemeral store not initialized.');
+        if (!this.core || !this.ephemeral || !this.networkManager) {
+            logger.warn('[LocalStrategy] Cannot connect: core, ephemeral, or network manager not initialized.');
             return;
         }
 
@@ -102,6 +106,11 @@ export class LocalStrategy implements ConnectionStrategy {
                 });
             }
 
+            // Instantiate and register the multiplexed TrysteroAdapter
+            this.trysteroAdapter = new TrysteroAdapter(this.id, () => trysteroRoom);
+            await this.trysteroAdapter.connect(fullRoomName, settings);
+            this.networkManager.registerAdapter(this.trysteroAdapter);
+
             this.provider = new LoroProvider(
                 this.core,
                 trysteroRoom,
@@ -138,8 +147,12 @@ export class LocalStrategy implements ConnectionStrategy {
         if (this.provider) {
             this.provider.destroy();
             this.provider = null;
-            logger.info('[LocalStrategy] Disconnected');
         }
+        if (this.trysteroAdapter) {
+            this.trysteroAdapter.destroy();
+            this.trysteroAdapter = null;
+        }
+        logger.info('[LocalStrategy] Disconnected');
         this.currentSignalingUrl = undefined;
         this.notifyPeersChanged();
         this.emitStatus('disconnected');

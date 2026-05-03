@@ -2,10 +2,11 @@ import { LoroDoc, EphemeralStore } from 'loro-crdt';
 import { ConnectionStrategy, StrategyId } from '../../core/interfaces/connection-strategy.interface';
 import { PeerInfo, ConnectionStatus } from '../../core/interfaces/p2p-types';
 import { LoroProvider } from './loro-trystero-provider';
+import { TrysteroAdapter } from './trystero-adapter';
 // @ts-ignore
 import { joinRoom, closeAllClients } from 'trystero/mqtt';
 import { logger } from '../../utils/logger';
-import { ILoroCore } from '../../core/interfaces';
+import { ILoroCore, INetworkManager } from '../../core/interfaces';
 
 export class MqttStrategy implements ConnectionStrategy {
     id: StrategyId = 'mqtt';
@@ -13,7 +14,9 @@ export class MqttStrategy implements ConnectionStrategy {
 
     private core: ILoroCore | null = null;
     private ephemeral: EphemeralStore | null = null;
+    private networkManager: INetworkManager | null = null;
     public provider: LoroProvider | null = null;
+    private trysteroAdapter: TrysteroAdapter | null = null;
 
     private peerUpdateCallback: ((peers: PeerInfo[]) => void) | null = null;
     private statusCallback: (status: ConnectionStatus) => void = () => { };
@@ -21,9 +24,10 @@ export class MqttStrategy implements ConnectionStrategy {
 
     constructor() {}
 
-    initialize(core: ILoroCore, ephemeral: EphemeralStore): void {
+    initialize(core: ILoroCore, ephemeral: EphemeralStore, networkManager: INetworkManager): void {
         this.core = core;
         this.ephemeral = ephemeral;
+        this.networkManager = networkManager;
 
         if (this.provider) {
             logger.info(`[MqttStrategy] Refreshing provider with new LoroCore...`);
@@ -41,7 +45,7 @@ export class MqttStrategy implements ConnectionStrategy {
     async connect(roomName: string, settings: any): Promise<void> {
         if (!settings.enableMqttDiscovery) return;
 
-        if (!this.core || !this.ephemeral) throw new Error('MqttStrategy not initialized with core/ephemeral');
+        if (!this.core || !this.ephemeral || !this.networkManager) throw new Error('MqttStrategy not initialized correctly');
         if (this.provider) this.disconnect();
 
         const relayUrls = settings.discoveryServer
@@ -58,7 +62,8 @@ export class MqttStrategy implements ConnectionStrategy {
         this.emitStatus('connecting');
 
         try {
-            const trysteroRoom = joinRoom({
+            // 1. Join the Trystero room
+            const roomConfig = {
                 appId: 'obsidian-p2p-sync',
                 password: password || undefined,
                 ...(relayUrls && relayUrls.length > 0 ? { relayUrls } : {}),
@@ -66,8 +71,16 @@ export class MqttStrategy implements ConnectionStrategy {
                     mqttUsername: mqttCredentials.username,
                     mqttPassword: mqttCredentials.password,
                 } : {}),
-            }, fullRoomName);
+            };
+            const trysteroRoom = joinRoom(roomConfig, fullRoomName);
 
+            // 2. Instantiate and register the multiplexed TrysteroAdapter
+            // We pass a "factory" that returns the already-joined room to ensure they share the transport.
+            this.trysteroAdapter = new TrysteroAdapter(this.id, () => trysteroRoom);
+            await this.trysteroAdapter.connect(fullRoomName, settings);
+            this.networkManager.registerAdapter(this.trysteroAdapter);
+
+            // 3. Keep LoroProvider for legacy root doc sync and presence
             this.provider = new LoroProvider(
                 this.core,
                 trysteroRoom,
@@ -105,8 +118,12 @@ export class MqttStrategy implements ConnectionStrategy {
             // @ts-ignore
             closeAllClients();
             this.provider = null;
-            logger.info('[MqttStrategy] Disconnected');
         }
+        if (this.trysteroAdapter) {
+            this.trysteroAdapter.destroy();
+            this.trysteroAdapter = null;
+        }
+        logger.info('[MqttStrategy] Disconnected');
         this.notifyPeersChanged();
         this.emitStatus('disconnected');
     }

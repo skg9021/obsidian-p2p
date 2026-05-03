@@ -97,10 +97,10 @@ export class P2PBootstrapper {
      */
     constructor(events: Events) {
         this.stateTracker = new SystemStateTracker();
-        this.providerManager = new ProviderManager(events);
+        this.networkManager = new NetworkManager();
+        this.providerManager = new ProviderManager(events, this.networkManager);
         this.providerManager.registerStrategy(new LocalStrategy());
         this.providerManager.registerStrategy(new MqttStrategy());
-        this.networkManager = new NetworkManager();
     }
 
     /**

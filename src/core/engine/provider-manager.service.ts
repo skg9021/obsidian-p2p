@@ -3,7 +3,7 @@ import { logger } from '../../utils/logger';
 import { PeerInfo, ConnectionStatus } from '../interfaces/p2p-types';
 import type { EphemeralStore } from 'loro-crdt';
 import { debounce, Events } from 'obsidian';
-import { IProviderManager, ILoroCore, NoteLocalMeta } from '../interfaces';
+import { IProviderManager, ILoroCore, NoteLocalMeta, INetworkManager } from '../interfaces';
 
 export class ProviderManager implements IProviderManager {
     private strategies: Map<StrategyId, ConnectionStrategy> = new Map();
@@ -35,16 +35,16 @@ export class ProviderManager implements IProviderManager {
     public onSyncComplete: () => void = () => {};
     private currentAggregatedStatus: ConnectionStatus = 'disconnected';
 
-    constructor(private events: Events) { }
+    constructor(private events: Events, private networkManager: INetworkManager) { }
 
     /**
-     * Initialize strategies with the Loro document core.
+     * Initialize strategies with the Loro document core and network manager.
      */
     public setupLoro(core: ILoroCore, ephemeral: EphemeralStore) {
         this.core = core;
         this.ephemeral = ephemeral;
         this.strategies.forEach(strategy => {
-            strategy.initialize(core, ephemeral);
+            strategy.initialize(core, ephemeral, this.networkManager);
         });
     }
 
@@ -93,104 +93,20 @@ export class ProviderManager implements IProviderManager {
     }
 
     private setupNoteSyncCallbacks(strategy: ConnectionStrategy) {
-        if (strategy.provider && typeof strategy.provider.setNoteSyncCallbacks === 'function') {
-            strategy.provider.setNoteSyncCallbacks(
-                (nodeId: string, update: Uint8Array) => {
-                    this.events.trigger('note:remote-update', nodeId, update);
-                },
-                (batches: Array<{nodeId: string, update: Uint8Array}>) => {
-                    this.events.trigger('note:push-received', batches);
-                }
-            );
-        }
-
-        // Setup manifest callback
-        if (strategy.provider && typeof strategy.provider.setNoteManifestCallback === 'function') {
-            strategy.provider.setNoteManifestCallback(
-                (manifest, peerId) => {
-                    this.events.trigger('note:manifest-received', manifest, peerId, strategy.id);
-                }
-            );
-        }
-
-        // Setup request callback
-        if (strategy.provider && typeof strategy.provider.setNoteRequestCallback === 'function') {
-            strategy.provider.setNoteRequestCallback(
-                (nodeId: string, peerId: string) => {
-                    this.events.trigger('note:snapshot-requested', nodeId, peerId, strategy.id);
-                }
-            );
-        }
-
-        // Setup reset callback
-        if (strategy.provider && typeof strategy.provider.setNoteResetCallback === 'function') {
-            strategy.provider.setNoteResetCallback(
-                (nodeId, resetHash, snapshot, peerId) => {
-                    this.events.trigger('note:reset-received', nodeId, resetHash, snapshot, peerId);
-                }
-            );
-        }
-
-        // Setup VV request callback
-        if (strategy.provider && typeof strategy.provider.setNoteVVRequestCallback === 'function') {
-            strategy.provider.setNoteVVRequestCallback(
-                (nodeId, vv, peerId) => {
-                    this.events.trigger('note:vv-req-received', nodeId, vv, peerId, strategy.id);
-                }
-            );
-        }
-
-        // Setup VV response callback
-        if (strategy.provider && typeof strategy.provider.setNoteVVResponseCallback === 'function') {
-            strategy.provider.setNoteVVResponseCallback(
-                (nodeId, update, peerId) => {
-                    this.events.trigger('note:vv-res-received', nodeId, update, peerId, strategy.id);
-                }
-            );
-        }
+        // Legacy: Note sync callbacks are now handled by SyncOrchestrator
     }
 
-    /**
-     * Broadcasts the local note manifest to all connected peers.
-     * Called after the root doc handshake completes.
-     * @param manifest - Map of nodeId → { hash, frontiers }.
-     * @param targetPeerId - Optional. If provided, sends only to this peer.
-     */
-    public broadcastNoteManifest(manifest: Record<string, NoteLocalMeta>, targetPeerId?: string) {
-        this.strategies.forEach(strategy => {
-            if (strategy.isConnected() && strategy.provider?.broadcastNoteManifest) {
-                strategy.provider.broadcastNoteManifest(manifest, targetPeerId);
-            }
-        });
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteRequest(nodeId: string, peerId: string): void {}
 
-    public sendNoteRequest(nodeId: string, peerId: string): void {
-        const strategy = this.findStrategyForPeer(peerId);
-        if (strategy) {
-            strategy.provider.sendNoteRequest(nodeId, peerId);
-        }
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void {}
 
-    public sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void {
-        const strategy = this.findStrategyForPeer(peerId);
-        if (strategy) {
-            strategy.provider.sendNoteSnapshot(nodeId, snapshot, peerId);
-        }
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string) {}
 
-    public sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string) {
-        const strategy = this.findStrategyForPeer(peerId);
-        if (strategy?.provider?.sendNoteVVReq) {
-            strategy.provider.sendNoteVVReq(nodeId, vv, peerId);
-        }
-    }
-
-    public sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string) {
-        const strategy = this.findStrategyForPeer(peerId);
-        if (strategy?.provider?.sendNoteVVRes) {
-            strategy.provider.sendNoteVVRes(nodeId, update, peerId);
-        }
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string) {}
 
     private findStrategyForPeer(peerId: string): ConnectionStrategy | undefined {
         for (const strategy of this.strategies.values()) {
@@ -201,29 +117,20 @@ export class ProviderManager implements IProviderManager {
         return undefined;
     }
 
-    public sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) {
-        this.strategies.forEach(strategy => {
-            if (strategy.isConnected() && strategy.provider?.sendNoteReset) {
-                strategy.provider.sendNoteReset({ nodeId, resetHash, snapshot }, peerId);
-            }
-        });
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) {}
 
-    public setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void) {
-        this.events.on('note:vv-requested', cb);
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void) {}
 
-    public setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void) {
-        this.events.on('note:vv-received', cb);
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void) {}
 
-    public setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void) {
-        this.events.on('note:reset-received', cb);
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void) {}
 
-    public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {
-        this.events.on('note:snapshot-requested', cb);
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void) {}
 
     getStrategy(id: StrategyId): ConnectionStrategy | undefined {
         return this.strategies.get(id);
@@ -264,29 +171,15 @@ export class ProviderManager implements IProviderManager {
         this.strategies.forEach(strategy => strategy.disconnect());
     }
 
-    public broadcast(data: Uint8Array) {
-        this.strategies.forEach(strategy => {
-            if (strategy.isConnected() && strategy.provider) {
-                strategy.provider.broadcast(data);
-            }
-        });
-    }
+    /** @deprecated Root doc sync migrated to SyncOrchestrator. */
+    public broadcast(data: Uint8Array) {}
 
-    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {
-        this.strategies.forEach(strategy => {
-            if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNoteUpdate === 'function') {
-                strategy.provider.broadcastNoteUpdate(nodeId, update);
-            }
-        });
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public broadcastNoteUpdate(nodeId: string, update: Uint8Array) {}
 
-    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {
-        this.strategies.forEach(strategy => {
-            if (strategy.isConnected() && strategy.provider && typeof strategy.provider.broadcastNotePush === 'function') {
-                strategy.provider.broadcastNotePush(batches);
-            }
-        });
-    }
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
+    public broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>) {}
+
 
     destroy() {
         this.strategies.forEach(strategy => strategy.destroy());

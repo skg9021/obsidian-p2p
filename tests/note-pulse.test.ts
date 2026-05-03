@@ -69,8 +69,12 @@ describe('SyncOrchestrator Note Pulse', () => {
         );
         orchestrator.initialize();
         
-        // Wait for initial manifest broadcast and clear it
+        // Let async broadcastManifest start
         await Promise.resolve();
+        // Advance timers to let it finish (GreedyBatcher window)
+        jest.advanceTimersByTime(100);
+        await Promise.resolve();
+        
         mockProviderManager.broadcast.mockClear();
     });
 

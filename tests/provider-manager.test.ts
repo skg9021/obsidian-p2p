@@ -90,10 +90,21 @@ describe('ProviderManager', () => {
     let mqttStrategy: MockStrategy;
     let localStrategy: MockStrategy;
     let mockEvents: Events;
+    let mockNetworkManager: any;
 
     beforeEach(() => {
         mockEvents = new Events();
-        manager = new ProviderManager(mockEvents);
+        mockNetworkManager = {
+            registerAdapter: jest.fn(),
+            broadcast: jest.fn(),
+            send: jest.fn(),
+            onMessage: jest.fn(),
+            onPeerJoin: jest.fn(),
+            onPeerLeave: jest.fn(),
+            getPeers: jest.fn().mockReturnValue([]),
+            destroy: jest.fn()
+        };
+        manager = new ProviderManager(mockEvents, mockNetworkManager);
         mqttStrategy = new MockStrategy('mqtt', 'MQTT Strategy');
         localStrategy = new MockStrategy('local', 'Local Strategy');
 

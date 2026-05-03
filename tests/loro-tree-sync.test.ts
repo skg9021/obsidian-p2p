@@ -134,8 +134,8 @@ describe('LoroTree Synchronization', () => {
         // Wait, ConflictResolver.resolveSemanticConflicts checks if hashes differ.
         
         // Let's force different hashes for the collision test
-        const resultA2 = await createTestLoroService(app);
-        const resultB2 = await createTestLoroService(app);
+        const resultA2 = await createTestLoroService(app, {}, 'vaultA2');
+        const resultB2 = await createTestLoroService(app, {}, 'vaultB2');
         serviceA = resultA2.service;
         coreA = resultA2.core;
         serviceB = resultB2.service;

@@ -181,7 +181,9 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
         // 3. Reconnect (Simulate manifest exchange)
         const getMeta = async (doc: LoroDoc) => ({
             hash: 'some-hash-' + Math.random(), // In reality this is content-based
-            frontiers: encodeFrontiers(doc.frontiers())
+            frontiers: encodeFrontiers(doc.frontiers()),
+            versionVector: doc.version().encode(),
+            lastModified: Date.now()
         });
 
         const metaA = await getMeta(docA);

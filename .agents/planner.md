@@ -10,8 +10,8 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
 
 12. **Select the Task**:
    - Only look for `.code-task.md` files within the identified **Target Phase** directory.
-   - **Check for Pending Review**: Check if any task in the directory has `status: completed` but is still staged in git (not yet committed). If so, STOP and ask the user to finalize the current task first.
-   - **Find Next Task**: Find the first task with `status: pending` (based on numeric prefix order).
+    - **Check for Pending Review**: Check if any task in the directory has `status: review` or if `git status --porcelain` shows any staged changes. If so, STOP and notify the user that a task is currently awaiting review or commit.
+    - **Find Next Task**: Find the first task with `status: pending` (based on numeric prefix order).
    - Read the task content and identify the associated specification file in `specs/`.
 
 

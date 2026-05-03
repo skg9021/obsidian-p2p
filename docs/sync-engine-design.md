@@ -15,7 +15,6 @@ A flat mapping of `TreeID` (string) to metadata objects. This allows $O(1)$ meta
 ```typescript
 {
     - `filename`: string (e.g., "Image.png")
-    - `hash`: string (SHA-256 of content)
     - `type`: "file" | "folder"
     - `peer_id`: string (Creator ID)
     - `lamport`: number (Timestamp)

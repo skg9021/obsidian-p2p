@@ -124,7 +124,7 @@ export class LoroSyncableDocument implements ISyncableDocument {
 
     private isMarkdown(nodeId: string): boolean {
         const meta = this.getMetadata(nodeId);
-        return meta?.path?.toLowerCase().endsWith('.md') ?? true;
+        return meta?.filename?.toLowerCase().endsWith('.md') ?? true;
     }
 
     public async getBinary(nodeId: string): Promise<Uint8Array> {

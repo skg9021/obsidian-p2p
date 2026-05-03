@@ -195,7 +195,7 @@ describe('Slice 3 Integration: SyncOrchestrator Manifest Handshake', () => {
         });
 
         // Trigger local broadcast
-        const localManifest = { 'shared-note': { hash: 'h1', frontiers: new Uint8Array([1]) } };
+        const localManifest = { 'shared-note': { hash: 'h1', frontiers: new Uint8Array([1]), versionVector: new Uint8Array([1]), lastModified: Date.now() } };
         mockNoteBlob.buildManifest.mockResolvedValue(localManifest);
         const localSyncCompleteHandler = mockEvents.on.mock.calls.find((call: any) => call[0] === 'loro:sync-session-complete')[1];
         

@@ -120,10 +120,10 @@ describe('SyncOrchestrator Ghost Buffer', () => {
         // Now manifest arrives
         mockLoro.isNodeMaterialized.mockReturnValue(true); // Now known
         // We must also mock getNoteMeta to return something so processManifestEntry doesn't request a snapshot and skip
-        mockNoteBlob.getNoteMeta.mockResolvedValue({ hash: 'remote', frontiers: new Uint8Array() });
+        mockNoteBlob.getNoteMeta.mockResolvedValue({ hash: 'remote', frontiers: new Uint8Array(), versionVector: new Uint8Array(), lastModified: Date.now() });
         
         const manifest = {
-            [nodeId]: { hash: 'remote', frontiers: new Uint8Array() }
+            [nodeId]: { hash: 'remote', frontiers: new Uint8Array(), versionVector: new Uint8Array(), lastModified: Date.now() }
         };
 
         networkCallback({ type: 'n-manifest', payload: manifest }, 'peer1');

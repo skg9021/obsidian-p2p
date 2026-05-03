@@ -110,11 +110,11 @@ export interface IProviderManager {
     getStrategies(): any[];
     /** Retrieves a specific strategy by ID. */
     getStrategy(id: string): any;
-    /** Broadcasts a root CRDT update to all connected peers across all strategies. */
+    /** @deprecated Root doc sync migrated to SyncOrchestrator via NetworkManager. */
     broadcast(data: Uint8Array): void;
-    /** Broadcasts a specific note's content update to all peers. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     broadcastNoteUpdate(nodeId: string, update: Uint8Array): void;
-    /** Broadcasts a batch of note content updates to all peers. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>): void;
     /** Registers a callback for when the set of active peers changes. */
     onPeersUpdated(cb: (peers: PeerInfo[]) => void): void;
@@ -128,25 +128,23 @@ export interface IProviderManager {
     disconnectAll(): void;
     /** Releases all networking resources. */
     destroy(): void;
-    /** Broadcasts the local note manifest to all peers during handshake. */
-    broadcastNoteManifest(manifest: Record<string, NoteLocalMeta>, targetPeerId?: string): void;
-    /** Requests a full snapshot for a specific note from a peer. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     sendNoteRequest(nodeId: string, peerId: string): void;
-    /** Sends a full note snapshot to a specific peer. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void;
-    /** Sends a VersionVector request for a specific note to a peer. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string): void;
-    /** Responds with a VersionVector-based delta for a specific note. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string): void;
-    /** Sends a full note reset (snapshot) to a specific peer. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string): void;
-    /** Registers a callback for incoming note-specific VV requests. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void): void;
-    /** Registers a callback for incoming note-specific VV responses. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void): void;
-    /** Registers a callback for incoming note resets. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void): void;
-    /** Registers a callback for incoming note data requests. */
+    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
     setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void): void;
 }
 
