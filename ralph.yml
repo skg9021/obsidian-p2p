@@ -17,7 +17,7 @@ hats:
     description: Focuses on a specific phase/spec and selects the next pending task.
     triggers:
     - start
-    - task.resume # Added for centralized resume
+    - work.resume # Delegated resume event (task.resume is reserved by Ralph)
     publishes:
     - task.selected
     system_prompt_file: .agents/planner.md

@@ -4,7 +4,6 @@ dist/
 build/
 .cache/
 .tmp*/
-.ralph*/
 
 # Version control
 .git/
@@ -26,7 +25,7 @@ artifacts/
 *.pdf
 
 # Test coverage
-coverage/
+
 
 # Editor and IDE settings
 .vscode/

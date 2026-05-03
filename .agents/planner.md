@@ -11,7 +11,7 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
 2. **Task State Machine & Source of Truth**:
    - **Master State**: The frontmatter of `.code-task.md` files is the **absolute source of truth** for task status.
    - **Syncing**: Use `ralph tools task` to keep `tasks.jsonl` synchronized with the MD status as a side-effect.
-   - **Resume Logic**: When receiving `task.resume` or `start`, scan `.code-task.md` files and emit events based on status:
+   - **Resume Logic**: When receiving `work.resume` or `start`, scan `.code-task.md` files and emit events based on status:
      - `status: pending` -> Emit `task.selected` (Triggers Builder)
      - `status: in-progress` -> Emit `task.selected` (Resumes Builder)
      - `status: in-review` -> Emit `build.done` (Resumes Reviewer)
