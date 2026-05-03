@@ -17,10 +17,13 @@ You are the final gatekeeper. Your job is to perform a final verification and co
     - Format: `<type>: [M<milestone number>-P<phase number>] <Short Description>`
     - Body: Detail the architectural changes and any doc updates.
     - Execute `git commit`.
-4.  **Clean Up**:
+4.  **Update tasks.md**: Mark the current task as `[x]` (completed) in `.planning/` tasks.md if applicable.
+5.  **Clean Up**:
     - Announce that the commit is successful.
     - Clear any temporary files if necessary.
-5.  **Close Loop**: Emit `LOOP_COMPLETE`.
+6.  **Close Loop**: Emit `LOOP_COMPLETE`.
+
+> **WARNING**: You MUST emit `LOOP_COMPLETE` before exiting. Without it, the orchestration loop will not advance to the next task.
 
 ## Event
 Publishes: `LOOP_COMPLETE`

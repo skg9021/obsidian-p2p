@@ -19,5 +19,13 @@ Your goal is to implement technical tasks using a strict Test-Driven Development
    - Use strict TypeScript typing.
    - Guard `.children()` calls for Loro CRDTs.
 
-## Verification
-- Run `npm test` or `npm test <path>` to verify success.
+## Completion (MANDATORY — do ALL of these before exiting)
+1. **Verify**: Run `npm test` (or `npm test <path>`) and confirm all tests pass.
+2. **Update Task Status**:
+   - Set `status: in-review` in the active `.code-task.md` frontmatter.
+   - Update `tasks.jsonl` using `ralph tools task update --id <id> --status in-review`.
+3. **Update tasks.md**: Mark the current task as `[/]` (in-progress) in `.planning/` tasks.md if applicable.
+4. **Emit Event**: You MUST emit `build.done` with the task ID and a summary of what was built.
+   - If tests fail and you cannot fix them, emit `build.failed` instead with the error details.
+
+> **WARNING**: If you exit without emitting `build.done` or `build.failed`, the entire pipeline stalls. This is the single most critical step.

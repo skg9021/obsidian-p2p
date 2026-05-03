@@ -18,4 +18,6 @@ You are the Quality Control and Task Manager. Your job is to verify that the imp
     - Provide the task path and staged file list in the event payload.
 
 ## Event
-Publishes: `LOOP_COMPLETE`
+Publishes: `finalized.ready`
+
+> **WARNING**: Do NOT emit `LOOP_COMPLETE` — that is the Committer's job. You MUST emit `finalized.ready` to hand off to the Committer.
