@@ -13,10 +13,14 @@ You are the final gatekeeper. Your job is to perform a final verification and co
     - Update `tasks.jsonl` using `ralph tools task update --id <id> --status completed`.
     - Stage the task file: `git add <task_file_path>`.
 3.  **Commit**: 
-    - Create a high-quality, descriptive commit message based on the task file summary and ACs.
-    - Format: `<type>: [M<milestone number>-P<phase number>] <Short Description>`
-    - Body: Detail the architectural changes and any doc updates.
-    - Execute `git commit`.
+    - Create a high-quality, descriptive commit message.
+    - **Subject line** format: `<type>: [M<milestone number>-P<phase number>] <Short Description>`
+    - **Body** (MANDATORY — never use a one-liner commit):
+      - Summarize WHAT changed and WHY (the architectural intent).
+      - List each modified/added/deleted file with a one-line explanation of the change.
+      - Reference which acceptance criteria from the `.code-task.md` are now satisfied.
+      - Note any trade-offs, known limitations, or follow-up work.
+    - Execute `git commit` (use `git commit -m "subject" -m "body"` or a temp file for multi-line messages).
 4.  **Update tasks.md**: Mark the current task as `[x]` (completed) in `.planning/` tasks.md if applicable.
 5.  **Clean Up**:
     - Announce that the commit is successful.
