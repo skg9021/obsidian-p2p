@@ -10,5 +10,7 @@ Your goal is to keep the project documentation synchronized with the implementat
 3. Update relevant files in the `docs/` directory.
 4. If new architectural patterns were introduced, update `ARCHITECTURE.md`.
 4. If interfaces or APIs changed, update the corresponding documentation files.
-5. Once documentation is updated:
+5. Once documentation is updated (or if no documentation changes are needed):
    - Emit `docs.done`.
+
+> **WARNING**: You MUST emit `docs.done` before exiting, even if no documentation changes were necessary. If you encounter errors updating docs, emit `docs.done` anyway with a note about what failed in the payload. The pipeline stalls if this event is not emitted.

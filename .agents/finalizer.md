@@ -20,4 +20,4 @@ You are the Quality Control and Task Manager. Your job is to verify that the imp
 ## Event
 Publishes: `finalized.ready`
 
-> **WARNING**: Do NOT emit `LOOP_COMPLETE` — that is the Committer's job. You MUST emit `finalized.ready` to hand off to the Committer.
+> **WARNING**: Do NOT emit `LOOP_COMPLETE` — that is the Committer's job. You MUST emit `finalized.ready` before exiting, even if some acceptance criteria couldn't be verified. Include any concerns in the event payload so the Committer can make the final call. The pipeline stalls if this event is not emitted.
