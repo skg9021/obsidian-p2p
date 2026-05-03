@@ -19,8 +19,15 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
      - `status: staging` -> Emit `docs.done` (Resumes Finalizer)
      - `status: committing` -> Emit `finalized.ready` (Resumes Committer)
      - `status: completed` -> Ignore, move to next task.
+     - `status: blocked` -> Skip and log a warning. Do NOT attempt to re-run blocked tasks. Report them in the event payload.
 
-3. **Select the Task**:
+3. **Handle `build.failed` (Retry-Once-Then-Halt)**:
+   - When triggered by `build.failed`, locate the failing task's `.code-task.md`.
+   - Check the frontmatter for a `retry_count` field.
+   - **If `retry_count` is absent or 0**: Set `retry_count: 1` in frontmatter. Re-emit `task.selected` with the failure details from the `build.failed` payload so the Builder can attempt a different approach.
+   - **If `retry_count` is 1 (already retried once)**: Set `status: blocked` in frontmatter. Update `tasks.jsonl`. Emit `LOOP_COMPLETE` with a summary of the failure. The human must intervene.
+
+4. **Select the Task**:
    - Only look for `.code-task.md` files within the identified **Target Phase** directory.
    - If `git status --porcelain` shows staged changes, check if they belong to the current task.
    - Iterate over tasks by numeric prefix order to find the active task:
@@ -28,7 +35,12 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
      - Otherwise, select the first task with `status: pending`.
    - Read the selected task content and identify the associated specification file in `specs/`.
 
-4. **Context Bootstrapping & Emitting Event**:
+5. **All Tasks Done**:
+   - If ALL tasks in the target directory are `completed` or `blocked`, emit `LOOP_COMPLETE`.
+   - Include a summary of completed vs blocked tasks in the payload.
+   - Do NOT spin or re-scan — exit cleanly.
+
+6. **Context Bootstrapping & Emitting Event**:
    - Verify all necessary tools (e.g., `tdd`) are available.
    - Summarize the task requirements and the architectural context from the spec.
    - Emit the correct resume event based on the status table in step 2.
@@ -38,3 +50,4 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
 - **Timestamps**: Use human-readable local time (e.g., `2026-05-04 01:39:22`) for all manual file updates. Use `date "+%Y-%m-%d %H:%M:%S"` to get the format.
 - Do NOT jump to other milestones or phases unless explicitly directed by `PROMPT.md`.
 - Ensure the `Builder` has all the information needed to start the TDD loop.
+
