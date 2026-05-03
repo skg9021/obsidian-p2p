@@ -68,15 +68,15 @@ Implement the single `makeAction('sync')` channel in `TrysteroAdapter`. Update `
 ---
 
 ## Slice 4: Migrate Updates & Cursors to Multiplexed Channel
-Status: Todo
+Status: Done
 
 ### What to build
 Expand the `SyncMessage` protocol and the `SyncOrchestrator` demultiplexer to route the remaining data types: Loro document updates, cursor movements, and awareness states. 
 
 ### Acceptance criteria
-- [ ] `SyncMessage` types extended for updates, cursors, and awareness.
-- [ ] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
-- [ ] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
+- [x] `SyncMessage` types extended for updates, cursors, and awareness.
+- [x] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
+- [x] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
 
 ### User Stories Covered
 - User Story 3: P2P protocol messages multiplexed over single channel.

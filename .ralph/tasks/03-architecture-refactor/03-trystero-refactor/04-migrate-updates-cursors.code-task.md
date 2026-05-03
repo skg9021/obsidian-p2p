@@ -1,8 +1,8 @@
 ---
-status: in-review
+status: closed
 created: 2026-05-02
-started: null
-completed: null
+started: 2026-05-03 03:41:52
+completed: 2026-05-04 01:58:13
 ---
 # Task: Migrate Updates & Cursors to Multiplexed Channel
 
@@ -16,10 +16,10 @@ Expand the `SyncMessage` protocol and the `SyncOrchestrator` demultiplexer to ro
 - Ensure all calls to `NetworkManager.send` or `NetworkManager.broadcast` use the new `SyncMessage` structure.
 
 ## Acceptance Criteria
-- [ ] `SyncMessage` types extended for updates, cursors, and awareness.
-- [ ] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
-- [ ] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
-- [ ] `npm test` passes for the affected module.
+- [x] `SyncMessage` types extended for updates, cursors, and awareness.
+- [x] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
+- [x] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
+- [x] `npm test` passes for the affected module.
 
 ## Metadata
 - **Milestone**: 3

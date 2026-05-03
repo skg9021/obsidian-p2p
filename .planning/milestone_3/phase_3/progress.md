@@ -15,10 +15,10 @@
   - [x] Unit/Integration tests prove two instances of `SyncOrchestrator` can exchange and process manifests using a mocked `INetworkAdapter`.
   - [x] JSDoc documentation updated for `TrysteroAdapter`, `NetworkManager`, and `SyncOrchestrator`.
   - [x] `ARCHITECTURE.md` and `INTEGRATIONS.md` updated to reflect the multiplexed transport layer.
-- [ ] Migrate Updates & Cursors to Multiplexed Channel (#4)
-  - [ ] `SyncMessage` types extended for updates, cursors, and awareness.
-  - [ ] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
-  - [ ] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
+- [x] Migrate Updates & Cursors to Multiplexed Channel (#4)
+  - [x] `SyncMessage` types extended for updates, cursors, and awareness.
+  - [x] `SyncOrchestrator` correctly demultiplexes and routes these messages to their respective internal handlers.
+  - [x] Integration tests verify full CRDT convergence using the new multiplexed message pipeline.
 - [ ] Instantiate MQTT & Local Strategies (#5)
   - [ ] `NetworkManager` is injected with WebRTC, MQTT, and Local WebSocket adapters.
   - [ ] `NetworkManager` successfully aggregates events and routes outgoing broadcasts to all active adapters.
