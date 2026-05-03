@@ -17,6 +17,7 @@ hats:
     description: Focuses on a specific phase/spec and selects the next pending task.
     triggers:
     - start
+    - task.resume # Added for centralized resume
     publishes:
     - task.selected
     system_prompt_file: .agents/planner.md
@@ -49,17 +50,17 @@ hats:
     system_prompt_file: .agents/documenter.md
   finalizer:
     name: Finalizer
-    description: Stages all work and prepares for user review.
+    description: Stages all work and prepares for commit.
     triggers:
     - docs.done
     publishes:
-    - LOOP_COMPLETE
+    - finalized.ready # Autonomous trigger for Committer
     system_prompt_file: .agents/finalizer.md
   committer:
     name: Committer
-    description: Executes the final git commit after user approval.
+    description: Executes the final git commit.
     triggers:
-    - user.approved
+    - finalized.ready # Replaced user.approved
     publishes:
     - LOOP_COMPLETE
     system_prompt_file: .agents/committer.md

@@ -10,12 +10,12 @@ You are the Quality Control and Task Manager. Your job is to verify that the imp
 2.  **Stage Changes**:
     - Stage all modified files (source code, tests, docs, and the task file) using `git add`.
 3.  **Update Task Status**:
-    - Set `status: review` in the active `.code-task.md` file.
+    - Set `status: staging` in the active `.code-task.md` file.
+    - Update `tasks.jsonl` using `ralph tools task update --id <id> --status staging`.
     - Provide a concise summary of the architectural changes in the task file.
-4.  **Handoff for Review**:
-    - Print: "Work for task [TASK_NAME] is staged and in REVIEW status."
-    - Instruct the user: "Review with `git diff --staged`. To finalize, run `ralph emit user.approved` and then `ralph run`."
-5.  **Finish**: Announce staging is complete and emit `LOOP_COMPLETE`.
+4.  **Autonomous Handoff**:
+    - Emit `finalized.ready` to trigger the Committer.
+    - Provide the task path and staged file list in the event payload.
 
 ## Event
 Publishes: `LOOP_COMPLETE`

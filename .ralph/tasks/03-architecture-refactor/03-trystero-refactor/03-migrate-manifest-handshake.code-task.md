@@ -1,5 +1,5 @@
 ---
-status: review
+status: done
 created: 2026-05-02
 started: 2026-05-02
 completed: 2026-05-02

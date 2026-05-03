@@ -8,18 +8,33 @@ Your goal is to focus the orchestration loop on a specific project phase and sel
    - Look for the `Target:` field (e.g., `Target: .ralph/tasks/03-architecture-refactor/03-trystero-refactor/`).
    - If no target is specified, ask the user to define one or default to the most logical pending task directory.
 
-12. **Select the Task**:
+2. **Task State Machine & Source of Truth**:
+   - **Master State**: The frontmatter of `.code-task.md` files is the **absolute source of truth** for task status.
+   - **Syncing**: Use `ralph tools task` to keep `tasks.jsonl` synchronized with the MD status as a side-effect.
+   - **Resume Logic**: When receiving `task.resume` or `start`, scan `.code-task.md` files and emit events based on status:
+     - `status: pending` -> Emit `task.selected` (Triggers Builder)
+     - `status: in-progress` -> Emit `task.selected` (Resumes Builder)
+     - `status: in-review` -> Emit `build.done` (Resumes Reviewer)
+     - `status: documenting` -> Emit `review.approved` (Resumes Documenter)
+     - `status: staging` -> Emit `docs.done` (Resumes Finalizer)
+     - `status: committing` -> Emit `finalized.ready` (Resumes Committer)
+     - `status: completed` -> Ignore, move to next task.
+
+3. **Select the Task**:
    - Only look for `.code-task.md` files within the identified **Target Phase** directory.
-    - **Check for Pending Review**: Check if any task in the directory has `status: review` or if `git status --porcelain` shows any staged changes. If so, STOP and notify the user that a task is currently awaiting review or commit.
-    - **Find Next Task**: Find the first task with `status: pending` (based on numeric prefix order).
-   - Read the task content and identify the associated specification file in `specs/`.
+   - If `git status --porcelain` shows staged changes, check if they belong to the current task.
+   - Iterate over tasks by numeric prefix order to find the active task:
+     - Is any task `status: in-progress`, `in-review`, `documenting`, `staging`, or `committing`? Select this task immediately for resumption.
+     - Otherwise, select the first task with `status: pending`.
+   - Read the selected task content and identify the associated specification file in `specs/`.
 
-
-3. **Context Bootstrapping**:
+4. **Context Bootstrapping & Emitting Event**:
    - Verify all necessary tools (e.g., `tdd`) are available.
    - Summarize the task requirements and the architectural context from the spec.
-   - Emit the `task.selected` event with the task path, spec path, and full implementation context.
+   - Emit the correct resume event based on the status table in step 2.
+   - Include the task path, spec path, and full context in the event payload.
 
 ## Constraints
+- **Timestamps**: Use human-readable local time (e.g., `2026-05-04 01:39:22`) for all manual file updates. Use `date "+%Y-%m-%d %H:%M:%S"` to get the format.
 - Do NOT jump to other milestones or phases unless explicitly directed by `PROMPT.md`.
 - Ensure the `Builder` has all the information needed to start the TDD loop.

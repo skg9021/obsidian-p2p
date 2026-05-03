@@ -1,5 +1,5 @@
 ---
-status: pending
+status: in-progress
 created: 2026-05-02
 started: null
 completed: null
