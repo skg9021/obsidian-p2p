@@ -229,12 +229,11 @@ export class VaultReconciler {
                 case 'delete':
                     const nodeIdToDelete = this.treeIndex.getIDByPath(event.path);
                     if (nodeIdToDelete) {
-                        // RECURSIVE PRUNING: Cleanup all descendants from registries
+                        // RECURSIVE PRUNING: Cleanup all descendants from registries, cache, and mappings
                         await this.recursivelyCleanupMapping(nodeIdToDelete);
                         
+                        // Delete the root node itself from CRDT
                         this.doc.deleteNode(nodeIdToDelete);
-                        this.doc.deleteMetadata(nodeIdToDelete);
-                        this.treeIndex.deleteCache(event.path);
                     }
                     break;
 
@@ -399,12 +398,9 @@ export class VaultReconciler {
                 await this.fs.delete(path);
             }
 
-            // Success - clean up the mapping and any errors
+            // Success - clean up the mapping, registry, and any errors
             // RECURSIVE PRUNING: Cleanup descendants if this is a folder
             await this.recursivelyCleanupMapping(nodeId);
-            
-            this.treeIndex.deleteCache(path);
-            this.state.deleteCachedMetadata(path);
             this.state.clearError(nodeId);
         } catch (err) {
             // Silent Retry Strategy: Mark as error and wait for the next safety scan
@@ -524,35 +520,39 @@ export class VaultReconciler {
      * of deleted folders.
      */
     private async recursivelyCleanupMapping(nodeId: string): Promise<void> {
-        const children = this.doc.getChildren(nodeId);
-        for (const childId of children) {
-            await this.recursivelyCleanupMapping(childId);
-        }
-
-        // 1. Remove mapping from memory (id -> path, path -> id)
         const allMappings = await this.mappingStorage.getAllMappings();
-        let path: string | undefined;
-        for (const [p, id] of allMappings.entries()) {
+        
+        // 1. Find the root path for this nodeId
+        let rootPath: string | undefined;
+        for (const [path, id] of allMappings.entries()) {
             if (id === nodeId) {
-                path = p;
+                rootPath = path;
                 break;
             }
         }
-        
-        if (path) {
-            this.treeIndex.deleteCache(path);
-            this.state.deleteCachedMetadata(path);
-        }
-        // mapping is also deleted from IMappingStorage inside treeIndex.deleteCache(path)
 
-        // 2. Remove hash-to-node mapping if applicable
-        const meta = this.doc.getMetadata(nodeId);
-        if (meta?.hash) {
-            (this.state as any).untrackHash?.(meta.hash, nodeId);
+        if (!rootPath) return;
+
+        // 2. Identify all paths that are either the node itself or its descendants
+        const targets: { path: string, id: string }[] = [];
+        for (const [path, id] of allMappings.entries()) {
+            if (path === rootPath || path.startsWith(rootPath + '/')) {
+                targets.push({ path, id });
+            }
         }
 
-        // 3. Remove metadata from Loro (VaultRegistry Map)
-        this.doc.deleteMetadata(nodeId);
+        // 3. Cleanup all identified targets
+        for (const target of targets) {
+            // Delete from registry metadata
+            await this.doc.deleteMetadata(target.id);
+            
+            // Delete from path mapping cache
+            this.treeIndex.deleteCache(target.path);
+            
+            // Delete from state (handles both memory and persistent storage)
+            this.state.deleteCachedMetadata(target.path);
+            this.state.deleteByPath(target.path);
+        }
     }
 
 

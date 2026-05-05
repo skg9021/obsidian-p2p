@@ -1,33 +1,3 @@
-// Mock strategy files entirely to avoid trystero dependency issues in Jest
-jest.mock('../src/adapters/network/local-strategy', () => ({
-    LocalStrategy: class { 
-        id = 'local'; 
-        initialize() {} 
-        connect() {} 
-        disconnect() {} 
-        destroy() {} 
-        isConnected() { return false; } 
-        getPeers() { return []; } 
-        onPeerUpdate() {} 
-        onStatusChanged() {} 
-        getUnderlyingProvider() { return null; } 
-    }
-}));
-jest.mock('../src/adapters/network/mqtt-strategy', () => ({
-    MqttStrategy: class { 
-        id = 'mqtt'; 
-        initialize() {} 
-        connect() {} 
-        disconnect() {} 
-        destroy() {} 
-        isConnected() { return false; } 
-        getPeers() { return []; } 
-        onPeerUpdate() {} 
-        onStatusChanged() {} 
-        getUnderlyingProvider() { return null; } 
-    }
-}));
-
 // Mock obsidian
 jest.mock('obsidian', () => ({
     App: jest.fn().mockImplementation(() => ({
@@ -134,6 +104,9 @@ describe('LoroTree Synchronization', () => {
         // Wait, ConflictResolver.resolveSemanticConflicts checks if hashes differ.
         
         // Let's force different hashes for the collision test
+        if (serviceA) await serviceA.destroy();
+        if (serviceB) await serviceB.destroy();
+
         const resultA2 = await createTestLoroService(app, {}, 'vaultA2');
         const resultB2 = await createTestLoroService(app, {}, 'vaultB2');
         serviceA = resultA2.service;

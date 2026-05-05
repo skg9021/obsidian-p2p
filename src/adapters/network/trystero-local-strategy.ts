@@ -1,9 +1,7 @@
 import { P2PSettings } from '../../settings';
 import { logger } from '../../utils/logger';
 // @ts-ignore
-import strategy from 'trystero/src/strategy.js';
-// @ts-ignore
-import { selfId } from 'trystero/src/utils.js';
+import { createStrategy as strategy, selfId } from '@trystero-p2p/core';
 
 export { selfId };
 
@@ -17,10 +15,10 @@ interface SignalMessage {
 
 export const joinRoom = strategy({
     // 1. Initialize connection to the signaling server
-    init: (config: { appId: string, settings: P2PSettings }) => {
+    init: (config: { appId: string, settings: P2PSettings, password?: string, clientUrl?: string }) => {
         return new Promise((resolve, reject) => {
-            const { settings } = config;
-            const url = (config as any).clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 8080}`;
+            const { settings, clientUrl, password } = config;
+            const url = clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 8080}`;
             logger.info(`[Trystero Local] Connecting to ${url}`);
 
             const messageQueue: any[] = [];
@@ -167,7 +165,7 @@ export const joinRoom = strategy({
     },
 
     // 2. Subscribe to topics (root room topic and our own topic)
-    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, signalPeer: (targetTopic: string, signalData: any) => void) => void) => {
+    subscribe: (ws: WebSocket, rootTopic: string, selfTopic: string, onMessage: (topic: string, data: any, signalPeer: (targetTopic: string, signalData: any) => void) => void, getOffers: (n: number) => Promise<any[]>) => {
 
         logger.debug(`[Trystero Local] Subscribing to topics: ${rootTopic}, ${selfTopic}`);
         // Send subscribe message
@@ -247,29 +245,5 @@ export const joinRoom = strategy({
             sender: selfId,
             data: { peerId: selfId }
         }));
-    },
-
-    // 4. Publish message (Signaling) - WAS MISSING
-    // 4. Publish message (Signaling)
-    publish: (ws: WebSocket, topic: string, data: any) => {
-        if (ws.readyState === 1) { // 1=OPEN
-            // Handle binary data for JSON relay
-            let finalData = data;
-            if (data instanceof Uint8Array) {
-                finalData = { __bin: true, data: Array.from(data) };
-            }
-
-            ws.send(JSON.stringify({
-                type: 'publish',
-                topic: topic,
-                sender: selfId, // Include our selfId so receiver knows who sent it
-                data: finalData
-            }));
-        }
-    },
-
-    // 5. Leave room
-    leave: (ws: WebSocket) => {
-        ws.close();
     }
 });

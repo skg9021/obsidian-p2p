@@ -3,7 +3,7 @@ import { LANDiscoveryService, DiscoveryPeerInfo } from './lan-discovery.service'
 import { logger } from '../../utils/logger';
 import P2PSyncPlugin from '../../main';
 import { LoroService } from '../../core/engine/loro.service';
-import { ProviderManager } from '../../core/engine/provider-manager.service';
+import { INetworkManager } from '../../core/interfaces/network';
 
 /**
  * Handles the leader election for the local network strategy to determine
@@ -20,7 +20,7 @@ export class LocalNetworkHostElectionService {
     constructor(
         private plugin: P2PSyncPlugin, 
         private loro: LoroService,
-        private providerManager: ProviderManager
+        private networkManager: INetworkManager
     ) {
         this.app = plugin.app;
         this.settings = plugin.settings;
@@ -105,7 +105,7 @@ export class LocalNetworkHostElectionService {
 
         try {
             // Ensure no stale local connections before promoting
-            this.providerManager.disconnectStrategy('local');
+            this.networkManager.getAdapter('local')?.disconnect();
             
             const targetPort = this.settings.localSyncPort || 3030;
             const ips = await this.plugin.localServer.getLocalIPs();
@@ -125,7 +125,7 @@ export class LocalNetworkHostElectionService {
             });
 
             this.loro.setLocalNetworkMetadata(ips, true, targetPort);
-            await this.providerManager.connectStrategy('local', roomName, this.settings);
+            await this.networkManager.getAdapter('local')?.connect(roomName, this.settings);
 
         } catch (e) {
             logger.error('Failed to promote to Host', e);
@@ -143,8 +143,8 @@ export class LocalNetworkHostElectionService {
     }
 
     public async connectLocalClient(url: string, roomName: string) {
-        // Simple manual connect via ProviderManager
-        await this.providerManager.connectStrategy('local', roomName, this.settings);
+        // Simple manual connect via NetworkManager
+        await this.networkManager.getAdapter('local')?.connect(roomName, this.settings);
     }
 
     private async handleDiscoveredHost(host: DiscoveryPeerInfo) {
@@ -169,7 +169,7 @@ export class LocalNetworkHostElectionService {
                 this.loro.setLocalNetworkMetadata([], false);
 
                 const roomName = this.settings.secretKey || 'default-room';
-                this.providerManager.disconnectStrategy('local');
+                this.networkManager.getAdapter('local')?.disconnect();
                 this.connectToDiscoveredHost(host, roomName);
             }
         } else if (!this.leaderElectionTimeout) {
@@ -177,7 +177,7 @@ export class LocalNetworkHostElectionService {
             if (this.settings.discoveredLocalAddress !== url) {
                 logger.info(`[LeaderElection] New Host discovered via UDP: ${url}. Switching...`);
                 const roomName = this.settings.secretKey || 'default-room';
-                this.providerManager.disconnectStrategy('local');
+                this.networkManager.getAdapter('local')?.disconnect();
                 this.connectToDiscoveredHost(host, roomName);
             }
         }
@@ -189,7 +189,7 @@ export class LocalNetworkHostElectionService {
         const hostUrl = `ws://${host.ip}:${host.port}`;
         if (!this.isLocalHost && this.settings.discoveredLocalAddress === hostUrl) {
             logger.info(`Host ${host.name} lost UDP heartbeat.`);
-            this.providerManager.disconnectStrategy('local');
+            this.networkManager.getAdapter('local')?.disconnect();
             this.startElection();
         }
     }

@@ -100,55 +100,6 @@ export interface IDocRepository {
 }
 
 /**
- * IProviderManager: Orchestrates multiple P2P network strategies (e.g. Local, MQTT).
- * Manages peer discovery, connection state, and broadcasting.
- */
-export interface IProviderManager {
-    /** Connects the Loro CRDT core and ephemeral store to the provider system. */
-    setupLoro(core: ILoroCore, ephemeral: EphemeralStore): void;
-    /** Returns all registered network strategies. */
-    getStrategies(): any[];
-    /** Retrieves a specific strategy by ID. */
-    getStrategy(id: string): any;
-    /** @deprecated Root doc sync migrated to SyncOrchestrator via NetworkManager. */
-    broadcast(data: Uint8Array): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    broadcastNoteUpdate(nodeId: string, update: Uint8Array): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    broadcastNotePush(batches: Array<{nodeId: string, update: Uint8Array}>): void;
-    /** Registers a callback for when the set of active peers changes. */
-    onPeersUpdated(cb: (peers: PeerInfo[]) => void): void;
-    /** Returns the current list of discovered peers. */
-    getPeers(): PeerInfo[];
-    /** Returns the network strategy and peer info associated with a specific Loro PeerID. */
-    getPeerProvider(loroId: string): { strategyId: string, peer: PeerInfo } | null;
-    /** Connects all registered strategies to the specified room/network. */
-    connectAll(roomName: string, settings: any): Promise<void>;
-    /** Disconnects all network strategies. */
-    disconnectAll(): void;
-    /** Releases all networking resources. */
-    destroy(): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    sendNoteRequest(nodeId: string, peerId: string): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    sendNoteSnapshot(nodeId: string, snapshot: Uint8Array, peerId: string): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    sendNoteVVReq(nodeId: string, vv: Uint8Array, peerId: string): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    sendNoteVVRes(nodeId: string, update: Uint8Array, peerId: string): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    sendNoteReset(nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    setNoteVVRequestCallback(cb: (nodeId: string, vv: Uint8Array, peerId: string) => void): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    setNoteVVResponseCallback(cb: (nodeId: string, update: Uint8Array, peerId: string) => void): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    setNoteResetCallback(cb: (nodeId: string, resetHash: string, snapshot: Uint8Array, peerId: string) => void): void;
-    /** @deprecated Migrated to SyncOrchestrator via NetworkManager. */
-    setNoteRequestCallback(cb: (nodeId: string, peerId: string) => void): void;
-}
-
-/**
  * ILoroCore: The central WASM-backed Loro CRDT document manager.
  * Handles structural tree state and ephemeral presence data.
  */

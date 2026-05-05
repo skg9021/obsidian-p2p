@@ -54,8 +54,8 @@ describe('LeaderElectionService', () => {
 
     it('should become leader if it has the lowest peer ID', () => {
         mockProviderManager.getPeers.mockReturnValue([
-            { id: '200' },
-            { id: '300' }
+            { peerId: '200', adapterId: 'adapter1' },
+            { peerId: '300', adapterId: 'adapter1' }
         ]);
         
         service = new LeaderElectionService(mockLoroService as any, mockProviderManager as any, mockEvents as any);
@@ -66,8 +66,8 @@ describe('LeaderElectionService', () => {
 
     it('should NOT be leader if another peer has a lower peer ID', () => {
         mockProviderManager.getPeers.mockReturnValue([
-            { id: '050' },
-            { id: '200' }
+            { peerId: '050', adapterId: 'adapter1' },
+            { peerId: '200', adapterId: 'adapter1' }
         ]);
         
         service = new LeaderElectionService(mockLoroService as any, mockProviderManager as any, mockEvents as any);
@@ -80,7 +80,7 @@ describe('LeaderElectionService', () => {
         const listener = jest.fn();
         
         // Initial state: Peer 050 is leader, we are not
-        mockProviderManager.getPeers.mockReturnValue([{ id: '050' }]);
+        mockProviderManager.getPeers.mockReturnValue([{ peerId: '050', adapterId: 'adapter1' }]);
         
         service = new LeaderElectionService(mockLoroService as any, mockProviderManager as any, mockEvents as any);
         service.onLeaderChange(listener);

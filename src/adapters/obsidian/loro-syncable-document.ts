@@ -53,14 +53,14 @@ export class LoroSyncableDocument implements ISyncableDocument {
     public moveNode(nodeId: string, parentId?: string): void {
         const node = this.core.tree.getNodeByID(nodeId as any);
         const parent = parentId ? this.core.tree.getNodeByID(parentId as any) : undefined;
-        if (node) {
+        if (node && !node.isDeleted()) {
             this.core.tree.move(node.id, parent?.id || undefined);
         }
     }
 
     public deleteNode(nodeId: string): void {
         const node = this.core.tree.getNodeByID(nodeId as any);
-        if (node) {
+        if (node && !node.isDeleted()) {
             this.core.tree.delete(node.id);
         }
     }
@@ -145,14 +145,18 @@ export class LoroSyncableDocument implements ISyncableDocument {
 
     public getRoots(): string[] {
         const roots = (this.core.tree as any).roots() || [];
-        return roots.map((n: LoroTreeNode) => LoroCore.stringifyID(n.id));
+        return roots
+            .filter((n: LoroTreeNode) => !n.isDeleted())
+            .map((n: LoroTreeNode) => LoroCore.stringifyID(n.id));
     }
 
     public getChildren(nodeId: string): string[] {
         const node = this.core.tree.getNodeByID(nodeId as any);
-        if (!node) return [];
+        if (!node || node.isDeleted()) return [];
         const children = (node as any).children ? (node.children() || []) : [];
-        return children.map((n: LoroTreeNode) => LoroCore.stringifyID(n.id));
+        return children
+            .filter((n: LoroTreeNode) => !n.isDeleted())
+            .map((n: LoroTreeNode) => LoroCore.stringifyID(n.id));
     }
 
     public getParent(nodeId: string): string | undefined {

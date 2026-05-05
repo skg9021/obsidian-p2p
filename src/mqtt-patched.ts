@@ -12,14 +12,12 @@
 import mqtt, { MqttClient, IClientOptions } from 'mqtt';
 import { logger } from './utils/logger';
 // @ts-ignore — no types for trystero internals
-import strategy from 'trystero/src/strategy.js';
-// @ts-ignore — no types for trystero internals
-import { getRelays, selfId, toJson } from 'trystero/src/utils.js';
+import { createStrategy as strategy, getRelays, selfId, toJson } from '@trystero-p2p/core';
 
 // ─── Types ───────────────────────────────────────────────────
 
 interface MqttConfig {
-    appId?: string;
+    appId: string;
     password?: string;
     relayUrls?: string[];
     mqttUsername?: string;
@@ -129,14 +127,17 @@ const createStrategy = () => strategy({
         client: MqttClient,
         rootTopic: string,
         selfTopic: string,
-        onMessage: (topic: string, data: string, publish: MqttClient['publish']) => void
+        onMessage: (topic: string, data: string, signalPeer: (targetTopic: string, data: string) => void) => void,
+        getOffers: (n: number) => Promise<any[]>
     ): (() => void) => {
         const clientId = getClientId(client);
 
         msgHandlers[clientId][rootTopic] = msgHandlers[clientId][selfTopic] = (
             topic: string,
             data: string
-        ) => onMessage(topic, data, client.publish.bind(client));
+        ) => onMessage(topic, data, (targetTopic, signalData) => {
+            client.publish(targetTopic, signalData);
+        });
 
         client.subscribe(rootTopic);
         client.subscribe(selfTopic);
@@ -210,7 +211,7 @@ const resetStrategy = () => {
 export const getRelaySockets = (): Record<string, unknown> => ({ ...sockets });
 
 // @ts-ignore — no types for trystero internals
-export { selfId } from 'trystero/src/utils.js';
+export { selfId };
 
 export const defaultRelayUrls: string[] = [
     'test.mosquitto.org:8081/mqtt',

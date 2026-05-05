@@ -45,28 +45,47 @@ export class TrysteroAdapter implements INetworkAdapter {
      * @param roomName The unique room identifier to join.
      * @param settings User settings containing credentials and transport config.
      */
+    /**
+     * Helper to verify if the adapter is in a healthy, connected state.
+     */
+    private isConnected(): boolean {
+        return this.status === 'connected' && this.room !== null;
+    }
+
+    /**
+     * Initializes the Trystero room and sets up peer discovery listeners.
+     * @param roomName The unique room identifier to join.
+     * @param settings User settings containing credentials and transport config.
+     */
     async connect(roomName: string, settings: P2PSettings): Promise<void> {
-        if (this.room) return;
+        // Allow reconnection if in error or disconnected state
+        if (this.room && this.status === 'connected') return;
+
+        // If we have a room but in error, clean it up first
+        if (this.room) {
+            await this.disconnect();
+        }
 
         logger.info(`[TrysteroAdapter:${this.id}] Connecting to room: ${roomName}`);
         this.status = 'connecting';
 
         try {
-            // Configuration is strategy-specific, but appId is standard
             const config: any = { 
-                appId: 'obsidian-p2p-sync',
+                appId: settings.firebaseProjectId || 'obsidian-p2p-sync',
                 password: settings.secretKey,
-                settings // Some strategies (like local) need the full settings
+                settings
             };
             this.room = this.joinRoom(config, roomName);
 
+            if (!this.room) {
+                throw new Error('joinRoom returned null');
+            }
+
             // Initialize the multiplexed sync channel
-            // We only use ONE Trystero action ('sync') for all protocol messages.
             [this.sendSync, this.onSync] = this.room.makeAction('sync');
             
             this.onSync((data: Uint8Array, peerId: string) => {
                 try {
-                    // All messages are binary encoded using MessagePack for efficiency
                     const msg = decode(data) as SyncMessage;
                     logger.debug(`[TrysteroAdapter:${this.id}] Message RECEIVED from ${peerId}: ${msg.type}`);
                     this.messageListeners.forEach(cb => cb(msg, peerId));
@@ -88,6 +107,7 @@ export class TrysteroAdapter implements INetworkAdapter {
             this.status = 'connected';
         } catch (error) {
             this.status = 'error';
+            this.room = null;
             logger.error(`[TrysteroAdapter:${this.id}] Connection failed`, error);
             throw error;
         }
@@ -97,27 +117,30 @@ export class TrysteroAdapter implements INetworkAdapter {
      * Leaves the Trystero room and resets the adapter state.
      */
     async disconnect(): Promise<void> {
-        if (this.room) {
+        const room = this.room;
+        this.status = 'disconnected';
+        this.room = null;
+        this.sendSync = null;
+        this.onSync = null;
+
+        if (room) {
             logger.info(`[TrysteroAdapter:${this.id}] Disconnecting`);
-            this.room.leave();
-            this.room = null;
-            this.sendSync = null;
-            this.onSync = null;
-            this.status = 'disconnected';
+            try {
+                if (typeof room.leave === 'function') {
+                    room.leave();
+                }
+            } catch (err) {
+                logger.debug(`[TrysteroAdapter:${this.id}] Error during room.leave()`, err);
+            }
         }
     }
 
     /**
      * Broadcasts a SyncMessage to all peers in the room.
-     * 
-     * Every message is binary encoded using MessagePack and wrapped in 
-     * the multiplexed 'sync' channel before transmission.
-     * 
-     * @param msg The conformant protocol message to broadcast.
      */
     broadcast(msg: SyncMessage): void {
-        if (!this.sendSync) {
-            logger.warn(`[TrysteroAdapter:${this.id}] Attempted to broadcast while disconnected`);
+        if (!this.isConnected() || !this.sendSync) {
+            logger.debug(`[TrysteroAdapter:${this.id}] Skipping broadcast: adapter not connected`);
             return;
         }
         try {
@@ -130,16 +153,10 @@ export class TrysteroAdapter implements INetworkAdapter {
 
     /**
      * Sends a SyncMessage to a specific peer in the room.
-     * 
-     * Every message is binary encoded using MessagePack and wrapped in 
-     * the multiplexed 'sync' channel before transmission.
-     * 
-     * @param msg The conformant protocol message to send.
-     * @param peerId The target Trystero peer ID.
      */
     send(msg: SyncMessage, peerId: string): void {
-        if (!this.sendSync) {
-            logger.warn(`[TrysteroAdapter:${this.id}] Attempted to send while disconnected`);
+        if (!this.isConnected() || !this.sendSync) {
+            logger.debug(`[TrysteroAdapter:${this.id}] Skipping send to ${peerId}: adapter not connected`);
             return;
         }
         try {
@@ -152,7 +169,6 @@ export class TrysteroAdapter implements INetworkAdapter {
 
     /**
      * Registers a callback for incoming SyncMessages.
-     * @param cb Callback triggered when a message is received.
      */
     onMessage(cb: (msg: SyncMessage, peerId: string) => void): void {
         this.messageListeners.push(cb);
@@ -160,7 +176,6 @@ export class TrysteroAdapter implements INetworkAdapter {
 
     /**
      * Registers a callback for peer discovery.
-     * @param cb Callback triggered when a new peer joins.
      */
     onPeerJoin(cb: (peerId: string) => void): void {
         this.peerJoinListeners.push(cb);
@@ -168,7 +183,6 @@ export class TrysteroAdapter implements INetworkAdapter {
 
     /**
      * Registers a callback for peer disconnection.
-     * @param cb Callback triggered when a peer leaves.
      */
     onPeerLeave(cb: (peerId: string) => void): void {
         this.peerLeaveListeners.push(cb);
@@ -178,19 +192,34 @@ export class TrysteroAdapter implements INetworkAdapter {
      * Returns the list of peer IDs currently in the room.
      */
     getPeers(): string[] {
-        return this.room ? this.room.getPeers() : [];
+        if (!this.isConnected()) return [];
+        
+        try {
+            if (typeof this.room.getPeers !== 'function') {
+                logger.warn(`[TrysteroAdapter:${this.id}] room.getPeers is not a function`);
+                return [];
+            }
+            
+            const peers = this.room.getPeers();
+            if (Array.isArray(peers)) return peers;
+            if (peers && typeof peers === 'object') return Object.keys(peers);
+            return [];
+        } catch (err) {
+            logger.error(`[TrysteroAdapter:${this.id}] Failed to get peers, transitioning to error state`, err);
+            this.status = 'error';
+            return [];
+        }
     }
 
     /**
      * Returns the underlying Trystero room instance.
-     * Useful for services that need to register custom actions outside the core sync channel.
      */
     getRoom(): any | null {
         return this.room;
     }
 
     /**
-     * Returns the current connection status (disconnected, connecting, connected, error).
+     * Returns the current connection status.
      */
     getStatus(): ConnectionStatus {
         return this.status;

@@ -1,6 +1,16 @@
 # Obsidian Plugin P2P
 
-A peer-to-peer synchronization plugin for [Obsidian](https://obsidian.md) using Yjs CRDTs. Supports real-time local network and internet sync, with optional cloud backends for offline catch-up.
+A peer-to-peer synchronization plugin for [Obsidian](https://obsidian.md) using [Loro CRDTs](https://loro.dev). Supports real-time local network and internet sync, with advanced state management and offline catch-up via decentralized backends.
+
+## Key Features
+
+- **P2P Synchronization**: Direct device-to-device sync without mandatory cloud intermediaries.
+- **Loro CRDTs**: High-performance, robust conflict resolution for markdown notes and folder structures.
+- **Local Network Sync**: Automatic discovery and high-speed sync over same Wi-Fi using WebRTC and local servers.
+- **Internet Sync**: Global connectivity via MQTT discovery and Trystero-based signaling.
+- **Mailbox Backends**: Optional offline catch-up via Firebase or Upstash Redis (stores CRDT deltas while you are away).
+- **S3 Snapshots**: Durable backups and binary asset storage on any S3-compatible provider.
+- **Live Cursors**: See where your other devices are editing in real-time.
 
 ## Usage
 
@@ -65,7 +75,7 @@ S3-compatible storage is used for durable full-state snapshots and binary asset 
 ---
 
 ## Troubleshooting & Diagnostics
- 
+
 ### Sync Dashboard
 Open the **P2P Sync Health** view (available in the ribbon or command palette) to:
 - Monitor **Active Transfers** with live progress bars.
@@ -78,17 +88,11 @@ If the sync engine enters an inconsistent state, use the command:
 *Note: This wipes IndexedDB and CRDT history but strictly preserves your local vault files.*
 
 ## Development
- 
+
 1. `npm install`
 2. `npm run dev` to start watching for changes
 3. `npm run build` to build for production
-## Improvements
 
-### Local Mode
+## License
 
-1. Fix restart server to make sure server can be restarted, in case there are any issues.
-2. If server/host is not up and IP is added on client, client keep on retrying at a constant frequency, there should be exponential backoff.
-3. There should be find server option for client, to try connecting to host/server. This is useful specifically if client goes in exponential backoff.
-
-### Networking
-1. **MQTT as Signal-Only**: Refactor MQTT strategy to act solely as a signaling layer (discovery/signaling) for WebRTC, moving all binary and CRDT data transfer to direct P2P connections or dedicated relays where possible.
+GNU GPL-3.0-or-later

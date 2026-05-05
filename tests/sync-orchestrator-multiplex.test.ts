@@ -74,6 +74,10 @@ describe('SyncOrchestrator Multiplexing', () => {
         mockNetworkManager.send.mockClear();
     });
 
+    afterEach(() => {
+        orchestrator.destroy();
+    });
+
     it('should route "update" messages to loro.importUpdate', () => {
         const onMessageCb = mockNetworkManager.onMessage.mock.calls[0][0];
         const payload = new Uint8Array([1, 2, 3]);

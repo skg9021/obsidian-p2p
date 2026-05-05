@@ -233,6 +233,9 @@ export interface INetworkManager extends IDestroyable {
     /** Returns all registered network adapters. */
     getAdapters(): INetworkAdapter[];
 
+    /** Returns a specific network adapter by its unique identifier. */
+    getAdapter(id: string): INetworkAdapter | undefined;
+
     /** 
      * Connects all registered adapters to a room.
      * @param roomName The P2P room identifier.

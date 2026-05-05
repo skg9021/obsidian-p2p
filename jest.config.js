@@ -3,8 +3,11 @@ module.exports = {
     testEnvironment: 'node',
     moduleFileExtensions: ['ts', 'js'],
     transform: {
-        '^.+\\.ts$': 'ts-jest',
+        '^.+\\.(ts|js|mjs)$': 'ts-jest',
     },
+    transformIgnorePatterns: [
+        'node_modules/(?!(@trystero-p2p|trystero)/)'
+    ],
     testMatch: ['**/tests/**/*.test.ts'],
     moduleNameMapper: {
         '^obsidian$': '<rootDir>/tests/__mocks__/obsidian.ts',

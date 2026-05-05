@@ -1,8 +1,9 @@
 cli:
   backend: gemini
   args:
-  - --model
-  - gemini-3-flash-preview
+    - --model
+    - gemini-3.1-flash-lite-preview
+#  - gemini-3-flash-preview
 core:
   scratchpad: .ralph/agent/scratchpad.md
   specs_dir: specs/
@@ -16,54 +17,54 @@ hats:
     name: Planner
     description: Focuses on a specific phase/spec and selects the next pending task.
     triggers:
-    - start
-    - work.resume # Delegated resume event (task.resume is reserved by Ralph)
-    - build.failed # Retry-once-then-halt on Builder failure
+      - start
+      - work.resume # Delegated resume event (task.resume is reserved by Ralph)
+      - build.failed # Retry-once-then-halt on Builder failure
     publishes:
-    - task.selected
+      - task.selected
     system_prompt_file: .agents/planner.md
   builder:
     name: Builder
     description: Implements the task using the TDD skill.
     triggers:
-    - task.selected
-    - review.changes_requested
+      - task.selected
+      - review.changes_requested
     publishes:
-    - build.done
-    - build.failed
+      - build.done
+      - build.failed
     system_prompt_file: .agents/builder.md
   reviewer:
     name: Reviewer
     description: Ensures the implementation meets quality standards and AGENTS.md conventions.
     triggers:
-    - build.done
+      - build.done
     publishes:
-    - review.approved
-    - review.changes_requested
+      - review.approved
+      - review.changes_requested
     system_prompt_file: .agents/reviewer.md
   documenter:
     name: Documenter
     description: Updates project documentation in docs/ following the implementation.
     triggers:
-    - review.approved
+      - review.approved
     publishes:
-    - docs.done
+      - docs.done
     system_prompt_file: .agents/documenter.md
   finalizer:
     name: Finalizer
     description: Stages all work and prepares for commit.
     triggers:
-    - docs.done
+      - docs.done
     publishes:
-    - finalized.ready # Autonomous trigger for Committer
+      - finalized.ready # Autonomous trigger for Committer
     system_prompt_file: .agents/finalizer.md
   committer:
     name: Committer
     description: Executes the final git commit.
     triggers:
-    - finalized.ready # Replaced user.approved
+      - finalized.ready # Replaced user.approved
     publishes:
-    - LOOP_COMPLETE
+      - LOOP_COMPLETE
     system_prompt_file: .agents/committer.md
 RObot:
   enabled: true

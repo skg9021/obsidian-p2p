@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "lint": "eslint src/**/*.ts",
     "version": "node version-bump.mjs && git add manifest.json versions.json",
     "test": "jest --forceExit --detectOpenHandles --runInBand"
   },
@@ -25,6 +26,7 @@
     "builtin-modules": "3.3.0",
     "esbuild": "^0.28.0",
     "esbuild-svelte": "^0.8.0",
+    "eslint": "^8.57.1",
     "fake-indexeddb": "^6.2.5",
     "jest": "^30.2.0",
     "obsidian": "latest",
@@ -37,6 +39,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1009.0",
     "@msgpack/msgpack": "^3.1.3",
+    "@trystero-p2p/firebase": "^0.24.0",
     "html5-qrcode": "^2.3.8",
     "loro-crdt": "^1.4.3",
     "mqtt": "^5.15.0",

@@ -5,8 +5,9 @@ import { P2PSettings } from '../../settings';
 import { S3SyncService } from '../../adapters/storage/s3-sync.service';
 import { LoroMap, LoroTreeNode } from 'loro-crdt';
 import { AssetRegistryEntry, RegistryMetadata } from '../interfaces/p2p-types';
-import { ProviderManager } from './provider-manager.service';
+import { INetworkManager, INetworkAdapter } from '../interfaces/network';
 import { DocRepository } from './doc-repository.service';
+import { TrysteroAdapter } from '../../adapters/network/trystero-adapter';
 
 // Sub-services
 import { VaultReconciler } from '../reconciler/vault-reconciler.service';
@@ -37,7 +38,7 @@ export class FileTransferService {
     constructor(
         private app: App,
         private loro: LoroService,
-        private providerManager: ProviderManager,
+        private networkManager: INetworkManager,
         private noteBlob: DocRepository,
         private settings: P2PSettings,
         private s3Sync: S3SyncService,
@@ -73,7 +74,7 @@ export class FileTransferService {
         // Track unsubs for cleanup
         this.unsubs.push(this.loro.doc.subscribe(() => this.debouncedReconcile()));
 
-        this.providerManager.onPeersUpdated(() => {
+        this.networkManager.onPeerJoin(() => {
             this.setupProviderActions();
             this.debouncedReconcile();
         });
@@ -176,30 +177,32 @@ export class FileTransferService {
     }, 1500, true);
 
     /**
-     * Sets up Trystero/P2P RPC actions ('f-req' and 'f-data') for all active network strategies.
+     * Sets up Trystero/P2P RPC actions ('f-req' and 'f-data') for all active network adapters.
      * Also configures discovery probes for owner identification.
      */
     private setupProviderActions() {
-        this.providerManager.getStrategies().forEach(strategy => {
-            const room = strategy.getRoom();
-            const strategyId = strategy.id;
+        this.networkManager.getAdapters().forEach(adapter => {
+            if (adapter instanceof TrysteroAdapter) {
+                const room = adapter.getRoom();
+                const adapterId = adapter.id;
 
-            if (room && !this.transferAction[strategyId]) {
-                const [sendRequest, getRequest] = room.makeAction('f-req');
-                const [sendChunk, getChunk] = room.makeAction('f-data');
+                if (room && !this.transferAction[adapterId]) {
+                    const [sendRequest, getRequest] = room.makeAction('f-req');
+                    const [sendChunk, getChunk] = room.makeAction('f-data');
 
 
-                this.transferAction[strategyId] = { 
-                    sendRequest: (hash: string, peerId?: string) => sendRequest(encode(hash), peerId), 
-                    sendChunk: (payload: any, peerId?: string) => sendChunk(encode(payload), peerId)
-                };
+                    this.transferAction[adapterId] = { 
+                        sendRequest: (hash: string, peerId?: string) => sendRequest(encode(hash), peerId), 
+                        sendChunk: (payload: any, peerId?: string) => sendChunk(encode(payload), peerId)
+                    };
 
-                getRequest(async (data: any, peerId: string) => {
-                    try { this.handleFileRequest(decode(data) as string, peerId, strategyId); } catch(e) { logger.error('FileSync: Req decode fail', e); }
-                });
-                getChunk((data: any, peerId: string) => {
-                    try { this.handleFileChunk(decode(data), peerId, strategyId); } catch(e) { logger.error('FileSync: Chunk decode fail', e); }
-                });
+                    getRequest(async (data: any, peerId: string) => {
+                        try { this.handleFileRequest(decode(data) as string, peerId, adapterId); } catch(e) { logger.error('FileSync: Req decode fail', e); }
+                    });
+                    getChunk((data: any, peerId: string) => {
+                        try { this.handleFileChunk(decode(data), peerId, adapterId); } catch(e) { logger.error('FileSync: Chunk decode fail', e); }
+                    });
+                }
             }
         });
     }
@@ -350,7 +353,7 @@ export class FileTransferService {
             }
 
             const providers = this.prober.getProviders(next.hash);
-            const providerConn = providers.length > 0 ? this.providerManager.getPeerProvider(providers[0]) : null;
+            const providerConn = providers.length > 0 ? this.syncOrchestrator.getPeerProvider(providers[0]) : null;
             const canP2P = !!providerConn;
             const canS3 = next.metadata && this.s3Fallback.shouldFallbackToS3(next.hash);
 
@@ -364,7 +367,7 @@ export class FileTransferService {
 
                 if (canP2P) {
                     logger.debug(`[FileSync] Requesting content for ${next.hash.substring(0, 8)} from Peer ${providerConn.peer.peerId}`);
-                    this.transferAction[providerConn.strategyId]?.sendRequest(next.hash, providerConn.peer.peerId);
+                    this.transferAction[providerConn.adapterId]?.sendRequest(next.hash, providerConn.peer.peerId);
                 } else if (canS3) {
                     logger.debug(`[FileSync] Requesting content for ${next.hash.substring(0, 8)} from S3`);
                     this.s3Sync.downloadAsset(next.hash).then(data => {

@@ -18,6 +18,13 @@ jest.mock('obsidian', () => ({
             if (!this.handlers.has(event)) this.handlers.set(event, []);
             this.handlers.get(event)!.push(fn);
         }
+        off(event: string, fn: Function) {
+            const list = this.handlers.get(event);
+            if (list) {
+                const idx = list.indexOf(fn);
+                if (idx !== -1) list.splice(idx, 1);
+            }
+        }
     },
     debounce: (fn: any) => fn,
 }));
@@ -93,6 +100,10 @@ describe('Bidirectional Sync (TDD)', () => {
         );
 
         orchestrator.initialize();
+    });
+
+    afterEach(() => {
+        orchestrator.destroy();
     });
 
     it('should push local delta AND pull remote changes in Case 4 (divergent)', async () => {

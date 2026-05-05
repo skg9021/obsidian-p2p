@@ -12,10 +12,11 @@ import { ConflictResolver } from './core/engine/conflict-resolver';
 import { PresenceService } from './core/engine/presence.service';
 import { HistoryService } from './core/engine/history.service';
 import { LoroService } from './core/engine/loro.service';
-import { ProviderManager } from './core/engine/provider-manager.service';
 import { NetworkManager } from './core/engine/network-manager.service';
-import { LocalStrategy } from './adapters/network/local-strategy';
-import { MqttStrategy } from './adapters/network/mqtt-strategy';
+import { TrysteroAdapter } from './adapters/network/trystero-adapter';
+import { joinRoom as joinMqttRoom } from './mqtt-patched';
+import { joinRoom as joinWebRTCRoom } from '@trystero-p2p/firebase';
+import { joinRoom as joinLocalRoom } from './adapters/network/trystero-local-strategy';
 import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { FileTransferService } from './core/engine/file-transfer.service';
 import { VaultReconciler } from './core/reconciler/vault-reconciler.service';
@@ -48,8 +49,6 @@ export class P2PBootstrapper {
     public loroCore!: LoroCore;
     /** High-level facade for CRDT and reconciliation operations. */
     public loroService!: LoroService;
-    /** Manager for network strategies (Local, MQTT, etc.). */
-    public providerManager!: ProviderManager;
     /** Manager for network adapters (WebRTC, MQTT, etc.). */
     public networkManager!: NetworkManager;
     /** Orchestrator for peer synchronization and handshakes. */
@@ -85,22 +84,23 @@ export class P2PBootstrapper {
 
     /**
      * Creates a new instance of the P2PBootstrapper.
-     * Initializes the system state tracker to the default state and registers network strategies.
+     * Initializes the system state tracker and registers network adapters.
      * 
      * DESIGN DECISION:
-     * We initialize the ProviderManager and register network strategies synchronously here
+     * We initialize the NetworkManager and register transport adapters synchronously here
      * (rather than in the async boot() method) to prevent race conditions during Obsidian's
-     * workspace restoration. Obsidian often recreates Views (like the P2P Sidebar) immediately
-     * after onload(), potentially before onLayoutReady() triggers. Early registration ensures 
-     * that UI components and proxy getters in main.ts have a stable, non-null reference to 
-     * the networking stack from the moment the plugin is loaded.
+     * workspace restoration. Early registration ensures that UI components and proxy getters 
+     * in main.ts have a stable, non-null reference to the networking stack from the moment 
+     * the plugin is loaded.
      */
     constructor(events: Events) {
         this.stateTracker = new SystemStateTracker();
         this.networkManager = new NetworkManager();
-        this.providerManager = new ProviderManager(events, this.networkManager);
-        this.providerManager.registerStrategy(new LocalStrategy());
-        this.providerManager.registerStrategy(new MqttStrategy());
+        
+        // Register standard Trystero adapters
+        this.networkManager.registerAdapter(new TrysteroAdapter('local', joinLocalRoom));
+        this.networkManager.registerAdapter(new TrysteroAdapter('mqtt', joinMqttRoom));
+        this.networkManager.registerAdapter(new TrysteroAdapter('webrtc', joinWebRTCRoom));
     }
 
     /**
@@ -145,20 +145,20 @@ export class P2PBootstrapper {
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.networkManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState, this.treeIndex);
             
             this.security = new SecurityService(settings.secretKey);
-            this.leaderElection = new LeaderElectionService(this.loroService, this.providerManager, events);
+            this.leaderElection = new LeaderElectionService(this.loroService, this.networkManager, events);
             
             const chunkEngine = new ChunkEngine();
             const s3Fallback = new S3FallbackManager(settings.enableS3Sync);
             this.s3Sync = new S3SyncService(settings, this.loroService, this.security, this.leaderElection);
             
             this.fileTransfer = new FileTransferService(
-                app, this.loroService, this.providerManager, this.noteBlob, settings, 
+                app, this.loroService, this.networkManager, this.noteBlob, settings, 
                 this.s3Sync, this.reconciler, this.syncOrchestrator
             );
 
             this.configSharing = new ConfigSharingService(
                 this.loroService,
-                this.providerManager,
+                this.networkManager,
                 this.security,
                 settings,
                 (s: Partial<P2PSettings>) => (plugin as any).saveSettings(s)
@@ -168,7 +168,7 @@ export class P2PBootstrapper {
             this.localHostElection = new LocalNetworkHostElectionService(
                 plugin as any,
                 this.loroService,
-                this.providerManager
+                this.networkManager
             );
 
             // PHASE 1: Infrastructure & Storage
@@ -205,7 +205,6 @@ export class P2PBootstrapper {
                 logger.info('[Bootstrapper] Loading local registry snapshot...');
                 await this.loroService.loadRegistrySnapshot();
                 logger.info('[Bootstrapper] CRDT initialization complete.');
-                this.providerManager.setupLoro(this.loroCore, this.loroCore.ephemeral);
 
                 // Initialize sync subscriptions and orchestrator listeners EARLY
                 // to avoid missing loro:sync-session-complete events from fast connections.
@@ -237,17 +236,36 @@ export class P2PBootstrapper {
                 }
             });
             
-            this.providerManager.onPeersUpdated(() => {
+            this.networkManager.onPeerJoin(() => {
                 this.configSharing.setupProviderActions();
             });
 
             if (settings.enableLocalSync) {
-                await this.localHostElection.initialize();
+                try {
+                    await this.localHostElection.initialize();
+                } catch (err) {
+                    logger.error('[Bootstrapper] Local Sync Initialization Failed', err);
+                }
             }
 
-            // DO NOT call connectAll, as localHostElection manages the 'local' strategy
+            const roomName = settings.secretKey || 'p2p-default-room';
+
+            // DO NOT call connectAll, as localHostElection manages the 'local' adapter
             if (settings.enableMqttDiscovery) {
-                await this.providerManager.connectStrategy('mqtt', settings.secretKey || 'p2p-default-room', settings);
+                try {
+                    await this.networkManager.getAdapter('mqtt')?.connect(roomName, settings);
+                } catch (err) {
+                    logger.error('[Bootstrapper] MQTT Adapter Connection Failed', err);
+                }
+            }
+
+            if (settings.enableWebRtcSync) {
+                try {
+                    await this.networkManager.getAdapter('webrtc')?.connect(roomName, settings);
+                } catch (err) {
+                    logger.error('[Bootstrapper] WebRTC Adapter Connection Failed', err);
+                    new Notice(`WebRTC Sync failed: ${err.message}`);
+                }
             }
 
             logger.info('[Bootstrapper] Plugin READY');
@@ -305,7 +323,6 @@ export class P2PBootstrapper {
             if (this.doc) this.doc.destroy();
             
             // Network layer
-            this.providerManager?.destroy();
             this.networkManager?.destroy();
             
             // Storage flush (critical)

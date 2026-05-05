@@ -65,6 +65,14 @@ export class NetworkManager implements INetworkManager {
     }
 
     /**
+     * Returns a specific network adapter by its unique identifier.
+     * @param id The adapter identifier (e.g. 'local', 'mqtt', 'webrtc').
+     */
+    getAdapter(id: string): INetworkAdapter | undefined {
+        return this.adapters.find(a => a.id === id);
+    }
+
+    /**
      * Connects all registered adapters to the specified room.
      * This is typically called during the plugin's boot sequence.
      * @param roomName The unique identifier for the P2P session.
@@ -90,7 +98,11 @@ export class NetworkManager implements INetworkManager {
      * @param msg The SyncMessage to broadcast.
      */
     broadcast(msg: SyncMessage): void {
-        this.adapters.forEach(a => a.broadcast(msg));
+        [...this.adapters].forEach(a => {
+            if (a && a.getStatus() === 'connected') {
+                a.broadcast(msg);
+            }
+        });
     }
 
     /**
@@ -101,16 +113,21 @@ export class NetworkManager implements INetworkManager {
      */
     send(msg: SyncMessage, peerId: string, adapterId?: string): void {
         if (adapterId) {
-            const adapter = this.adapters.find(a => a.id === adapterId);
-            if (adapter) {
+            const adapter = this.adapters.find(a => a && a.id === adapterId);
+            if (adapter && adapter.getStatus() === 'connected') {
                 adapter.send(msg, peerId);
+            } else if (adapter) {
+                logger.debug(`[NetworkManager] Skipping send to adapter ${adapterId} (status: ${adapter.getStatus()})`);
             } else {
                 logger.warn(`[NetworkManager] Adapter not found: ${adapterId}`);
             }
         } else {
             // Fallback: send to all adapters that currently see this peer
-            this.adapters.forEach(a => {
-                if (a.getPeers().includes(peerId)) {
+            [...this.adapters].forEach(a => {
+                if (!a || a.getStatus() !== 'connected') return;
+                
+                const peers = a.getPeers();
+                if (Array.isArray(peers) && peers.includes(peerId)) {
                     a.send(msg, peerId);
                 }
             });
@@ -147,10 +164,21 @@ export class NetworkManager implements INetworkManager {
      */
     getPeers(): Array<{ peerId: string; adapterId: string }> {
         const allPeers: Array<{ peerId: string; adapterId: string }> = [];
-        this.adapters.forEach(a => {
-            a.getPeers().forEach(p => {
-                allPeers.push({ peerId: p, adapterId: a.id });
-            });
+        [...this.adapters].forEach(a => {
+            if (!a || a.getStatus() !== 'connected') return;
+            
+            try {
+                const peers = a.getPeers();
+                if (Array.isArray(peers)) {
+                    peers.forEach(p => {
+                        allPeers.push({ peerId: p, adapterId: a.id });
+                    });
+                } else {
+                    logger.warn(`[NetworkManager] Adapter ${a.id} returned non-array for getPeers()`);
+                }
+            } catch (err) {
+                logger.error(`[NetworkManager] Failed to get peers from adapter ${a.id}`, err);
+            }
         });
         return allPeers;
     }

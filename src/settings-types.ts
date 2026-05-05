@@ -14,6 +14,7 @@ export interface P2PSettings {
     enableDebugLogs: boolean;
     debugLevel: 'info' | 'debug' | 'trace';
     enableMqttDiscovery: boolean;
+    enableWebRtcSync: boolean;
     userColor: string;
 
     // Mailbox Backend (mutually exclusive: only one active at a time)
@@ -63,6 +64,7 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     enableDebugLogs: false,
     debugLevel: 'info',
     enableMqttDiscovery: false,
+    enableWebRtcSync: false,
     userColor: '#' + Math.floor(Math.random() * 16777215).toString(16).padStart(6, '0'),
 
     // Mailbox Backend

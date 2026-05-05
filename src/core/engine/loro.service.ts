@@ -488,6 +488,7 @@ export class LoroService {
         
         await this.flushRegistry();
         await this.reconciler.destroy();
+        this.presence.destroy();
         this.core.destroy();
         this.initialized = false;
         

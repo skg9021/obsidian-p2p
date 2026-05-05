@@ -155,6 +155,11 @@ describe('Regression Reproduction: Offline Edits Overwritten', () => {
         mockProviderManagerB.send.mockClear();
     });
 
+    afterEach(() => {
+        orchestratorA.destroy();
+        orchestratorB.destroy();
+    });
+
     it('should NOT overwrite offline edits when reconnecting', async () => {
         const docA = await mockNoteBlobA.getDoc(nodeId);
         const docB = await mockNoteBlobB.getDoc(nodeId);

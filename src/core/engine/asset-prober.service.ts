@@ -1,5 +1,4 @@
 import { logger } from '../../utils/logger';
-import { ProviderManager } from './provider-manager.service';
 
 /**
  * AssetProber: Coordinates the Gossip Discovery protocol (F-PROBE).

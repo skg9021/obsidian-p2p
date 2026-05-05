@@ -15,7 +15,6 @@ import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
 import { docStore, updateLoroState } from './ui/loroStore';
 import { ENABLE_QR_FUNCTIONALITY } from './settings-types';
 import { DocRepository } from './core/engine/doc-repository.service';
-import { ProviderManager } from './core/engine/provider-manager.service';
 import { SyncOrchestrator } from './core/engine/sync-orchestrator';
 import { P2PBootstrapper } from './bootstrapper';
 import { LoroIdentityManager } from './core/engine/loro-identity-manager';
@@ -29,7 +28,7 @@ export default class P2PSyncPlugin extends Plugin {
     public get events() { return this.bootstrapper?.loroService?.events; }
     public get loroService() { return this.bootstrapper?.loroService; }
     public get docRepository() { return this.bootstrapper?.noteBlob; }
-    public get providerManager() { return this.bootstrapper?.providerManager; }
+    public get networkManager() { return this.bootstrapper?.networkManager; }
     public get syncOrchestrator() { return this.bootstrapper?.syncOrchestrator; }
     public get fileTransfer() { return this.bootstrapper?.fileTransfer; }
     public get security() { return this.bootstrapper?.security; }
@@ -99,13 +98,14 @@ export default class P2PSyncPlugin extends Plugin {
             id: 'p2p-print-peers',
             name: 'P2P: Print all discovery peers (Console)',
             callback: () => {
-                if (this.providerManager) {
-                    const peers = this.providerManager.getPeers();
+                if (this.networkManager) {
+                    const peers = this.networkManager.getPeers();
                     logger.info('--- P2P Discovery Peers ---');
                     if (peers.length === 0) logger.info('No peers discovered.');
                     peers.forEach(p => {
-                        const sourceStr = p.source.toUpperCase();
-                        logger.info(`[${sourceStr}] ${p.name} @ ${p.id}`);
+                        const adapterId = p.adapterId.toUpperCase();
+                        const name = this.bootstrapper?.presence?.getPeerName(p.peerId) || 'Unknown';
+                        logger.info(`[${adapterId}] ${name} @ ${p.peerId}`);
                     });
                     new Notice(`Printed ${peers.length} peers to console (Ctrl+Shift+I)`);
                 }
@@ -114,19 +114,14 @@ export default class P2PSyncPlugin extends Plugin {
 
         this.addCommand({
             id: 'p2p-print-connections',
-            name: 'P2P: Print active WebRTC connections (Console)',
+            name: 'P2P: Print active transport status (Console)',
             callback: () => {
-                if (this.providerManager && this.loroService) {
-                    const connections = this.providerManager.getActiveWebRTCConnections();
-                    const selfName = this.settings.deviceName || 'Self';
-                    const selfId = this.loroService.doc.peerIdStr;
-
-                    logger.info('--- Active WebRTC Connections ---');
-                    if (connections.length === 0) logger.info('No active WebRTC connections.');
-                    connections.forEach(c => {
-                        logger.info(`[${c.sourceType}] ${selfName} @ ${selfId} --> ${c.peer.name} @ ${c.peer.id}`);
+                if (this.networkManager) {
+                    logger.info('--- Network Adapter Status ---');
+                    this.networkManager.getAdapters().forEach(a => {
+                        logger.info(`[${a.id.toUpperCase()}] status: ${a.getStatus()}, peers: ${a.getPeers().length}`);
                     });
-                    new Notice(`Printed ${connections.length} active connections to console`);
+                    new Notice(`Printed network status to console`);
                 }
             }
         });
@@ -208,19 +203,8 @@ export default class P2PSyncPlugin extends Plugin {
             }
         });
 
-        // Listen to signaling status changes
-        if (this.providerManager) {
-            this.providerManager.onSignalingStatusChanged = () => {
-                const settingTab = (this.app as any).setting.lastTab;
-                if (settingTab instanceof P2PSyncSettingTab) {
-                    settingTab.updatePeerList();
-                }
-            };
-        }
-
         this.events.on('loro:doc-replaced', (newCore: any) => {
-            logger.warn('[Core] CRDT Document replaced. Refreshing network providers...');
-            this.providerManager?.setupLoro(newCore, this.loroService.ephemeral);
+            logger.warn('[Core] CRDT Document replaced. Transports will continue with new core.');
             this.fileTransfer?.initialize(); // Refresh registry references
             docStore.set(newCore.doc);
         });
@@ -322,15 +306,15 @@ export default class P2PSyncPlugin extends Plugin {
         if (!this.loroService?.doc || !this.bootstrapper) return;
         const roomName = this.settings.secretKey || 'default-room';
         
-        await this.providerManager.disconnectStrategy('local');
+        await this.networkManager?.getAdapter('local')?.disconnect();
         
         if (this.settings.enableLocalSync) {
             // These should already be instantiated by the bootstrapper
             if (this.localHostElection) {
                 await this.localHostElection.startElection();
             }
-            // providerManager.connectStrategy will be called by localHostElection or manually
-            await this.providerManager.connectStrategy('local', roomName, this.settings);
+            // networkManager.connect will be called by localHostElection or manually
+            await this.networkManager?.getAdapter('local')?.connect(roomName, this.settings);
         } else {
             if (this.localHostElection) {
                 this.localHostElection.stop();
@@ -342,11 +326,11 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async reloadMqttStrategy() {
-        if (!this.loroService?.doc || !this.providerManager) return;
+        if (!this.loroService?.doc || !this.networkManager) return;
         const roomName = this.settings.secretKey || 'default-room';
-        await this.providerManager.disconnectStrategy('mqtt');
+        await this.networkManager.getAdapter('mqtt')?.disconnect();
         if (this.settings.enableMqttDiscovery) {
-            await this.providerManager.connectStrategy('mqtt', roomName, this.settings);
+            await this.networkManager.getAdapter('mqtt')?.connect(roomName, this.settings);
         }
     }
 

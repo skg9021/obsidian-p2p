@@ -1,6 +1,6 @@
 import { LoroService } from './loro.service';
 import { logger } from '../../utils/logger';
-import { ProviderManager } from './provider-manager.service';
+import { INetworkManager } from '../interfaces/network';
 import { Events } from 'obsidian';
 
 export type LeaderListener = (isLeader: boolean) => void;
@@ -12,7 +12,7 @@ export class LeaderElectionService {
 
     constructor(
         private loroService: LoroService,
-        private providerManager: ProviderManager,
+        private networkManager: INetworkManager,
         private events: Events
     ) {
         // Evaluate whenever peers update via the events bus
@@ -41,7 +41,7 @@ export class LeaderElectionService {
 
     private evaluateLeadership() {
         if (!this.loroService.doc) return; // Wait until Loro is initialized
-        const peers = this.providerManager.getPeers();
+        const peers = this.networkManager.getPeers();
         const myId = this.loroService.doc.peerIdStr;
         
         if (peers.length === 0) {
@@ -52,7 +52,7 @@ export class LeaderElectionService {
 
         //consensus: lowest peer ID is leader
         //Peer IDs are strings like "12345678"
-        const ids = peers.map(p => p.id);
+        const ids = peers.map(p => p.peerId);
         ids.push(myId);
         
         ids.sort();

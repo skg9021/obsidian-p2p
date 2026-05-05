@@ -46,9 +46,11 @@ export class P2PSyncSettingTab extends PluginSettingTab {
 
     private renderNetworkStatus(container: HTMLElement) {
         container.empty();
-        const statuses = this.plugin.providerManager.getSignalingStatuses();
+        if (!this.plugin.networkManager) return;
         
-        statuses.forEach((status, id) => {
+        this.plugin.networkManager.getAdapters().forEach(adapter => {
+            const status = adapter.getStatus();
+            const id = adapter.id;
             const row = container.createEl('div', { cls: 'network-status-row' });
             row.style.display = 'flex';
             row.style.alignItems = 'center';
@@ -127,18 +129,16 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         }
 
         // --- Render Other Peers ---
-        const peers = (this.plugin.providerManager) ? this.plugin.providerManager.getPeers() : [];
-        logger.debug('[[Connected Client Rendering] Peers:', JSON.stringify(peers));
+        const peers = (this.plugin.networkManager) ? this.plugin.networkManager.getPeers() : [];
+        logger.debug('[Connected Client Rendering] Peers:', JSON.stringify(peers));
         if (peers.length === 0) {
             container.createEl('p', { text: 'No peers connected.' });
         } else {
-            const localPeers = peers.filter(p => p.source === 'local' || p.source === 'both');
-            const internetPeers = peers.filter(p => p.source === 'internet' || p.source === 'both');
-            const unknownPeers = peers.filter(p => p.source === 'unknown');
+            const localPeers = peers.filter(p => p.adapterId === 'local');
+            const internetPeers = peers.filter(p => p.adapterId === 'mqtt' || p.adapterId === 'webrtc');
 
             const renderList = (title: string, peerList: typeof peers) => {
                 if (peerList.length === 0) return;
-                const isLocal = title.includes('Local Network');
                 container.createEl('h4', { text: title });
                 const ul = container.createEl('ul');
                 peerList.forEach(p => {
@@ -147,16 +147,8 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     li.style.alignItems = 'center';
                     li.style.marginBottom = '4px';
 
-                    if (p.ip) {
-                        const portStr = p.isHost && p.port && isLocal ? `:${p.port}` : '';
-                        li.createEl('span', { text: `${p.name} — ${p.ip}${portStr}` });
-                    } else {
-                        li.createEl('span', { text: p.name });
-                    }
-
-                    if (p.isHost) {
-                        this.renderBadge(li, '👑 Server', true);
-                    }
+                    const name = this.plugin.bootstrapper?.presence?.getPeerName(p.peerId) || 'Unknown';
+                    li.createEl('span', { text: name });
 
                     // --- Config Sharing Actions ---
                     const actions = li.createEl('div');
@@ -168,21 +160,20 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     reqBtn.style.padding = '2px 8px';
                     reqBtn.style.fontSize = '0.8em';
                     reqBtn.onclick = () => {
-                        this.plugin.requestConfigFromPeer(p.id);
+                        this.plugin.requestConfigFromPeer(p.peerId);
                     };
 
                     const shareBtn = actions.createEl('button', { text: '📤 Share Config' });
                     shareBtn.style.padding = '2px 8px';
                     shareBtn.style.fontSize = '0.8em';
                     shareBtn.onclick = () => {
-                        this.plugin.shareConfigWithPeer(p.id);
+                        this.plugin.shareConfigWithPeer(p.peerId);
                     };
                 });
             };
 
             renderList('🏠 Local Network', localPeers);
-            renderList('🌐 Internet (MQTT)', internetPeers);
-            renderList('❓ Unknown', unknownPeers);
+            renderList('🌐 Internet / WebRTC', internetPeers);
         }
     }
 
@@ -392,7 +383,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                     if (value) {
                         await this.plugin.reloadMqttStrategy();
                     } else {
-                        await this.plugin.providerManager.disconnectStrategy('mqtt');
+                        await this.plugin.networkManager?.getAdapter('mqtt')?.disconnect();
                     }
                     this.display();
                 }));
@@ -876,7 +867,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
         let peerId = 'N/A';
         try {
             // selfId is only available when the mqtt-patched module is loaded
-            const { selfId } = require('trystero/mqtt');
+            const { selfId } = require('./mqtt-patched');
             if (selfId) peerId = selfId;
         } catch { /* N/A */ }
         new Setting(containerEl)

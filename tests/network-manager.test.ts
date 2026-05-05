@@ -19,7 +19,7 @@ describe('NetworkManager', () => {
         onPeerJoin: jest.fn(),
         onPeerLeave: jest.fn(),
         getPeers: jest.fn().mockReturnValue([]),
-        getStatus: jest.fn().mockReturnValue('disconnected'),
+        getStatus: jest.fn().mockReturnValue('connected'),
         destroy: jest.fn()
     });
 

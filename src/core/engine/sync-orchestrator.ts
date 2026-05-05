@@ -258,6 +258,21 @@ export class SyncOrchestrator implements IDestroyable {
     }
 
     /**
+     * Returns a specific peer's metadata and the first adapter it was seen on.
+     * Used by services that need to send targeted messages (e.g. FileTransfer, ConfigSharing).
+     */
+    public getPeerProvider(loroId: string): { adapterId: string; peer: any } | null {
+        const peer = this.peers.get(loroId);
+        const adapters = this.peerAdapters.get(loroId);
+        if (peer && adapters && adapters.size > 0) {
+            // Pick first available adapter for this peer
+            const adapterId = Array.from(adapters)[0];
+            return { adapterId, peer };
+        }
+        return null;
+    }
+
+    /**
      * Sets up presence tracking (cursors/selection) using Loro's EphemeralStore.
      * Local changes are broadcast to all connected peers via the multiplexed 'presence' channel.
      */
