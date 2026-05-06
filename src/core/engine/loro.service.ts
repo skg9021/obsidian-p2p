@@ -4,6 +4,8 @@ import { logger } from '../../utils/logger';
 import { P2PSettings } from '../../settings';
 import { PeerInfo } from '../interfaces/p2p-types';
 import { ISyncableDocument, ITreeIndexService } from '../interfaces';
+import { IDocStorage } from '../interfaces/storage';
+
 
 // Sub-services
 import { LoroCore } from './loro-core';
@@ -33,9 +35,10 @@ export class LoroService {
 
     // Sub-service instances are now injected
     private registryDebouncer: any;
-    private readonly STATE_FILE_PATH: string;
+    private readonly ROOT_DOC_ID = '__root_vault_state__';
 
     public initialized: boolean = false;
+
 
     /** Tracks the currently-running reconciliation pass. Null when idle. */
     private pendingReconcile: Promise<void> | null = null;
@@ -54,10 +57,11 @@ export class LoroService {
         private treeIndex: ITreeIndexService,
         private conflict: ConflictResolver,
         private presence: PresenceService,
-        private history: HistoryService
+        private history: HistoryService,
+        private storage: IDocStorage
     ) {
-        this.STATE_FILE_PATH = this.plugin.manifest.dir + '/vault-state.loro';
     }
+
 
     /**
      * Initializes the Loro CRDT sub-services (Core, Presence, Sync Layer).
@@ -231,27 +235,27 @@ export class LoroService {
     }
 
     /**
-     * Re-hydrates the Loro document from a local `.loro` binary file on disk.
+     * Re-hydrates the Loro document from IndexedDB storage.
      * 
-     * @returns True if the file existed and was successfully loaded.
+     * @returns True if the snapshot was successfully loaded.
      */
     async loadRegistrySnapshot(): Promise<boolean> {
         try {
-            const exists = await this.app.vault.adapter.exists(this.STATE_FILE_PATH);
-            if (!exists) return false;
-
-            const data = await this.app.vault.adapter.readBinary(this.STATE_FILE_PATH);
+            const data = await this.storage.load(this.ROOT_DOC_ID);
             if (data && data.byteLength > 0) {
                 this.core.importSnapshot(new Uint8Array(data));
-                logger.info(`[LoroService] Successfully re-hydrated registry from ${this.STATE_FILE_PATH}`);
+                logger.info(`[LoroService] Successfully re-hydrated registry from IndexedDB`);
                 return true;
             }
+            logger.info(`[LoroService] No registry found in IndexedDB. Initializing genesis state.`);
+            await this.flushRegistry();
             return false;
         } catch (err) {
             logger.error('[LoroService] Registry re-hydration fail', err);
             return false;
         }
     }
+
 
     /**
      * Schedules a debounced save of the CRDT document to the local `.loro` file.
@@ -267,18 +271,19 @@ export class LoroService {
     }
 
     /**
-     * Immediately persists the current CRDT state to the plugin folder.
+     * Immediately persists the current CRDT state to IndexedDB.
      */
     public async flushRegistry() {
         try {
             if (this.registryDebouncer) this.registryDebouncer.cancel();
             const snapshot = this.core.exportSnapshot();
-            await this.app.vault.adapter.writeBinary(this.STATE_FILE_PATH, snapshot.buffer as ArrayBuffer);
-            logger.debug(`[LoroService] Saved registry snapshot (${snapshot.byteLength} bytes) to ${this.STATE_FILE_PATH}`);
+            await this.storage.save(this.ROOT_DOC_ID, new Uint8Array(snapshot));
+            logger.debug(`[LoroService] Saved registry snapshot (${snapshot.byteLength} bytes) to IndexedDB`);
         } catch (err) {
             logger.error('[LoroService] Registry save failed', err);
         }
     }
+
 
 
     // History
