@@ -245,6 +245,15 @@ export class LoroService {
             if (data && data.byteLength > 0) {
                 this.core.importSnapshot(new Uint8Array(data));
                 logger.info(`[LoroService] Successfully re-hydrated registry from IndexedDB`);
+                
+                // Log the structure of the hydrated document
+                try {
+                    logger.debug(`[LoroService] Hydrated CRDT Tree Structure:\n${this.core.dumpTree()}`);
+                    logger.debug(`[LoroService] Hydrated CRDT JSON State:\n${JSON.stringify(this.core.doc.toJSON(), null, 2)}`);
+                } catch (e) {
+                    logger.warn(`[LoroService] Could not dump hydrated state structure: ${e.message}`);
+                }
+                
                 return true;
             }
             logger.info(`[LoroService] No registry found in IndexedDB. Initializing genesis state.`);
