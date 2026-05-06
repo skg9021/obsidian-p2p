@@ -30,7 +30,6 @@ export class LoroService {
     public get presenceMap(): LoroMap { return this.core?.presenceMap; }
     public get vaultRegistry(): LoroMap { return this.core?.vaultRegistry; }
     public get ephemeral(): EphemeralStore { return this.core?.ephemeral; }
-    public onSyncComplete?: () => void;
 
     // Sub-service instances are now injected
     private registryDebouncer: any;
@@ -139,6 +138,9 @@ export class LoroService {
             if (this.reconcileQueued) {
                 this.reconcileQueued = false;
                 this.requestReconcile();
+            } else {
+                // Reconciliation settled - notify listeners
+                this.notifySyncComplete();
             }
         });
     }
@@ -465,7 +467,8 @@ export class LoroService {
 
     /** Notifies listeners that a full sync cycle has completed. */
     notifySyncComplete() {
-        this.onSyncComplete();
+        logger.debug('[LoroService] Sync session complete -> triggering event bus');
+        this.events.trigger('loro:sync-session-complete');
     }
 
     /**

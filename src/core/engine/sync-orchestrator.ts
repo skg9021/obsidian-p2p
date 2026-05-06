@@ -504,6 +504,7 @@ export class SyncOrchestrator implements IDestroyable {
         // 7. Sync Complete (Root Doc)
         this.registerInternalEvent('loro:sync-session-complete', async () => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info('[SyncOrchestrator] Loro sync session complete -> Triggering manifest broadcast & cleanup');
             this.broadcastManifest();
             this.scheduleConflictResolution();
             this.processGhostBuffer();

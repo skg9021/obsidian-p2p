@@ -66,10 +66,10 @@ export class FileTransferService {
             );
         }, 3000);
 
-        this.loro.onSyncComplete = () => {
+        this.loro.events.on('loro:sync-session-complete', () => {
             logger.debug('[FileSync] Loro Sync Session Complete. Triggering full reconciliation.');
             this.debouncedReconcile(true);
-        };
+        });
 
         // Track unsubs for cleanup
         this.unsubs.push(this.loro.doc.subscribe(() => this.debouncedReconcile()));
