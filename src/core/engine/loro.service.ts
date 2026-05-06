@@ -172,6 +172,7 @@ export class LoroService {
     public async applyToDisk(): Promise<void> {
         try {
             await this.reconciler.applyToDisk();
+            this.notifySyncComplete();
         } catch (err) {
             logger.error('[LoroService] Failed to apply to disk', err);
         }
@@ -206,6 +207,7 @@ export class LoroService {
     importSnapshot(snapshot: Uint8Array) {
         try {
             this.core.importSnapshot(snapshot);
+            this.requestReconcile();
         } catch (err) {
             logger.error('[LoroService] Failed to import remote snapshot (possible corruption)', err);
         }
@@ -292,12 +294,12 @@ export class LoroService {
     /** Checks out the document to a specific point in time and reconciles the disk. */
     async checkout(frontiers: any[], doc?: any) {
         await this.history.checkout(frontiers, doc);
-        if (!doc || doc === this.core.doc) await this.reconciler.applyToDisk();
+        if (!doc || doc === this.core.doc) await this.applyToDisk();
     }
     /** Returns the document to its latest version and reconciles the disk. */
     async checkoutToLatest(doc?: any) {
         await this.history.checkoutToLatest(doc);
-        if (!doc || doc === this.core.doc) await this.reconciler.applyToDisk();
+        if (!doc || doc === this.core.doc) await this.applyToDisk();
     }
 
     // Tree Mapping
