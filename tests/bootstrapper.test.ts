@@ -72,6 +72,10 @@ describe('P2PBootstrapper Fault Isolation', () => {
         bootstrapper = new P2PBootstrapper(mockEvents);
     });
 
+    afterEach(async () => {
+        await bootstrapper.destroy();
+    });
+
     it('should complete boot even if WebRTC adapter fails to connect', async () => {
         const mockAdapter = {
             id: 'webrtc',

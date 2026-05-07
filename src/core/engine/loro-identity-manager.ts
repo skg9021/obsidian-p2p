@@ -22,6 +22,10 @@ export class LoroIdentityManager {
         this.vaultId = id;
     }
 
+    public static getVaultId(): string {
+        return this.vaultId;
+    }
+
     private static getKey(baseKey: string): string {
         return this.vaultId ? `${baseKey}-${this.vaultId}` : baseKey;
     }

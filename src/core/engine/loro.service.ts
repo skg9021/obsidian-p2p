@@ -200,6 +200,7 @@ export class LoroService {
     importUpdate(update: Uint8Array) { 
         try {
             this.core.importUpdate(update); 
+            this.requestReconcile();
         } catch (err) {
             logger.error('[LoroService] Failed to import remote update (possible corruption)', err);
         }

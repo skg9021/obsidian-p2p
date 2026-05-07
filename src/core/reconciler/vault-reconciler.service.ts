@@ -26,8 +26,6 @@ export class VaultReconciler {
         logger.debug(`[VaultReconciler] Authorized force apply for node: ${nodeId}`);
     }
 
-    private remoteChangeHandler = (nodeId: string) => this.applyToDisk(nodeId);
-
     constructor(
         private app: App,
         private fs: IFileSystem,
@@ -40,11 +38,7 @@ export class VaultReconciler {
     ) {
         // Initialize watcher
         this.watcher.onEvent((e) => this.handleLocalEvent(e));
-        
-        // Initialize remote change listener
-        this.doc.onRemoteChange(this.remoteChangeHandler);
     }
-
 
     /**
      * Returns true if the reconciler is currently stable (no active disk/CRDT operations).
@@ -96,11 +90,35 @@ export class VaultReconciler {
 
     /**
      * Compatibility method for binary sync reconciliation.
+     * Identifies missing binary hashes by comparing the registry against local storage.
      */
     public async reconcile(roots: any[], registry: any, getPath: (node: any) => string, full: boolean): Promise<string[]> {
-        // For now, return empty to stop build errors.
-        // Full binary sync logic should be moved here or to a separate service later.
-        return [];
+        const missingHashes: Set<string> = new Set();
+        const doc = this.doc;
+
+        // registry can be a LoroMap or a plain object (manifest)
+        const entries: any[] = (registry && typeof registry.entries === 'function') 
+            ? Array.from(registry.entries()) 
+            : Object.entries(registry || {});
+
+        for (const [nodeId, metaRaw] of entries) {
+            const meta = metaRaw as INodeMetadata;
+            if (meta && meta.type === 'file' && meta.hash) {
+                // Ensure the reconciler tracks this nodeId/hash mapping even if it's remote
+                // This allows FileTransferService to resolve the nodeId for missing hashes
+                (this.state as any).trackHash(meta.hash, nodeId);
+
+                const exists = await doc.hasBinary(meta.hash);
+                if (!exists) {
+                    missingHashes.add(meta.hash);
+                }
+            }
+        }
+         if (missingHashes.size > 0) {
+            logger.info(`[VaultReconciler] Found ${missingHashes.size} missing binary hashes.`);
+        }
+
+        return Array.from(missingHashes);
     }
 
     /**
@@ -114,7 +132,7 @@ export class VaultReconciler {
      * Updates the local cache for a specific path, mapping it to a hash and mtime.
      */
     public updateCache(path: string, hash: string, mtime: number, nodeId?: string) {
-        this.state.setCachedMetadata(path, { hash, mtime, size: 0 }); // Size unknown here, but okay for cache update
+        this.state.setCachedMetadata(path, { hash, mtime, size: 0 }, nodeId); 
         if (nodeId) {
             this.treeIndex.updateCache(path, nodeId);
         }
@@ -141,7 +159,6 @@ export class VaultReconciler {
             if (name) {
                 parts.unshift(name);
             } else {
-                // If a node has no filename in registry, it's likely corrupt or special
                 break;
             }
             
@@ -281,15 +298,28 @@ export class VaultReconciler {
             // Phase 1: Apply Updates/Creates for all active nodes
             for (const id of allNodes) {
                 const metadata = this.doc.getMetadata(id);
-                if (!metadata) continue; // Skip deleted nodes in this pass
+                if (!metadata) {
+                    logger.debug(`[VaultReconciler] applyToDisk: Skipping node ${id} (no metadata)`);
+                    continue; // Skip deleted nodes in this pass
+                }
 
                 processedIds.add(id);
                 const expectedPath = this.getPath(id);
+
                 // 1. Check for Path Collisions
                 const actualPath = await this.resolveConflictPath(expectedPath, id);
 
+                // Detect rename/move to trigger recursive path update for descendants
+                const oldPath = this.treeIndex.getCachedPath(id);
+                const hasMoved = oldPath && oldPath !== actualPath;
+
                 // Update mapping state EARLY so index is always correct even if write is skipped
                 this.treeIndex.updateCache(actualPath, id);
+
+                // If a folder was moved, we must recursively update all descendant paths in the index
+                if (hasMoved && metadata.type === 'folder') {
+                    await this.updateDescendantPaths(id);
+                }
 
                 // 2. Determine if update is needed
                 const stats = await this.fs.stat(actualPath);
@@ -395,7 +425,16 @@ export class VaultReconciler {
             if (await this.fs.exists(path)) {
                 // Echo suppression: Ignore the filesystem event we are about to trigger
                 this.watcher.ignoreNext(path);
-                await this.fs.delete(path);
+                try {
+                    await this.fs.delete(path);
+                } catch (deleteErr: any) {
+                    // Race condition: file disappeared between exists() and delete()
+                    if (deleteErr?.code === 'ENOENT' || deleteErr?.message?.includes('ENOENT')) {
+                        logger.info(`[VaultReconciler] File already gone during deletion: ${path}. Proceeding with cleanup.`);
+                    } else {
+                        throw deleteErr;
+                    }
+                }
             }
 
             // Success - clean up the mapping, registry, and any errors
@@ -579,12 +618,33 @@ export class VaultReconciler {
         return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
     }
 
-    private buffersEqual(a: Uint8Array, b: Uint8Array): boolean {
+    private buffersEqual(a: Uint8Array | undefined, b: Uint8Array | undefined): boolean {
+        if (a === b) return true;
+        if (!a || !b) return false;
         if (a.byteLength !== b.byteLength) return false;
         for (let i = 0; i < a.byteLength; i++) {
             if (a[i] !== b[i]) return false;
         }
         return true;
+    }
+
+    /**
+     * Recursively updates path mappings for all descendants of a folder.
+     * Use this when a parent folder is renamed or moved.
+     */
+    private async updateDescendantPaths(nodeId: string): Promise<void> {
+        const children = (this.doc.getChildren(nodeId) || []);
+        for (const childId of children) {
+            const expectedPath = this.getPath(childId);
+            const actualPath = await this.resolveConflictPath(expectedPath, childId);
+            
+            this.treeIndex.updateCache(actualPath, childId);
+            
+            const meta = this.doc.getMetadata(childId);
+            if (meta?.type === 'folder') {
+                await this.updateDescendantPaths(childId);
+            }
+        }
     }
 
     /**
@@ -665,7 +725,7 @@ export class VaultReconciler {
                                     mtime: stats.mtime,
                                     size: stats.size,
                                     hash: hash
-                                });
+                                }, nodeId);
                             }
                         }
                     }
@@ -678,7 +738,6 @@ export class VaultReconciler {
      */
     public async destroy(): Promise<void> {
         this.watcher.stop();
-        this.doc.offRemoteChange(this.remoteChangeHandler);
         this.stabilityCallbacks = [];
         
         // Also call destroy on sub-services if they support it

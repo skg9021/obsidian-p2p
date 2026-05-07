@@ -141,11 +141,11 @@ export class ReconciliationState {
      * @param path The file system path.
      * @param meta Metadata including mtime, size, and hash.
      */
-    public setCachedMetadata(path: string, meta: { mtime: number, size: number, hash: string }): void {
+    public setCachedMetadata(path: string, meta: { mtime: number, size: number, hash: string }, nodeId?: string): void {
         this.fileCache.set(path, meta);
-        const nodeId = this.pathToId.get(path);
-        if (nodeId) {
-            this.trackHash(meta.hash, nodeId);
+        const resolvedNodeId = nodeId || this.pathToId.get(path);
+        if (resolvedNodeId) {
+            this.trackHash(meta.hash, resolvedNodeId);
         }
     }
 

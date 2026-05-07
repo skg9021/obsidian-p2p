@@ -165,6 +165,8 @@ export interface ITreeIndexService {
     getNodeById(nodeId: string): LoroTreeNode | undefined;
     /** Retrieves a Loro tree node by its file system path. */
     getNodeByPath(path: string): LoroTreeNode | undefined;
+    /** Retrieves the current cached path for a specific NodeID. */
+    getCachedPath(nodeId: string): string | undefined;
 }
 
 /**
@@ -236,6 +238,8 @@ export interface ISyncableDocument extends IDestroyable {
     getBinary(nodeId: string): Promise<Uint8Array>;
     /** Updates the raw binary content of a node. */
     setBinary(nodeId: string, data: Uint8Array): Promise<void>;
+    /** Checks if a binary asset exists in local storage by its content hash. */
+    hasBinary(hash: string): Promise<boolean>;
     
     /** 
      * Re-calculates the content hash from the current CRDT state and updates the registry.

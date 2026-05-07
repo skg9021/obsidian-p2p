@@ -27,15 +27,18 @@ export class App {
         };
         this.workspace = {
             onLayoutReady: (cb: any) => cb(),
+            getActiveFile: () => null,
         };
     }
 }
 export class TFile {
     path: string;
     extension: string;
+    stat: { mtime: number, ctime: number, size: number };
     constructor(path: string, extension: string) {
         this.path = path;
         this.extension = extension;
+        this.stat = { mtime: Date.now(), ctime: Date.now(), size: 0 };
     }
 }
 export class TAbstractFile { }

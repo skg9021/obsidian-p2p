@@ -86,6 +86,11 @@ export class TreeIndexService implements ITreeIndexService {
         this.idToPath.set(nodeId, path);
 
         if (persist) {
+            // If the node moved, remove its old path mapping from storage
+            if (oldPath && oldPath !== path) {
+                this.storage.deleteMapping(oldPath).catch(() => {});
+            }
+            
             this.storage.putMapping(path, nodeId).catch(err => {
                 logger.error(`[TreeIndexService] Failed to persist mapping: ${path} -> ${nodeId}`, err);
             });
@@ -138,8 +143,11 @@ export class TreeIndexService implements ITreeIndexService {
      */
     public getNodeByPath(path: string): LoroTreeNode | undefined {
         const id = this.getIDByPath(path);
-        if (id) return this.getNodeById(id);
-        return undefined;
+        return id ? this.getNodeById(id) : undefined;
+    }
+
+    public getCachedPath(nodeId: string): string | undefined {
+        return this.idToPath.get(nodeId);
     }
 
     private stringifyID(id: any): string {

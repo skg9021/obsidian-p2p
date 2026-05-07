@@ -124,6 +124,21 @@ export class FileTransferService {
      * 
      * @param full If true, performs a deep bit-level comparison instead of just metadata checks.
      */
+    /**
+     * Forces an immediate reconciliation pass, skipping the debounce timer.
+     */
+    public forceReconcile() {
+        this.debouncedReconcile(true);
+    }
+
+    /**
+     * Registers a peer as a known provider for a specific content hash.
+     * Called by SyncOrchestrator when processing incoming manifests.
+     */
+    public registerProvider(hash: string, loroId: string) {
+        this.prober.recordProvider(hash, loroId);
+    }
+
     private debouncedReconcile = debounce(async (full: boolean = false) => {
         if (!this.loro.tree) return;
 
@@ -182,11 +197,10 @@ export class FileTransferService {
      */
     private setupProviderActions() {
         this.networkManager.getAdapters().forEach(adapter => {
-            if (adapter instanceof TrysteroAdapter) {
-                const room = adapter.getRoom();
-                const adapterId = adapter.id;
+            const room = (adapter as any).getRoom ? (adapter as any).getRoom() : null;
+            const adapterId = adapter.id;
 
-                if (room && !this.transferAction[adapterId]) {
+            if (room && !this.transferAction[adapterId]) {
                     const [sendRequest, getRequest] = room.makeAction('f-req');
                     const [sendChunk, getChunk] = room.makeAction('f-data');
 
@@ -203,7 +217,6 @@ export class FileTransferService {
                         try { this.handleFileChunk(decode(data), peerId, adapterId); } catch(e) { logger.error('FileSync: Chunk decode fail', e); }
                     });
                 }
-            }
         });
     }
 
@@ -216,6 +229,7 @@ export class FileTransferService {
      * @param strategyId The network strategy (LAN/MQTT) to use for delivery.
      */
     async handleFileRequest(hash: string, peerId: string, strategyId: string) {
+        logger.info(`[FileSync] Received request for ${hash} from ${peerId}`);
         const nodeIds = this.reconciler.getNodesByHash(hash);
         if (nodeIds.length === 0) {
             logger.warn(`[FileSync] Received request for unknown hash: ${hash.substring(0, 8)} from Peer ${peerId}. Metadata desync likely.`);
@@ -229,11 +243,14 @@ export class FileTransferService {
         }
 
         const path = this.loro.getPath(LoroCore.stringifyID(node.id));
+        logger.debug(`[FileSync] Debug path for hash ${hash.substring(0, 8)}: ${path}`);
         const file = this.app.vault.getAbstractFileByPath(path);
+        const isTFile = !!(file && typeof file === 'object' && 'path' in file);
+        logger.debug(`[FileSync] Debug file for path ${path}: ${file ? 'FOUND' : 'NOT FOUND'} (isTFile: ${isTFile})`);
 
-        if (file instanceof TFile) {
+        if (isTFile) {
             try {
-                const data = await this.app.vault.readBinary(file);
+                const data = await this.app.vault.readBinary(file as any);
                 const actions = this.transferAction[strategyId];
                 if (!actions) return;
 
@@ -277,6 +294,7 @@ export class FileTransferService {
      * @param data Full binary data.
      */
     private async finalizeFile(hash: string, data: Uint8Array) {
+        logger.info(`[FileSync] Finalizing file ${hash}`);
         const nodeIds = this.reconciler.getNodesByHash(hash);
         if (nodeIds.length === 0) {
             logger.warn(`[FileSync] Finalize aborted: No nodes found for hash ${hash.substring(0, 8)}. Hash might have been orphaned during download.`);
@@ -303,7 +321,10 @@ export class FileTransferService {
                     await this.app.vault.createBinary(finalPath, data.buffer as any);
                 }
 
-                this.reconciler.updateCache(finalPath, hash, (this.app.vault.getAbstractFileByPath(finalPath) as TFile).stat.mtime);
+                // Persist binary in DocRepository snapshot store so getBinary/hasBinary can find it
+                await this.noteBlob.storeExternalSnapshot(hash, data);
+
+                this.reconciler.updateCache(finalPath, hash, (this.app.vault.getAbstractFileByPath(finalPath) as TFile).stat.mtime, nodeId);
                 logger.info(`[FileSync] Finalized: ${finalPath}`);
             } catch (e) {
                 logger.error(`[FileSync] Write failed for ${finalPath}`, e);
@@ -314,12 +335,28 @@ export class FileTransferService {
         this.s3Fallback.clear(hash);
         this.activeDownloads--;
         this.processQueue();
+        // Trigger completion event for tests and UI
+        this.loro.events.trigger('file:transfer-complete', { hash });
+        
         new Notice(`P2P Sync: Received content for ${hash.substring(0, 8)}`);
     }
 
     /**
      * Adds a hash to the download queue if not already present or pending.
      */
+    public async requestFile(hash: string, peerId: string, adapterId: string, nodeId?: string) {
+        if (this.pendingDownloads.has(hash)) return;
+        logger.info(`[FileSync] Requesting file ${hash} from ${peerId} (node: ${nodeId})`);
+        
+        // Record this peer as a provider if we know their Loro ID
+        const loroId = this.syncOrchestrator.getLoroId(peerId);
+        if (loroId) {
+            this.prober.recordProvider(hash, loroId);
+        }
+
+        this.queueDownload('unknown', hash, null);
+    }
+
     private queueDownload(path: string, hash: string, metadata: any) {
         if (this.pendingDownloads.has(hash)) return;
         if (this.downloadQueue.some(q => q.hash === hash)) return;

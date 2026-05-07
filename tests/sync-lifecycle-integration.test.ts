@@ -19,7 +19,7 @@ describe('Sync Lifecycle Integration', () => {
             workspace: { getActiveFile: jest.fn() }
         };
 
-        context = await createTestLoroService(mockApp);
+        context = await createTestLoroService({});
         networkManager = new NetworkManager();
         
         mockAdapter = {
@@ -60,9 +60,10 @@ describe('Sync Lifecycle Integration', () => {
         syncOrchestrator.initialize();
     });
 
-    afterEach(() => {
-        syncOrchestrator.destroy();
+    afterEach(async () => {
+        await syncOrchestrator.destroy();
         networkManager.destroy();
+        if (context && context.loroService) await context.loroService.destroy();
     });
 
     it('should trigger manifest broadcast when loro:sync-session-complete is emitted', async () => {

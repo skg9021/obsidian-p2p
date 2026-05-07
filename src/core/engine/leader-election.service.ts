@@ -9,6 +9,7 @@ export class LeaderElectionService {
     private isLeader = false;
     private listeners: Set<LeaderListener> = new Set();
     private checkInterval: any;
+    private initialTimeout: any;
 
     constructor(
         private loroService: LoroService,
@@ -24,7 +25,7 @@ export class LeaderElectionService {
         this.checkInterval = setInterval(() => this.evaluateLeadership(), 10000);
         
         // Initial evaluation
-        setTimeout(() => this.evaluateLeadership(), 1000);
+        this.initialTimeout = setTimeout(() => this.evaluateLeadership(), 1000);
     }
 
     public getIsLeader(): boolean {
@@ -82,6 +83,7 @@ export class LeaderElectionService {
 
     public destroy() {
         if (this.checkInterval) clearInterval(this.checkInterval);
+        if (this.initialTimeout) clearTimeout(this.initialTimeout);
         this.listeners.clear();
     }
 }

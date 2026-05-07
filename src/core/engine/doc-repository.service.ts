@@ -23,7 +23,7 @@ export class DocRepository implements IDocRepository {
     constructor(
         private app: App,
         private settings: P2PSettings,
-        private events: Events,
+        public events: Events,
         private storage: IDocStorage & IMetadataStorage & { initialize(): Promise<void>; destroy(): Promise<void>; clear(): Promise<void> }
     ) {
         // Lightweight constructor - only setup RAM data structures

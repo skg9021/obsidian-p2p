@@ -72,7 +72,7 @@ const createLogger = (level: string = 'info', context?: string): ILogger => ({
  * Global logger instance.
  * Configured for Obsidian environment (standard output).
  */
-export const logger: ILogger = createLogger();
+export const logger: ILogger = createLogger('info');
 
 /**
  * Configure the global logger instance based on user settings

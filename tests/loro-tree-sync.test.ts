@@ -65,8 +65,8 @@ describe('LoroTree Synchronization', () => {
         app = new (require('obsidian').App)();
         
         // Pass unique vault IDs to ensure distinct Peer Identities in shared environment
-        const resultA = await createTestLoroService(app, {}, 'vaultA');
-        const resultB = await createTestLoroService(app, {}, 'vaultB');
+        const resultA = await createTestLoroService({ vaultId: 'vaultA' });
+        const resultB = await createTestLoroService({ vaultId: 'vaultB' });
         
         serviceA = resultA.loroService;
         coreA = resultA.loroCore;
@@ -107,8 +107,8 @@ describe('LoroTree Synchronization', () => {
         if (serviceA) await serviceA.destroy();
         if (serviceB) await serviceB.destroy();
 
-        const resultA2 = await createTestLoroService(app, {}, 'vaultA2');
-        const resultB2 = await createTestLoroService(app, {}, 'vaultB2');
+        const resultA2 = await createTestLoroService({ vaultId: 'vaultA2' });
+        const resultB2 = await createTestLoroService({ vaultId: 'vaultB2' });
         serviceA = resultA2.service;
         coreA = resultA2.core;
         serviceB = resultB2.service;

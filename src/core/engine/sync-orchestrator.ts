@@ -75,6 +75,12 @@ export class SyncOrchestrator implements IDestroyable {
     /** Set of adapter IDs that currently see a specific Loro Peer. */
     private peerAdapters: Map<string, Set<string>> = new Map();
 
+    private fileTransfer: any = null;
+
+    public setFileTransfer(service: any) {
+        this.fileTransfer = service;
+    }
+
     public initialize() {
         this.setupEventListeners();
         this.setupNetworkListeners();
@@ -261,6 +267,13 @@ export class SyncOrchestrator implements IDestroyable {
      * Returns a specific peer's metadata and the first adapter it was seen on.
      * Used by services that need to send targeted messages (e.g. FileTransfer, ConfigSharing).
      */
+    /**
+     * Resolves a transport-layer peer ID (e.g. from Trystero) to a Loro Peer ID.
+     */
+    public getLoroId(transportId: string): string | undefined {
+        return this.transportToLoro.get(transportId);
+    }
+
     public getPeerProvider(loroId: string): { adapterId: string; peer: any } | null {
         const peer = this.peers.get(loroId);
         const adapters = this.peerAdapters.get(loroId);
@@ -418,6 +431,22 @@ export class SyncOrchestrator implements IDestroyable {
 
         // Process ghost buffer for nodes that might have just materialized
         this.processGhostBuffer();
+
+        // Proactively trigger file reconciliation to avoid waiting for the 1.5s debounce
+        // if we just received a manifest that might contain binary assets.
+        if (this.fileTransfer) {
+            // Register the manifest sender as a provider for binary hashes they advertise.
+            // Without this, processQueue() would find no providers and the download would never start.
+            const senderLoroId = this.getLoroId(peerId) || peerId;
+            for (const [nodeId, remoteMeta] of Object.entries(manifest)) {
+                if (remoteMeta.hash) {
+                    this.fileTransfer.registerProvider(remoteMeta.hash, senderLoroId);
+                }
+            }
+
+            logger.info('[SyncOrchestrator] Manifest processing complete -> triggering proactive file reconciliation');
+            this.fileTransfer.forceReconcile();
+        }
     }
 
     public destroy(): void {
@@ -508,6 +537,17 @@ export class SyncOrchestrator implements IDestroyable {
             this.broadcastManifest();
             this.scheduleConflictResolution();
             this.processGhostBuffer();
+        });
+
+        // 8. Binary Updated (Local) -> Broadcast Manifest
+        this.registerInternalEvent('note:binary-updated', (nodeId: string, hash: string) => {
+            if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
+            logger.info(`[SyncOrchestrator] Binary updated for ${nodeId.substring(0, 8)} (${hash.substring(0, 8)}) -> Tracking hash and triggering manifest broadcast`);
+            
+            // CRITICAL: We must track this hash->nodeId mapping locally so we can serve f-probe/f-req requests
+            this.state.trackHash(hash, nodeId);
+            
+            this.broadcastManifest();
         });
     }
 

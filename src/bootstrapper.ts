@@ -12,6 +12,7 @@ import { ConflictResolver } from './core/engine/conflict-resolver';
 import { PresenceService } from './core/engine/presence.service';
 import { HistoryService } from './core/engine/history.service';
 import { LoroService } from './core/engine/loro.service';
+import { LoroIdentityManager } from './core/engine/loro-identity-manager';
 import { NetworkManager } from './core/engine/network-manager.service';
 import { TrysteroAdapter } from './adapters/network/trystero-adapter';
 import { joinRoom as joinMqttRoom } from './mqtt-patched';
@@ -121,7 +122,8 @@ export class P2PBootstrapper {
             // PHASE 0: Pure Instantiation (Synchronous, Lightweight)
             // No side effects allowed in constructors.
             
-            const storageProvider = new IndexedDBStorageProvider();
+            const vaultId = LoroIdentityManager.getVaultId();
+            const storageProvider = new IndexedDBStorageProvider(`p2p-note-blobs-${vaultId}`);
             this.noteBlob = new DocRepository(app, settings, events, storageProvider);
             
             this.loroCore = new LoroCore();
@@ -140,7 +142,7 @@ export class P2PBootstrapper {
             this.conflict = new ConflictResolver(this.loroCore, settings, this.noteBlob, this.reconciliationState);
             
             // LoroService Facade (passing reconciler for legacy compat during transition)
-            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.treeIndex, this.conflict, this.presence, history);
+            this.loroService = new LoroService(app, plugin, settings, events, this.loroCore, this.reconciler, this.treeIndex, this.conflict, this.presence, history, storageProvider);
             
             this.syncOrchestrator = new SyncOrchestrator(app, events, this.loroService, this.noteBlob, this.networkManager, this.stateTracker, this.reconciler, this.conflict, this.reconciliationState, this.treeIndex);
             
@@ -155,6 +157,7 @@ export class P2PBootstrapper {
                 app, this.loroService, this.networkManager, this.noteBlob, settings, 
                 this.s3Sync, this.reconciler, this.syncOrchestrator
             );
+            this.syncOrchestrator.setFileTransfer(this.fileTransfer);
 
             this.configSharing = new ConfigSharingService(
                 this.loroService,

@@ -140,7 +140,13 @@ export class LoroSyncableDocument implements ISyncableDocument {
         const meta = this.getMetadata(nodeId);
         if (meta) {
             this.setMetadata(nodeId, { ...meta, hash, mtime: Date.now() });
+            this.noteBlob.events.trigger('note:binary-updated', nodeId, hash);
         }
+    }
+
+    public async hasBinary(hash: string): Promise<boolean> {
+        const snapshot = await this.noteBlob.getStoredSnapshot(hash);
+        return !!snapshot;
     }
 
     public getRoots(): string[] {
