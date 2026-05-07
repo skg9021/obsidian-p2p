@@ -416,14 +416,14 @@ export class SyncOrchestrator implements IDestroyable {
         // If the reconciler is busy with structural changes, wait for it to stabilize
         // before we start pulling blobs for potentially duplicate nodes.
         if (!this.reconciler.isStable) {
-            logger.info('[SyncOrchestrator] Deferring manifest processing: Reconciler is unstable');
+            logger.debug('[SyncOrchestrator] Deferring manifest processing: Reconciler is unstable');
             this.reconciler.onStabilityChange(() => {
                 this.handleManifest(manifest, peerId, adapterId);
             });
             return;
         }
 
-        logger.info(`[SyncOrchestrator] Received note manifest from ${peerId} via ${adapterId} (${Object.keys(manifest).length} entries)`);
+        logger.debug(`[SyncOrchestrator] Received note manifest from ${peerId} via ${adapterId} (${Object.keys(manifest).length} entries)`);
 
         for (const [nodeId, remoteMeta] of Object.entries(manifest)) {
             await this.processManifestEntry(nodeId, remoteMeta, peerId, adapterId);
@@ -533,7 +533,7 @@ export class SyncOrchestrator implements IDestroyable {
         // 7. Sync Complete (Root Doc)
         this.registerInternalEvent('loro:sync-session-complete', async () => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            logger.info('[SyncOrchestrator] Loro sync session complete -> Triggering manifest broadcast & cleanup');
+            logger.debug('[SyncOrchestrator] Loro sync session complete -> Triggering manifest broadcast & cleanup');
             this.broadcastManifest();
             this.scheduleConflictResolution();
             this.processGhostBuffer();
@@ -746,10 +746,15 @@ export class SyncOrchestrator implements IDestroyable {
             this.conflictTimer = null;
             if (this.isDestroyed) return;
             try {
-                logger.info('[SyncOrchestrator] Triggering deferred conflict resolution pass...');
-                await this.conflictResolver.resolveSemanticConflicts();
-                // Materialize any renames/deletions that ConflictResolver made
-                this.loro.requestReconcile();
+                logger.debug('[SyncOrchestrator] Triggering deferred conflict resolution pass...');
+                const modified = await this.conflictResolver.resolveSemanticConflicts();
+                
+                // ONLY trigger reconciliation if structural mutations actually occurred.
+                // This breaks the infinite sync loop (issue #19).
+                if (modified) {
+                    logger.info('[SyncOrchestrator] Conflicts resolved -> Triggering reconciliation');
+                    this.loro.requestReconcile();
+                }
             } catch (e) {
                 logger.error('[SyncOrchestrator] Conflict resolution failed', e);
             }
@@ -838,7 +843,7 @@ export class SyncOrchestrator implements IDestroyable {
     private startHealingLoop() {
         this.healingInterval = setInterval(() => {
             if (this.isDestroyed || this.stateTracker.getState() < SystemState.READY) return;
-            logger.info('[SyncOrchestrator] Periodic background healing: Broadcasting manifest');
+            logger.debug('[SyncOrchestrator] Periodic background healing: Broadcasting manifest');
             this.broadcastManifest();
         }, 60000); // 60s background healing loop
     }

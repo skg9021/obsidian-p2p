@@ -20,11 +20,14 @@ export class ConflictResolver {
      * Deterministically resolves name collisions in the Loro Tree.
      * Phase 1: Folder Evacuation (Top-Down)
      * Phase 2: File Deduplication (Bottom-Up)
+     * 
+     * @returns Promise<boolean> - True if any structural mutations occurred.
      */
-    public async resolveSemanticConflicts() {
-        if (!this.core.tree) return;
+    public async resolveSemanticConflicts(): Promise<boolean> {
+        if (!this.core.tree) return false;
         
-        logger.info('[ConflictResolver] Starting high-fidelity reconciliation...');
+        let modified = false;
+        logger.debug('[ConflictResolver] Starting high-fidelity reconciliation...');
 
         const processLevel = async (nodes: LoroTreeNode[]) => {
             // Group by name for collision detection
@@ -82,6 +85,7 @@ export class ConflictResolver {
                             if (!child.isDeleted() && !winner.isDeleted()) {
                                 try {
                                     this.core.tree.move(child.id, winner.id);
+                                    modified = true;
                                 } catch (e) {
                                     logger.warn(`[ConflictResolver] Failed to move child ${child.id} to ${winnerId}: ${e}`);
                                 }
@@ -91,6 +95,7 @@ export class ConflictResolver {
                             try {
                                 this.core.tree.delete(loser.id);
                                 this.core.vaultRegistry.delete(loserId);
+                                modified = true;
                             } catch (e) {
                                 logger.error(`[ConflictResolver] Failed to delete folder ${loserId}: ${e}`);
                             }
@@ -131,6 +136,7 @@ export class ConflictResolver {
                                 try {
                                     this.core.tree.delete(loser.id);
                                     this.core.vaultRegistry.delete(loserId);
+                                    modified = true;
                                 } catch (e) {
                                     logger.error(`[ConflictResolver] Failed to silent-delete file ${loserId}: ${e}`);
                                 }
@@ -148,8 +154,9 @@ export class ConflictResolver {
                             const ext = lastDot > 0 ? originalName.substring(lastDot) : '';
                             const newName = `${nameNoExt}${conflictSuffix}${ext}`;
                             
-                            logger.warn(`[ConflictResolver] Conflict Rename: ${originalName} -> ${newName}`);
+                            logger.info(`[ConflictResolver] Conflict Rename: ${originalName} -> ${newName}`);
                             this.core.vaultRegistry.set(loserId, { ...loserMeta, filename: newName });
+                            modified = true;
                         }
                     }
                     
@@ -162,8 +169,15 @@ export class ConflictResolver {
 
         const roots = (this.core.tree as any).roots() || [];
         await processLevel(roots);
-        this.core.doc.commit({ timestamp: Date.now() / 1000 });
-        logger.info('[ConflictResolver] Semantic reconciliation complete.');
+        
+        if (modified) {
+            this.core.doc.commit({ timestamp: Date.now() / 1000 });
+            logger.info('[ConflictResolver] Semantic reconciliation complete (mutations applied).');
+        } else {
+            logger.debug('[ConflictResolver] Semantic reconciliation complete (no changes).');
+        }
+
+        return modified;
     }
 
     private async recurse(node: LoroTreeNode, cb: (nodes: LoroTreeNode[]) => Promise<void>) {
