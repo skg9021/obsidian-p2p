@@ -13,7 +13,7 @@ These rules apply to all AI agents working on this codebase.
 ## 2. Transparency & Reasoning
 - **Thought Process**: Before taking any action (writing files, running tests), you MUST output a "Reasoning/Plan" section in your response. This section should clearly explain what you are about to do and why.
 - **Tool Usage**: Prefer using built-in file manipulation tools. For searching, use `ripgrep` (`rg`) if available.
-- **System Time**: Always use the system clock for timestamps in logs (`scratchpad.md`) and `.code-task.md` frontmatter. Run the command `date "+%Y-%m-%d %H:%M:%S"` to get a human-readable format.
+- **System Time**: Always use the system clock for timestamps in logs (`scratchpad.md`) and `.code-task.md` frontmatter.
 
 ## 3. Testing & TDD
 - **TDD First**: Use the `tdd` skill for every feature implementation.
