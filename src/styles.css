@@ -1,10 +1,10 @@
-@import "ui/design-tokens.css";
+@import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200');
 
-/* Global Styles for Obsidian Harmony */
+/* Global Styles for Obsidian Harmony - Nexus Sync Edition */
 .p2p-sidebar-container {
-  background-color: var(--p2p-bg-base);
-  color: var(--p2p-text-primary);
-  font-family: var(--font-interface, 'Inter', -apple-system, BlinkMacSystemFont, sans-serif);
+  background-color: var(--p2p-nexus-bg-base);
+  color: var(--p2p-nexus-text-main);
+  font-family: var(--p2p-nexus-font-body);
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -17,7 +17,7 @@
   font-size: 1.1rem;
   font-weight: 600;
   letter-spacing: -0.01em;
-  color: var(--p2p-text-primary);
+  color: var(--p2p-nexus-text-main);
 }
 
 .p2p-label-sm {
@@ -25,51 +25,51 @@
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--p2p-text-secondary);
+  color: var(--p2p-nexus-text-muted);
 }
 
 /* Monospace for Metadata */
 .p2p-mono {
-  font-family: var(--font-monospace);
+  font-family: var(--p2p-nexus-font-mono);
   font-size: 0.85em;
-  color: var(--p2p-text-muted);
+  color: var(--p2p-nexus-text-muted);
 }
 
 /* Card & Surface Elements */
 .p2p-card {
-  background-color: var(--p2p-bg-surface);
-  border-radius: var(--p2p-radius-md);
-  padding: var(--p2p-spacing-base);
+  background-color: var(--p2p-nexus-bg-surface);
+  border-radius: var(--p2p-nexus-radius-md);
+  padding: 12px;
   margin-bottom: 8px;
   transition: all 0.2s ease;
-  border: 1px solid var(--p2p-border-subtle);
+  border: 1px solid var(--p2p-nexus-border-subtle);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
 
 .p2p-card:hover {
-  border-color: var(--p2p-accent-primary);
+  border-color: var(--p2p-nexus-primary);
   transform: translateY(-1px);
 }
 
 .p2p-card.active {
-  border-color: var(--p2p-accent-primary);
-  background-color: var(--p2p-bg-muted);
+  border-color: var(--p2p-nexus-primary);
+  background-color: var(--p2p-nexus-bg-base);
 }
 
 /* Button Variants */
 .p2p-btn-primary {
-  background-color: var(--p2p-accent-primary);
+  background-color: var(--p2p-nexus-primary);
   color: #FFFFFF;
   border: none;
-  border-radius: var(--p2p-radius-md);
+  border-radius: var(--p2p-nexus-radius-md);
   padding: 8px 16px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.2s;
+  transition: opacity 0.2s;
 }
 
 .p2p-btn-primary:hover {
-  background-color: var(--p2p-accent-hover);
+  opacity: 0.9;
 }
 
 /* Badges */
@@ -83,8 +83,8 @@
 }
 
 .p2p-badge.success {
-  background-color: rgba(16, 185, 129, 0.1);
-  color: var(--p2p-success);
+  background-color: var(--p2p-nexus-success-subtle);
+  color: var(--p2p-nexus-success);
 }
 
 /* Custom Scrollbar */
@@ -95,37 +95,37 @@
   background: transparent;
 }
 .p2p-sidebar-container ::-webkit-scrollbar-thumb {
-  background: var(--p2p-border-subtle);
+  background: var(--p2p-nexus-border-subtle);
   border-radius: 10px;
 }
 .p2p-sidebar-container ::-webkit-scrollbar-thumb:hover {
-  background: var(--p2p-accent-primary);
+  background: var(--p2p-nexus-primary);
 }
 
 /* Modal Enhancements */
 .p2p-modal-title {
   margin-top: 0;
-  margin-bottom: var(--p2p-spacing-base);
-  color: var(--p2p-accent-primary);
-  border-bottom: 1px solid var(--p2p-border-subtle);
+  margin-bottom: 16px;
+  color: var(--p2p-nexus-primary);
+  border-bottom: 1px solid var(--p2p-nexus-border-subtle);
   padding-bottom: 8px;
 }
 
 .p2p-modal-desc {
-  color: var(--p2p-text-secondary);
+  color: var(--p2p-nexus-text-muted);
   font-size: 0.95rem;
-  margin-bottom: var(--p2p-spacing-lg);
+  margin-bottom: 24px;
 }
 
 .p2p-qr-wrap {
   display: flex;
   justify-content: center;
   align-items: center;
-  padding: var(--p2p-spacing-lg);
-  background: #FFFFFF; /* QR codes need white background for scanning */
-  border-radius: var(--p2p-radius-lg);
-  border: 1px solid var(--p2p-border-subtle);
-  margin: var(--p2p-spacing-lg) 0;
+  padding: 24px;
+  background: #FFFFFF;
+  border-radius: var(--p2p-nexus-radius-lg);
+  border: 1px solid var(--p2p-nexus-border-subtle);
+  margin: 24px 0;
 }
 
 .p2p-qr-wrap img {
@@ -134,28 +134,28 @@
 }
 
 .p2p-qr-meta {
-  font-family: var(--font-monospace);
+  font-family: var(--p2p-nexus-font-mono);
   font-size: 0.8rem;
-  color: var(--p2p-text-muted);
+  color: var(--p2p-nexus-text-muted);
   text-align: center;
-  background: var(--p2p-bg-muted);
+  background: var(--p2p-nexus-bg-surface);
   padding: 4px 8px;
-  border-radius: var(--p2p-radius-sm);
+  border-radius: var(--p2p-nexus-radius-sm);
 }
 
 .p2p-scanner-wrap {
   width: 100%;
   min-height: 300px;
-  border-radius: var(--p2p-radius-lg);
+  border-radius: var(--p2p-nexus-radius-lg);
   overflow: hidden;
-  border: 1px solid var(--p2p-border-subtle);
+  border: 1px solid var(--p2p-nexus-border-subtle);
   background: #000;
 }
 
 .p2p-fallback-wrap {
-  margin-top: var(--p2p-spacing-lg);
-  padding-top: var(--p2p-spacing-base);
-  border-top: 1px solid var(--p2p-border-subtle);
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--p2p-nexus-border-subtle);
   text-align: center;
 }
 
