@@ -1,0 +1,232 @@
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="utf-8">
+<meta content="width=device-width, initial-scale=1.0" name="viewport">
+<title>History &amp; Time Travel - P2P Sync Center</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet">
+<link href="../../../src/ui/nexus-sync-tokens.css" rel="stylesheet">
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "primary": "var(--p2p-nexus-primary)",
+                        "primary-subtle": "var(--p2p-nexus-primary-subtle)",
+                        "danger-subtle": "var(--p2p-nexus-danger-subtle)",
+                        "success-subtle": "var(--p2p-nexus-success-subtle)",
+                        "border-subtle": "var(--p2p-nexus-border-subtle)",
+                        "surface": "var(--p2p-nexus-bg-surface)",
+                        "warning": "var(--p2p-nexus-warning)",
+                        "text-main": "var(--p2p-nexus-text-main)",
+                        "background": "var(--p2p-nexus-bg-base)",
+                        "warning-subtle": "var(--p2p-nexus-warning-subtle)",
+                        "text-muted": "var(--p2p-nexus-text-muted)",
+                        "danger": "var(--p2p-nexus-danger)",
+                        "success": "var(--p2p-nexus-success)"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.125rem",
+                        "lg": "0.25rem",
+                        "xl": "0.5rem",
+                        "full": "0.75rem"
+                    },
+                    "spacing": {
+                        "timeline-offset": "30px",
+                        "section-margin": "24px",
+                        "base": "4px",
+                        "container-padding": "12px",
+                        "item-gap": "8px"
+                    },
+                    "fontFamily": {
+                        "tooltip": ["Plus Jakarta Sans"],
+                        "body-main": ["Plus Jakarta Sans"],
+                        "body-sm": ["Plus Jakarta Sans"],
+                        "timeline-header": ["Space Grotesk"],
+                        "data-mono": ["JetBrains Mono"],
+                        "nav-brand": ["Space Grotesk"],
+                        "section-label": ["Space Grotesk"]
+                    },
+                    "fontSize": {
+                        "tooltip": ["10px", {"lineHeight": "12px", "fontWeight": "500"}],
+                        "body-main": ["14px", {"lineHeight": "20px", "fontWeight": "500"}],
+                        "body-sm": ["13px", {"lineHeight": "18px", "fontWeight": "400"}],
+                        "timeline-header": ["14px", {"lineHeight": "18px", "fontWeight": "600"}],
+                        "data-mono": ["10px", {"lineHeight": "12px", "fontWeight": "400"}],
+                        "nav-brand": ["20px", {"lineHeight": "28px", "fontWeight": "700"}],
+                        "section-label": ["10px", {"lineHeight": "14px", "letterSpacing": "0.05em", "fontWeight": "700"}]
+                    }
+                },
+            },
+        }
+    </script>
+<style>
+        body {
+            min-height: 100dvh;
+            font-family: 'Plus Jakarta Sans', sans-serif;
+        }
+        details > summary {
+            list-style: none;
+        }
+        details > summary::-webkit-details-marker {
+            display: none;
+        }
+        details[open] .expand-icon {
+            transform: rotate(180deg);
+        }
+    </style>
+</head>
+<body class="bg-background min-h-screen antialiased selection:bg-primary selection:text-white pb-6">
+<!-- Header -->
+<header class="sticky top-0 z-50 bg-background border-b border-border-subtle">
+<div class="px-4 pt-3 pb-1 flex items-center justify-between">
+<h1 class="font-nav-brand text-nav-brand text-text-main">&nbsp;Obsidian Sync</h1>
+<button class="text-text-muted p-1 rounded hover:bg-surface transition-colors focus:outline-none">
+<span class="material-symbols-outlined text-[20px]">more_vert</span>
+</button>
+</div>
+<div class="flex px-4">
+<button class="flex-1 py-2.5 text-body-sm font-semibold text-primary border-b-2 border-primary transition-colors">
+            Sync
+        </button>
+<button class="flex-1 py-2.5 text-body-sm font-medium text-text-muted hover:text-text-main transition-colors">
+            Rooms
+        </button>
+<button class="flex-1 py-2.5 text-body-sm font-medium text-text-muted hover:text-text-main transition-colors">
+            Settings
+        </button>
+</div>
+</header>
+<!-- Main Content: Timeline -->
+<main class="relative pt-4 overflow-x-hidden">
+<!-- Active Transfers (Ultra-Compact) -->
+<section class="px-4 mb-5 relative z-20">
+<div class="bg-surface border border-border-subtle rounded-lg overflow-hidden shadow-none">
+<button class="w-full flex items-center justify-between px-3 py-2 border-b border-border-subtle/50 hover:bg-black/[0.02]">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[16px] text-primary">sync</span>
+<h3 class="font-section-label text-section-label text-text-main">ACTIVE TRANSFERS (2)</h3>
+</div>
+<span class="material-symbols-outlined text-[16px] text-text-muted">expand_less</span>
+</button>
+<div class="p-2 flex flex-col gap-1.5">
+<!-- Binary Transfer 1 -->
+<div class="px-1">
+<div class="flex items-center justify-between mb-1">
+<p class="font-medium text-text-main text-[12px] truncate flex-1">Core_Logic.js</p>
+<span class="text-[9px] font-bold text-primary bg-primary-subtle px-1 rounded-sm border border-primary/10">NB</span>
+</div>
+<div class="w-full bg-border-subtle h-[3px] rounded-full overflow-hidden">
+<div class="bg-primary h-full w-[65%]"></div>
+</div>
+</div>
+<!-- Binary Transfer 2 -->
+<div class="px-1">
+<div class="flex items-center justify-between mb-1">
+<p class="font-medium text-text-main text-[12px] truncate flex-1">Assets_v2.zip</p>
+<span class="text-[9px] font-bold text-success bg-success-subtle px-1 rounded-sm border border-success/10">RK</span>
+</div>
+<div class="w-full bg-border-subtle h-[3px] rounded-full overflow-hidden">
+<div class="bg-primary h-full w-[32%]"></div>
+</div>
+</div>
+</div>
+</div>
+</section>
+<!-- Session Group 1: Today (Compact Collapsible) -->
+<details class="group mb-3 px-4" open="">
+<summary class="cursor-pointer flex items-center justify-between py-1">
+<div class="flex items-baseline gap-2">
+<h2 class="font-timeline-header text-timeline-header text-text-main">Today, 14:32</h2>
+<p class="text-text-muted text-[12px]">3 files</p>
+</div>
+<span class="material-symbols-outlined text-text-muted text-[18px] expand-icon transition-transform duration-200">expand_more</span>
+</summary>
+<div class="flex flex-col gap-1 mt-2">
+<!-- Entry 1 -->
+<div class="bg-surface border border-border-subtle rounded-lg p-2 flex items-center shadow-none">
+<div class="w-7 h-7 rounded bg-primary-subtle text-primary flex items-center justify-center mr-2.5 shrink-0">
+<span class="material-symbols-outlined text-[16px] font-bold">call_merge</span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-1.5">
+<p class="font-semibold text-text-main text-[13px] truncate">Project_Proposal.md</p>
+<span class="text-[8px] uppercase font-bold text-primary tracking-tighter">Merged</span>
+</div>
+<p class="font-data-mono text-text-muted text-data-mono truncate mt-0">work/docs/</p>
+</div>
+<div class="ml-2 shrink-0">
+<div class="w-7 h-7 rounded-full bg-primary-subtle flex items-center justify-center text-primary text-[10px] font-bold border border-primary/10">JD</div>
+</div>
+</div>
+<!-- Entry 2 -->
+<div class="bg-surface border border-border-subtle rounded-lg p-2 flex items-center shadow-none">
+<div class="w-7 h-7 rounded bg-success-subtle text-success flex items-center justify-center mr-2.5 shrink-0">
+<span class="material-symbols-outlined text-[16px] font-bold">cloud_download</span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-1.5">
+<p class="font-semibold text-text-main text-[13px] truncate">Design_Specs.pdf</p>
+<span class="text-[8px] uppercase font-bold text-success tracking-tighter">Transferred</span>
+</div>
+<p class="font-data-mono text-text-muted text-data-mono truncate mt-0">projects/nexus/</p>
+</div>
+<div class="ml-2 shrink-0">
+<div class="w-7 h-7 rounded-full bg-warning-subtle flex items-center justify-center text-warning text-[10px] font-bold border border-warning/10">MB</div>
+</div>
+</div>
+<!-- Entry 3 -->
+<div class="bg-surface border border-border-subtle rounded-lg p-2 flex items-center shadow-none opacity-70">
+<div class="w-7 h-7 rounded bg-danger-subtle text-danger flex items-center justify-center mr-2.5 shrink-0">
+<span class="material-symbols-outlined text-[16px] font-bold">remove</span>
+</div>
+<div class="flex-1 min-w-0">
+<p class="font-semibold text-text-muted text-[13px] truncate line-through">old_draft.txt</p>
+<p class="font-data-mono text-text-muted text-data-mono truncate mt-0">archive/</p>
+</div>
+<div class="ml-2 shrink-0">
+<div class="w-7 h-7 rounded-full bg-border-subtle flex items-center justify-center text-text-muted text-[10px] font-bold border border-border-subtle">JD</div>
+</div>
+</div>
+</div>
+</details>
+<!-- Session Group 2: Yesterday (Compact Collapsible) -->
+<details class="group mb-6 px-4">
+<summary class="cursor-pointer flex items-center justify-between py-1">
+<div class="flex items-baseline gap-2">
+<h2 class="font-timeline-header text-timeline-header text-text-main">Yesterday, 10:15</h2>
+<p class="text-text-muted text-[12px]">1 file</p>
+</div>
+<span class="material-symbols-outlined text-text-muted text-[18px] expand-icon transition-transform duration-200">expand_more</span>
+</summary>
+<div class="flex flex-col gap-1 mt-2">
+<div class="bg-surface border border-border-subtle rounded-lg p-2 flex items-center shadow-none">
+<div class="w-7 h-7 rounded bg-primary-subtle text-primary flex items-center justify-center mr-2.5 shrink-0">
+<span class="material-symbols-outlined text-[16px] font-bold">sync</span>
+</div>
+<div class="flex-1 min-w-0">
+<div class="flex items-center gap-1.5">
+<p class="font-semibold text-text-main text-[13px] truncate">Settings.json</p>
+<span class="text-[8px] uppercase font-bold text-primary tracking-tighter">Synced</span>
+</div>
+<p class="font-data-mono text-text-muted text-data-mono truncate mt-0">.config/</p>
+</div>
+<div class="ml-2 shrink-0">
+<div class="w-7 h-7 rounded-full bg-primary-subtle flex items-center justify-center text-primary text-[10px] font-bold border border-primary/10">RK</div>
+</div>
+</div>
+</div>
+</details>
+<!-- Load More -->
+<div class="px-4 py-4 flex flex-col items-center relative z-20">
+<button class="w-full py-2 px-4 bg-white border border-border-subtle rounded-lg text-body-sm font-semibold text-text-main hover:bg-surface transition-colors flex items-center justify-center gap-2 shadow-none">
+<span class="material-symbols-outlined text-[18px]">expand_more</span>
+            Load more history
+        </button>
+<p class="mt-3 text-[10px] font-bold text-text-muted uppercase tracking-widest">Showing last 30 days</p>
+</div>
+</main>
+
+
+</body></html>

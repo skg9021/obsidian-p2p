@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html class="dark" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    colors: {
+                        "forest-active": "#388E3C",
+                        "burnt-orange": "#E65100",
+                        "earthy-maroon": "#D32F2F",
+                        "obsidian-bg": "#131313",
+                        "obsidian-surface": "#1b1b1c",
+                        "obsidian-container": "#202020",
+                        "obsidian-high": "#2a2a2a",
+                        "obsidian-border": "#424753",
+                        "light-gray": "#e5e2e1",
+                        "muted-gray": "#c2c6d6"
+                    },
+                    fontFamily: {
+                        "headline": ["Inter"],
+                        "body": ["Inter"],
+                        "label": ["Inter"]
+                    },
+                    borderRadius: {"DEFAULT": "0.125rem", "lg": "0.25rem", "xl": "0.5rem", "full": "0.75rem"},
+                },
+            },
+        }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+            vertical-align: middle;
+        }
+        body {
+            background-color: #131313;
+            color: #e5e2e1;
+            font-family: 'Inter', sans-serif;
+        }::-webkit-scrollbar {
+            width: 4px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #424753;
+            border-radius: 10px;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen p-4">
+<div class="flex flex-col h-[700px] w-64 bg-obsidian-surface border-r border-obsidian-border/15 overflow-hidden shadow-2xl">
+<header class="flex justify-between items-center h-12 px-3 w-full bg-obsidian-bg">
+<div class="flex items-center gap-2">
+<span class="text-xs font-bold tracking-widest uppercase text-light-gray">P2P Collaboration</span>
+</div>
+<div class="flex gap-2 text-burnt-orange">
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded">sync</button>
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded">settings</button>
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded text-muted-gray">more_vert</button>
+</div>
+</header>
+<nav class="flex p-2 gap-1 bg-obsidian-surface">
+<button class="flex-1 flex items-center justify-center gap-2 bg-obsidian-high text-light-gray border-l-2 border-forest-active px-4 py-2 font-inter text-sm antialiased transition-all duration-200 ease-in-out cursor-pointer">
+<span class="material-symbols-outlined text-sm">history</span>
+<span class="text-xs font-medium">History</span>
+</button>
+<button class="flex-1 flex items-center justify-center gap-2 text-muted-gray px-4 py-2 font-inter text-sm antialiased hover:bg-obsidian-container hover:text-light-gray transition-all duration-200 ease-in-out cursor-pointer">
+<span class="material-symbols-outlined text-sm">groups</span>
+<span class="text-xs font-medium">Rooms</span>
+</button>
+</nav>
+<div class="flex-1 overflow-y-auto px-3 py-4 flex flex-col gap-4">
+<div class="flex flex-col gap-1">
+<span class="text-[10px] font-mono text-muted-gray/60 uppercase tracking-tighter">Today</span>
+</div>
+<div class="flex gap-3 group cursor-pointer p-2 rounded hover:bg-obsidian-container transition-all">
+<div class="flex-shrink-0 w-8 h-8 rounded-full bg-obsidian-high border border-obsidian-border/30 flex items-center justify-center text-[10px] font-bold text-muted-gray">
+                SK
+            </div>
+<div class="flex flex-col min-w-0">
+<div class="flex items-center gap-1.5">
+<span class="text-xs font-semibold text-light-gray truncate">skg9021</span>
+<span class="text-[10px] text-muted-gray">edited 2 mins ago</span>
+</div>
+<p class="text-[11px] text-muted-gray leading-relaxed mt-1 line-clamp-2">
+<span class="text-forest-active font-mono">+</span> added section on P2P protocols
+                </p>
+</div>
+</div>
+<div class="flex gap-3 group cursor-pointer p-2 rounded hover:bg-obsidian-container transition-all">
+<div class="flex-shrink-0 w-8 h-8 rounded-full bg-earthy-maroon/20 border border-earthy-maroon/30 flex items-center justify-center text-[10px] font-bold text-earthy-maroon">
+                JD
+            </div>
+<div class="flex flex-col min-w-0">
+<div class="flex items-center gap-1.5">
+<span class="text-xs font-semibold text-light-gray truncate">janedoe_archivist</span>
+<span class="text-[10px] text-muted-gray">14 mins ago</span>
+</div>
+<p class="text-[11px] text-muted-gray leading-relaxed mt-1 line-clamp-2">
+<span class="text-earthy-maroon font-mono">-</span> removed legacy rpc-calls
+                </p>
+</div>
+</div>
+<div class="flex gap-3 group cursor-pointer p-2 rounded hover:bg-obsidian-container transition-all">
+<div class="flex-shrink-0 w-8 h-8 rounded-full bg-obsidian-high border border-obsidian-border/30 flex items-center justify-center text-[10px] font-bold text-muted-gray">
+                NM
+            </div>
+<div class="flex flex-col min-w-0">
+<div class="flex items-center gap-1.5">
+<span class="text-xs font-semibold text-light-gray truncate">node_master</span>
+<span class="text-[10px] text-muted-gray">1 hour ago</span>
+</div>
+<p class="text-[11px] text-muted-gray leading-relaxed mt-1 line-clamp-2">
+<span class="text-muted-gray font-mono">~</span> renamed "Untitled" to "Core Specs"
+                </p>
+</div>
+</div>
+<div class="flex gap-3 group cursor-pointer p-2 rounded hover:bg-obsidian-container transition-all">
+<div class="flex-shrink-0 w-8 h-8 rounded-full bg-obsidian-bg border border-forest-active/40 flex items-center justify-center text-[10px] font-bold text-forest-active">
+                AS
+            </div>
+<div class="flex flex-col min-w-0">
+<div class="flex items-center gap-1.5">
+<span class="text-xs font-semibold text-light-gray truncate">AliceSync</span>
+<span class="text-[10px] text-muted-gray">3 hours ago</span>
+</div>
+<p class="text-[11px] text-muted-gray leading-relaxed mt-1 line-clamp-2">
+<span class="text-forest-active font-mono">+</span> pushed 12 new nodes to registry
+                </p>
+</div>
+</div>
+</div>
+<footer class="p-3 bg-obsidian-bg/50">
+<button class="w-full flex items-center justify-center gap-2 py-2 px-4 rounded bg-obsidian-container hover:bg-obsidian-high text-burnt-orange text-xs font-semibold transition-colors active:scale-95">
+<span class="material-symbols-outlined text-sm">visibility</span>
+            View full history
+        </button>
+</footer>
+</div>
+<div class="mx-8 h-64 border-l border-obsidian-border/20"></div>
+<div class="flex flex-col h-[700px] w-64 bg-obsidian-surface border-r border-obsidian-border/15 overflow-hidden shadow-2xl">
+<header class="flex justify-between items-center h-12 px-3 w-full bg-obsidian-bg">
+<div class="flex items-center gap-2">
+<span class="text-xs font-bold tracking-widest uppercase text-light-gray">P2P Collaboration</span>
+</div>
+<div class="flex gap-2 text-burnt-orange">
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded">sync</button>
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded">settings</button>
+<button class="material-symbols-outlined text-lg cursor-pointer active:scale-95 hover:bg-obsidian-container transition-colors p-1 rounded text-muted-gray">more_vert</button>
+</div>
+</header>
+<nav class="flex p-2 gap-1 bg-obsidian-surface">
+<button class="flex-1 flex items-center justify-center gap-2 text-muted-gray px-4 py-2 font-inter text-sm antialiased hover:bg-obsidian-container hover:text-light-gray transition-all duration-200 ease-in-out cursor-pointer">
+<span class="material-symbols-outlined text-sm">history</span>
+<span class="text-xs font-medium">History</span>
+</button>
+<button class="flex-1 flex items-center justify-center gap-2 bg-obsidian-high text-light-gray border-l-2 border-forest-active px-4 py-2 font-inter text-sm antialiased transition-all duration-200 ease-in-out cursor-pointer">
+<span class="material-symbols-outlined text-sm">groups</span>
+<span class="text-xs font-medium">Rooms</span>
+</button>
+</nav>
+<div class="flex-1 overflow-y-auto px-3 py-4 flex flex-col gap-4">
+<div class="flex items-center justify-between">
+<span class="text-[10px] font-mono text-muted-gray/60 uppercase tracking-tighter">Active Channels</span>
+<span class="px-1.5 py-0.5 rounded bg-forest-active/10 text-forest-active text-[9px] font-bold">4 ONLINE</span>
+</div>
+<div class="p-3 rounded-lg bg-obsidian-container border border-transparent hover:border-obsidian-border/30 transition-all flex flex-col gap-3">
+<div class="flex justify-between items-start">
+<div>
+<h3 class="text-xs font-bold text-light-gray tracking-tight">Development Room</h3>
+<p class="text-[10px] text-forest-active mt-0.5 flex items-center gap-1">
+<span class="w-1 h-1 rounded-full bg-forest-active animate-pulse"></span>
+                        3 online
+                    </p>
+</div>
+<button class="text-[10px] font-bold uppercase tracking-widest text-burnt-orange hover:text-white transition-colors">Join</button>
+</div>
+<div class="flex items-center -space-x-2">
+<img alt="User" class="w-6 h-6 rounded-full border-2 border-obsidian-container" data-alt="portrait of a young man with a friendly expression in a professional headshot style" src="https://lh3.googleusercontent.com/aida-public/AB6AXuCEiWMlP0qxT2mrih5r5bv5MGz5Zo_faSd6XLZ_2li9Zd6Y6R4PjmI3LzeFXn3OVUug7hHZan6T8hek8pTGMJrRqHZLsNyaUC6DxZP_q9X7wfuTTvqCzv8QRfyhmtd4R92aBhgfswTbVt2CnDvWtovpL4Qvs9mfEvvyOhMzM7zDjKUtBv3oD2vYjpe2EBWhloqI6sdpfoFZ19zTzXx_7OTZd3cw4Kc9D3FGEtVHeaPBaSx7eF47A_N55pzG6O_Dcwesg5yxkRFXWHs"/>
+<img alt="User" class="w-6 h-6 rounded-full border-2 border-obsidian-container" data-alt="headshot of a woman with a confident smile against a simple background" src="https://lh3.googleusercontent.com/aida-public/AB6AXuACYKYmZtr6F0RufLrmuBR3UDb2WjfTRlNbqHKrPgPItbJQSHmol5dcQOiTPrYFaKb-dUhYi1N0mqzqrSPuiBy9OT5OrdVFn7AVPQWxzbMr_6fZd5s4CFvZcie7sC5QMPb3kl49h5RzSKOxGwmATOOTkXJKEd4JZgVjiSQ2BkHtTnwVxeEKtUr1ImnS_ThOgOKH1v6DV6-hjTaXOPsXoXbjzysph1q6HNbEpI5uQ-jUz61L5G1zr9r_UzCsYq7lrtzUabTnG88d_z8"/>
+<div class="w-6 h-6 rounded-full border-2 border-obsidian-container bg-obsidian-high flex items-center justify-center text-[8px] font-bold text-white">SK</div>
+</div>
+</div>
+<div class="p-3 rounded-lg bg-obsidian-high border border-forest-active/20 flex flex-col gap-3">
+<div class="flex justify-between items-start">
+<div>
+<h3 class="text-xs font-bold text-light-gray tracking-tight">Research &amp; Notes</h3>
+<p class="text-[10px] text-forest-active mt-0.5 flex items-center gap-1">
+<span class="w-1 h-1 rounded-full bg-forest-active animate-pulse"></span>
+                        1 online
+                    </p>
+</div>
+<button class="text-[10px] font-bold uppercase tracking-widest text-earthy-maroon hover:opacity-80 transition-opacity">Leave</button>
+</div>
+<div class="flex items-center">
+<div class="w-6 h-6 rounded-full border-2 border-obsidian-high bg-gradient-to-tr from-muted-gray to-obsidian-border flex items-center justify-center text-[8px] font-bold text-white">ME</div>
+</div>
+</div>
+<div class="p-3 rounded-lg bg-obsidian-container border border-transparent hover:border-obsidian-border/30 transition-all flex flex-col gap-3 opacity-60 grayscale hover:opacity-100 hover:grayscale-0">
+<div class="flex justify-between items-start">
+<div>
+<h3 class="text-xs font-bold text-light-gray tracking-tight">Archive Vault</h3>
+<p class="text-[10px] text-muted-gray mt-0.5">0 online</p>
+</div>
+<button class="text-[10px] font-bold uppercase tracking-widest text-burnt-orange hover:text-white transition-colors">Join</button>
+</div>
+<div class="text-[10px] italic text-muted-gray/50">No active members</div>
+</div>
+</div>
+<footer class="p-3 bg-obsidian-bg/50">
+<button class="w-full flex items-center justify-center gap-2 py-2 px-4 rounded bg-forest-active/80 hover:bg-forest-active text-white text-xs font-bold transition-all active:scale-95">
+<span class="material-symbols-outlined text-sm" style="font-variation-settings: 'FILL' 1;">add_circle</span>
+            Add new room
+        </button>
+</footer>
+</div>
+
+</body></html>

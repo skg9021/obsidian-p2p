@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+
+<html class="light" lang="en"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script defer="" src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="../../../src/ui/nexus-sync-tokens.css" rel="stylesheet">
+<script id="tailwind-config">
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            "colors": {
+                    "primary": "var(--p2p-nexus-primary)",
+                    "primary-subtle": "var(--p2p-nexus-primary-subtle)",
+                    "danger-subtle": "var(--p2p-nexus-danger-subtle)",
+                    "success-subtle": "var(--p2p-nexus-success-subtle)",
+                    "border-subtle": "var(--p2p-nexus-border-subtle)",
+                    "surface": "var(--p2p-nexus-bg-surface)",
+                    "warning": "var(--p2p-nexus-warning)",
+                    "text-main": "var(--p2p-nexus-text-main)",
+                    "background": "var(--p2p-nexus-bg-base)",
+                    "warning-subtle": "var(--p2p-nexus-warning-subtle)",
+                    "text-muted": "var(--p2p-nexus-text-muted)",
+                    "danger": "var(--p2p-nexus-danger)",
+                    "success": "var(--p2p-nexus-success)"
+            },
+            "borderRadius": {
+                    "DEFAULT": "0.125rem",
+                    "lg": "0.25rem",
+                    "xl": "0.5rem",
+                    "full": "0.75rem"
+            },
+            "spacing": {
+                    "item-gap": "12px",
+                    "section-margin": "32px",
+                    "container-padding": "16px",
+                    "base": "4px",
+                    "timeline-offset": "30px"
+            },
+            "fontFamily": {
+                    "tooltip": ["Plus Jakarta Sans"],
+                    "nav-brand": ["Space Grotesk"],
+                    "timeline-header": ["Space Grotesk"],
+                    "data-mono": ["JetBrains Mono"],
+                    "body-sm": ["Plus Jakarta Sans"],
+                    "body-main": ["Plus Jakarta Sans"],
+                    "section-label": ["Space Grotesk"]
+            },
+            "fontSize": {
+                    "tooltip": ["10px", {"lineHeight": "12px", "fontWeight": "500"}],
+                    "nav-brand": ["20px", {"lineHeight": "28px", "fontWeight": "700"}],
+                    "timeline-header": ["15px", {"lineHeight": "20px", "fontWeight": "600"}],
+                    "data-mono": ["11px", {"lineHeight": "14px", "fontWeight": "400"}],
+                    "body-sm": ["13px", {"lineHeight": "18px", "fontWeight": "400"}],
+                    "body-main": ["14px", {"lineHeight": "20px", "fontWeight": "500"}],
+                    "section-label": ["11px", {"lineHeight": "16px", "letterSpacing": "0.05em", "fontWeight": "700"}]
+            }
+          },
+        },
+      }
+    </script>
+<style>
+        .material-symbols-outlined {
+            font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+        }
+        body {
+            background-color: var(--p2p-nexus-bg-base);
+            color: var(--p2p-nexus-text-main);
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            min-height: max(884px, 100dvh);
+        }
+    </style>
+</head>
+<body class="flex flex-col min-h-screen" x-data="{ currentView: 'list', activeRoom: null }">
+<!-- TopAppBar -->
+<header class="flex items-center justify-between px-container-padding w-full h-16 sticky top-0 z-50 bg-background/90 dark:bg-background/90 backdrop-blur-md border-b border-border-subtle">
+<div class="flex items-center gap-3">
+<button @click="currentView = 'list'" class="p-1 -ml-1 hover:bg-primary-subtle rounded transition-colors" x-show="currentView === 'detail'">
+<span class="material-symbols-outlined text-text-main">arrow_back</span>
+</button>
+<span class="material-symbols-outlined text-text-main" x-show="currentView === 'list'">sync_alt</span>
+<h1 class="font-nav-brand text-nav-brand text-text-main tracking-tight" x-text="currentView === 'list' ? 'Obsidian Harmony' : activeRoom.name">Obsidian Harmony</h1>
+</div>
+<div class="flex gap-4">
+<button class="hover:bg-primary-subtle transition-colors p-2 rounded">
+<span class="material-symbols-outlined text-text-main">more_vert</span>
+</button>
+</div>
+</header>
+<!-- Navigation Tabs -->
+<nav class="flex w-full bg-background border-b border-border-subtle px-container-padding h-12 items-center" x-show="currentView === 'list'">
+<button class="text-text-muted font-medium h-full flex items-center hover:bg-primary-subtle transition-colors border-b-2 border-transparent flex-1 justify-center">
+<span class="font-body-main text-body-main">Sync</span>
+</button>
+<button class="text-text-main font-bold border-b-2 border-primary h-full flex items-center flex-1 justify-center">
+<span class="font-body-main text-body-main">Rooms</span>
+</button>
+<button class="text-text-muted font-medium h-full flex items-center hover:bg-primary-subtle transition-colors border-b-2 border-transparent flex-1 justify-center">
+<span class="font-body-main text-body-main">Settings</span>
+</button>
+</nav>
+<!-- Main Content Canvas -->
+<main class="flex-1 relative px-container-padding py-section-margin max-w-2xl mx-auto w-full overflow-hidden pb-32">
+<!-- List View -->
+<div x-show="currentView === 'list'" x-transition:enter="transition ease-out duration-300" x-transition:enter-end="opacity-100 translate-x-0" x-transition:enter-start="opacity-0 -translate-x-4">
+<!-- Section Label -->
+<div class="relative z-10 mb-6 bg-background inline-block">
+<h2 class="font-section-label text-section-label text-text-muted uppercase">Network Hub / Active Nodes</h2>
+</div>
+<!-- Room List -->
+<div class="space-y-4 relative z-10">
+<!-- Room Card 1: Work Vault -->
+<div @click="activeRoom = {name: 'Work Vault', path: '/local/obsidian/work-master', protocol: 'LAN'}; currentView = 'detail'" class="bg-surface border border-border-subtle p-4 rounded-lg shadow-sm hover:border-primary/30 transition-all duration-200 cursor-pointer group">
+<div class="flex justify-between items-start mb-3">
+<div>
+<h3 class="font-timeline-header text-timeline-header text-text-main">Work Vault</h3>
+<p class="font-data-mono text-data-mono text-text-muted mt-1">/local/obsidian/work-master</p>
+</div>
+<div class="flex items-center gap-2">
+<span class="px-2 py-1 bg-surface border border-border-subtle text-text-muted text-[10px] font-data-mono font-bold uppercase tracking-wider rounded">LAN</span>
+<span class="px-2 py-1 bg-success-subtle text-success text-[10px] font-bold uppercase tracking-wider rounded border border-success/20">Active</span>
+<button @click.stop="confirm('Leave room?') &amp;&amp; console.log('left')" class="p-1 text-text-muted hover:text-danger hover:bg-danger-subtle rounded transition-colors" title="Leave Room">
+<span class="material-symbols-outlined text-[18px]">logout</span>
+</button>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex -space-x-2">
+<div class="w-8 h-8 rounded-full bg-primary-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-primary">JD</div>
+<div class="w-8 h-8 rounded-full bg-warning-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-warning">AM</div>
+<div class="w-8 h-8 rounded-full bg-danger-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-danger">SK</div>
+<div class="w-8 h-8 rounded-full bg-white border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-text-muted">+1</div>
+</div>
+<div class="text-right">
+<p class="font-data-mono text-data-mono text-text-main">4 members</p>
+<p class="font-data-mono text-[10px] text-text-muted">Last sync: 2m ago</p>
+</div>
+</div>
+</div>
+<!-- Room Card 2: Personal Notes -->
+<div @click="activeRoom = {name: 'Personal Notes', path: '/cloud/storage/brain-dump', protocol: 'MQTT'}; currentView = 'detail'" class="bg-background border border-border-subtle p-4 rounded-lg hover:bg-surface transition-all duration-200 cursor-pointer">
+<div class="flex justify-between items-start mb-3">
+<div>
+<h3 class="font-timeline-header text-timeline-header text-text-main">Personal Notes</h3>
+<p class="font-data-mono text-data-mono text-text-muted mt-1">/cloud/storage/brain-dump</p>
+</div>
+<div class="flex items-center gap-2">
+<span class="px-2 py-1 bg-surface border border-border-subtle text-text-muted text-[10px] font-data-mono font-bold uppercase tracking-wider rounded">MQTT</span>
+<span class="px-2 py-1 bg-warning-subtle text-warning text-[10px] font-bold uppercase tracking-wider rounded border border-warning/20">Idle</span>
+<button @click.stop="confirm('Leave room?') &amp;&amp; console.log('left')" class="p-1 text-text-muted hover:text-danger hover:bg-danger-subtle rounded transition-colors" title="Leave Room">
+<span class="material-symbols-outlined text-[18px]">logout</span>
+</button>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex -space-x-2">
+<div class="w-8 h-8 rounded-full bg-primary-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-primary">JD</div>
+</div>
+<div class="text-right">
+<p class="font-data-mono text-data-mono text-text-main">1 member</p>
+<p class="font-data-mono text-[10px] text-text-muted">Last sync: 6h ago</p>
+</div>
+</div>
+</div>
+<!-- Room Card 3: Project Phoenix -->
+<div @click="activeRoom = {name: 'Project Phoenix', path: '/secure/vault/delta-9', protocol: 'RELAY'}; currentView = 'detail'" class="bg-background border border-border-subtle p-4 rounded-lg hover:bg-surface transition-all duration-200 cursor-pointer">
+<div class="flex justify-between items-start mb-3">
+<div>
+<h3 class="font-timeline-header text-timeline-header text-text-main">Project Phoenix</h3>
+<p class="font-data-mono text-data-mono text-text-muted mt-1">/secure/vault/delta-9</p>
+</div>
+<div class="flex items-center gap-2">
+<span class="px-2 py-1 bg-surface border border-border-subtle text-text-muted text-[10px] font-data-mono font-bold uppercase tracking-wider rounded">RELAY</span>
+<span class="px-2 py-1 bg-success-subtle text-success text-[10px] font-bold uppercase tracking-wider rounded border border-success/20">Active</span>
+<button @click.stop="confirm('Leave room?') &amp;&amp; console.log('left')" class="p-1 text-text-muted hover:text-danger hover:bg-danger-subtle rounded transition-colors" title="Leave Room">
+<span class="material-symbols-outlined text-[18px]">logout</span>
+</button>
+</div>
+</div>
+<div class="flex items-center justify-between">
+<div class="flex -space-x-2">
+<div class="w-8 h-8 rounded-full bg-primary-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-primary">JD</div>
+<div class="w-8 h-8 rounded-full bg-danger-subtle border border-border-subtle flex items-center justify-center font-data-mono text-[11px] font-bold text-danger">SK</div>
+</div>
+<div class="text-right">
+<p class="font-data-mono text-data-mono text-text-main">2 members</p>
+<p class="font-data-mono text-[10px] text-text-muted">Last sync: 15s ago</p>
+</div>
+</div>
+</div>
+<!-- Empty State Metadata -->
+<div class="text-center pt-8">
+<span class="font-section-label text-section-label text-text-muted opacity-50 uppercase tracking-[0.2em]">Showing all discovered network rooms</span>
+</div>
+</div>
+</div>
+<!-- Room Detail View -->
+<div x-show="currentView === 'detail'" x-transition:enter="transition ease-out duration-300" x-transition:enter-end="opacity-100 translate-x-0" x-transition:enter-start="opacity-0 translate-x-4">
+<div class="bg-surface border border-border-subtle p-8 rounded-xl text-center flex flex-col items-center justify-center min-h-[300px]">
+<div class="w-16 h-16 rounded-full bg-primary-subtle flex items-center justify-center mb-6">
+<span class="material-symbols-outlined text-primary text-3xl">hub</span>
+</div>
+<h2 class="font-timeline-header text-xl text-text-main mb-2" x-text="activeRoom?.name">Room Name</h2>
+<p class="font-body-main text-text-muted max-w-xs mx-auto">Peers within this room will appear here.</p>
+<div class="mt-8 flex gap-4">
+<button @click="currentView = 'list'" class="px-6 py-2 border border-border-subtle rounded-lg font-body-main text-text-muted hover:bg-background transition-colors">
+                    Back to Hub
+                </button>
+<button class="px-6 py-2 bg-text-main text-background rounded-lg font-body-main hover:opacity-90 transition-opacity">
+                    Invite Peer
+                </button>
+</div>
+</div>
+<div class="mt-8 space-y-4">
+<h4 class="font-section-label text-section-label text-text-muted uppercase tracking-wider">Connection Details</h4>
+<div class="bg-background border border-border-subtle rounded-lg p-4 font-data-mono text-sm space-y-2">
+<div class="flex justify-between">
+<span class="text-text-muted">Node ID:</span>
+<span class="text-text-main">8f2-x91-v04</span>
+</div>
+<div class="flex justify-between">
+<span class="text-text-muted">Protocol:</span>
+<span class="text-text-main" x-text="activeRoom?.protocol || 'WSS/P2P v2.1'"></span>
+</div>
+<div class="flex justify-between">
+<span class="text-text-muted">Local Path:</span>
+<span class="text-text-main truncate ml-4" x-text="activeRoom?.path">/path/to/vault</span>
+</div>
+</div>
+</div>
+</div>
+</main>
+<!-- Bottom Action Bar - Hidden in Detail View -->
+<div class="fixed bottom-0 left-0 w-full p-container-padding bg-gradient-to-t from-background via-background to-transparent z-50" x-show="currentView === 'list'">
+<button class="w-full bg-text-main text-background py-4 px-6 rounded-lg font-nav-brand text-body-main flex items-center justify-center gap-2 active:scale-[0.98] transition-transform shadow-xl">
+<span class="material-symbols-outlined" style="font-variation-settings: 'wght' 600;">add_circle</span>
+        Add Room
+    </button>
+</div>
+<!-- Background Decoration -->
+<div class="fixed inset-0 pointer-events-none z-[-1] opacity-[0.03]" style="background-image: radial-gradient(#111827 0.5px, transparent 0.5px); background-size: 24px 24px;"></div>
+</body></html>
