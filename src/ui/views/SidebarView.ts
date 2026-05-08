@@ -1,6 +1,7 @@
+import Sidebar from '../components/Sidebar.svelte';
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import { logger } from '../../utils/logger';
-import { docStore, loroState } from '../loroStore';
+import { mount, unmount } from 'svelte';
 import type P2PSyncPlugin from '../../main';
 
 export const VIEW_TYPE_P2P_SIDEBAR = "p2p-sidebar-view";
@@ -51,11 +52,8 @@ export class P2PSidebarView extends ItemView {
         }
         
         try {
-            // Mount Svelte component dynamically ONLY after storage is online
-            const { default: Sidebar } = await import('./Sidebar.svelte');
-            
             container.empty();
-            this.component = new Sidebar({
+            this.component = mount(Sidebar, {
                 target: container,
                 props: { plugin: this.plugin }
             });
@@ -67,7 +65,7 @@ export class P2PSidebarView extends ItemView {
 
     async onClose() {
         if (this.component) {
-            this.component.$destroy();
+            unmount(this.component);
         }
     }
 }

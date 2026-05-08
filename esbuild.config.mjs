@@ -8,6 +8,7 @@ import path from "path";
 import crypto from "crypto";
 import esbuildSvelte from "esbuild-svelte";
 import { sveltePreprocess } from "svelte-preprocess";
+import { preprocessMeltUI } from "@melt-ui/pp";
 
 const banner =
     `/*
@@ -25,11 +26,15 @@ const copyStylesPlugin = {
         build.onEnd(() => {
             try {
                 let combinedCss = '';
-                // 1. Add our theme variables and typography
+                // 1. Add our theme tokens first
+                if (fs.existsSync('src/ui/nexus-sync-tokens.css')) {
+                    combinedCss += fs.readFileSync('src/ui/nexus-sync-tokens.css', 'utf8') + '\n\n';
+                }
+                // 2. Add our global styles
                 if (fs.existsSync('src/styles.css')) {
                     combinedCss += fs.readFileSync('src/styles.css', 'utf8');
                 }
-                // 2. Add Svelte extracted component styles
+                // 3. Add Svelte extracted component styles
                 if (fs.existsSync('main.css')) {
                     combinedCss += '\n\n/* Svelte Component Styles */\n' + fs.readFileSync('main.css', 'utf8');
                     // We can delete the intermediate main.css to keep root clean
@@ -168,6 +173,8 @@ const context = await esbuild.context({
         "@codemirror/view",
         ...builtins],
     format: "cjs",
+    mainFields: ["svelte", "browser", "module", "main"],
+    conditions: ["svelte"],
     target: "es2022",
     logLevel: "info",
     sourcemap: "inline",
@@ -175,9 +182,40 @@ const context = await esbuild.context({
     minify: false,
     outfile: "main.js",
     plugins: [
+        {
+            name: 'svelte-module',
+            setup(build) {
+                const { compileModule } = require("svelte/compiler");
+                build.onLoad({ filter: /\.svelte\.(js|ts)$/ }, async (args) => {
+                    const source = await fs.promises.readFile(args.path, 'utf8');
+                    try {
+                        const { js } = compileModule(source, {
+                            filename: args.path,
+                            generate: 'client',
+                            dev: !prod,
+                        });
+                        return {
+                            contents: js.code,
+                            loader: args.path.endsWith('.ts') ? 'ts' : 'js',
+                        };
+                    } catch (e) {
+                        return {
+                            errors: [{ text: e.message, location: { file: args.path } }]
+                        };
+                    }
+                });
+            }
+        },
         esbuildSvelte({
-            compilerOptions: { css: "external" },
-            preprocess: sveltePreprocess(),
+            include: /\.svelte$/,
+            compilerOptions: { 
+                css: "external",
+                generate: "client"
+            },
+            preprocess: [
+                preprocessMeltUI(),
+                sveltePreprocess(),
+            ],
             onwarn: (warning, handler) => {
                 if (warning.code.includes('a11y')) return;
                 handler(warning);
