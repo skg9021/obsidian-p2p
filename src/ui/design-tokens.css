@@ -2,56 +2,56 @@
 
 :root {
     /* Core Accents */
-    --p2p-accent-primary: #8b5cf6;
-    --p2p-accent-hover: #7c3aed;
+    --p2p-nexus-primary: #8b5cf6;
+    --p2p-nexus-primary-hover: #7c3aed;
     
     /* Backgrounds */
-    --p2p-bg-base: #ffffff;
-    --p2p-bg-surface: #f9fafb;
-    --p2p-bg-muted: #f3f4f6;
+    --p2p-nexus-bg-base: #ffffff;
+    --p2p-nexus-bg-surface: #f9fafb;
+    --p2p-nexus-bg-muted: #f3f4f6;
     
     /* Typography */
-    --p2p-text-primary: #111827;
-    --p2p-text-secondary: #4b5563;
-    --p2p-text-muted: #9ca3af;
+    --p2p-nexus-text-main: #111827;
+    --p2p-nexus-text-secondary: #4b5563;
+    --p2p-nexus-text-muted: #9ca3af;
     
     /* Borders */
-    --p2p-border-subtle: #e5e7eb;
+    --p2p-nexus-border-subtle: #e5e7eb;
     
     /* Semantic */
-    --p2p-success: #10b981;
-    --p2p-warning: #f59e0b;
-    --p2p-error: #ef4444;
+    --p2p-nexus-success: #10b981;
+    --p2p-nexus-warning: #f59e0b;
+    --p2p-nexus-danger: #ef4444;
 
     /* Spacing & Radius (Standardized) */
-    --p2p-radius-sm: 4px;
-    --p2p-radius-md: 6px;
-    --p2p-radius-lg: 12px;
-    --p2p-spacing-base: 16px;
-    --p2p-spacing-sm: 8px;
-    --p2p-spacing-lg: 24px;
+    --p2p-nexus-radius-sm: 4px;
+    --p2p-nexus-radius-md: 6px;
+    --p2p-nexus-radius-lg: 12px;
+    --p2p-nexus-spacing-base: 16px;
+    --p2p-nexus-spacing-sm: 8px;
+    --p2p-nexus-spacing-lg: 24px;
 }
 
 .theme-dark {
     /* Core Accents */
-    --p2p-accent-primary: #a78bfa;
-    --p2p-accent-hover: #c4b5fd;
+    --p2p-nexus-primary: #a78bfa;
+    --p2p-nexus-primary-hover: #c4b5fd;
     
     /* Backgrounds */
-    --p2p-bg-base: #1e1e1e;
-    --p2p-bg-surface: #252525;
-    --p2p-bg-muted: #2a2a2a;
+    --p2p-nexus-bg-base: #1e1e1e;
+    --p2p-nexus-bg-surface: #252525;
+    --p2p-nexus-bg-muted: #2a2a2a;
     
     /* Typography */
-    --p2p-text-primary: #e3e3e3;
-    --p2p-text-secondary: #a3a3a3;
-    --p2p-text-muted: #737373;
+    --p2p-nexus-text-main: #e3e3e3;
+    --p2p-nexus-text-secondary: #a3a3a3;
+    --p2p-nexus-text-muted: #737373;
     
     /* Borders */
-    --p2p-border-subtle: #3a3a3a;
+    --p2p-nexus-border-subtle: #3a3a3a;
     
     /* Semantic */
-    --p2p-success: #34d399;
-    --p2p-warning: #fbbf24;
-    --p2p-error: #f87171;
+    --p2p-nexus-success: #34d399;
+    --p2p-nexus-warning: #fbbf24;
+    --p2p-nexus-danger: #f87171;
 }

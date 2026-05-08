@@ -1,0 +1,49 @@
+:root {
+    /* Brand & Style: Nexus Sync */
+    --p2p-nexus-bg-base: #ffffff;
+    --p2p-nexus-bg-surface: #f9fafb;
+    --p2p-nexus-text-main: #111827;
+    --p2p-nexus-text-muted: #6b7280;
+    --p2p-nexus-border-subtle: #e5e7eb;
+    
+    /* Semantic Colors */
+    --p2p-nexus-primary: #8655f6; /* Electric Violet */
+    --p2p-nexus-primary-subtle: rgba(134, 85, 246, 0.05);
+    
+    --p2p-nexus-success: #10b981; /* Emerald */
+    --p2p-nexus-success-subtle: rgba(16, 185, 129, 0.1);
+    
+    --p2p-nexus-warning: #f59e0b; /* Amber */
+    --p2p-nexus-warning-subtle: rgba(245, 158, 11, 0.1);
+    
+    --p2p-nexus-danger: #ef4444; /* Rose */
+    --p2p-nexus-danger-subtle: rgba(239, 68, 68, 0.1);
+
+    /* Typography */
+    --p2p-nexus-font-display: 'Space Grotesk', sans-serif;
+    --p2p-nexus-font-body: 'Plus Jakarta Sans', sans-serif;
+    --p2p-nexus-font-mono: 'JetBrains Mono', monospace;
+
+    /* Spacing & Radius */
+    --p2p-nexus-radius-sm: 0.125rem;
+    --p2p-nexus-radius-DEFAULT: 0.25rem;
+    --p2p-nexus-radius-md: 0.375rem;
+    --p2p-nexus-radius-lg: 0.5rem;
+    --p2p-nexus-radius-xl: 0.75rem;
+    --p2p-nexus-radius-full: 9999px;
+    
+    --p2p-nexus-spacing-base: 4px;
+    --p2p-nexus-spacing-container: 16px;
+    --p2p-nexus-spacing-gap: 12px;
+    --p2p-nexus-spacing-section: 32px;
+    --p2p-nexus-spacing-timeline-offset: 30px;
+}
+
+/* Dark Mode Variables (Derived from Light Mode) */
+.theme-dark {
+    --p2p-nexus-bg-base: #111827;
+    --p2p-nexus-bg-surface: #1f2937;
+    --p2p-nexus-text-main: #f9fafb;
+    --p2p-nexus-text-muted: #9ca3af;
+    --p2p-nexus-border-subtle: #374151;
+}
