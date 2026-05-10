@@ -1,76 +1,145 @@
-<script>
-  import { createTabs, melt } from "@melt-ui/svelte";
+<script lang="ts">
+  import { obsidianIcon } from "../utils/actions";
 
   import SyncView from "./views/SyncView.svelte";
   import RoomsView from "./views/RoomsView.svelte";
-  import HistoryView from "./views/HistoryView.svelte";
+  import RoomView from "./RoomView.svelte";
+  import ObsidianIcon from "./ObsidianIcon.svelte";
+
+  // import HistoryView from "./views/HistoryView.svelte";
 
   let { plugin } = $props();
 
-  const {
-    elements: { root, list, content, trigger },
-    states: { value: activeTab },
-  } = createTabs({
-    defaultValue: "sync",
-  });
+  let activeTab = $state("sync");
+  let buttons: HTMLElement[] = $state([]);
+
+  const components = { SyncView, RoomsView };
+
+  function showActivity() {
+    activeTab = "sync";
+  }
+
+  function showRooms() {
+    activeTab = "rooms";
+  }
+
+  function showHistory() {
+    activeTab = "history";
+  }
+  console.log("obsidianIcon at import time:", obsidianIcon);
+
+  // $effect(() => {
+  //   buttons.forEach((btn) => {
+  //     const iconId = btn?.getAttribute("data-icon");
+  //     if (btn && iconId) setIcon(btn, iconId);
+  //   });
+  // });
 </script>
 
-<div class="p2p-nexus-sidebar">
-  <header class="sticky top-0 z-50 bg-background border-b border-border-subtle">
-    <div class="flex px-4" use:melt={$list}>
-      <div class="flex justify-center items-center w-fit mx-auto relative gap-2">
-        <button
-          use:melt={$trigger("sync")}
-          class="nav-button"
-          class:active={$activeTab === "sync"}
-        >
-          <span class="material-symbols-outlined text-[22px]">sync</span>
-        </button>
-        <button
-          use:melt={$trigger("rooms")}
-          class="nav-button"
-          class:active={$activeTab === "rooms"}
-        >
-          <span class="material-symbols-outlined text-[22px]">grid_view</span>
-        </button>
-        <button
-          use:melt={$trigger("history")}
-          class="nav-button"
-          class:active={$activeTab === "history"}
-        >
-          <span class="material-symbols-outlined text-[22px]">history</span>
-        </button>
-      </div>
-    </div>
-  </header>
-
-  <div use:melt={$root} class="p2p-nexus-tabs">
-    <div class="p2p-nexus-scroll-area">
-      <div use:melt={$content("sync")} class="p2p-nexus-content">
-        <SyncView {plugin} />
-      </div>
-
-      <div use:melt={$content("rooms")} class="p2p-nexus-content">
-        <RoomsView {plugin} />
-      </div>
-
-      <div use:melt={$content("history")} class="p2p-nexus-content">
-        <HistoryView {plugin} />
-      </div>
-    </div>
+<div class="nav-header">
+  <div class="nav-buttons-container">
+    <button
+      type="button"
+      id="backup-btn"
+      use:obsidianIcon={"activity"}
+      class="clickable-icon nav-action-button"
+      class:is-active={activeTab === "sync"}
+      aria-label="Activity"
+      bind:this={buttons[0]}
+      onclick={showActivity}
+    >
+      <!-- <ObsidianIcon iconId="activity" /> -->
+    </button>
+    <button
+      type="button"
+      id="rooms-btn"
+      use:obsidianIcon={"user-round"}
+      class="clickable-icon nav-action-button"
+      class:is-active={activeTab === "rooms"}
+      aria-label="Rooms"
+      bind:this={buttons[1]}
+      onclick={showRooms}
+    >
+      <!-- <ObsidianIcon iconId="user-round" /> -->
+    </button>
+    <button
+      type="button"
+      id="history-btn"
+      use:obsidianIcon={"history"}
+      class="clickable-icon nav-action-button"
+      class:is-active={activeTab === "history"}
+      aria-label="History"
+      bind:this={buttons[2]}
+      onclick={showHistory}
+    >
+      <!-- <ObsidianIcon iconId="history" /> -->
+    </button>
   </div>
+</div>
 
-  <footer class="p2p-nexus-footer">
-    <div class="p2p-nexus-status">
-      <span class="p2p-nexus-status-dot"></span>
-      <span class="p2p-nexus-text-muted"
-        >Network: <strong>Multiplexed</strong></span
-      >
-    </div>
-  </footer>
+<div class="view-content">
+  {#if activeTab === "sync"}
+    <SyncView {plugin} />
+  {:else if activeTab === "rooms"}
+    <RoomsView {plugin} />
+  {:else if activeTab === "history"}
+    <RoomView {plugin} />
+  {/if}
 </div>
 
 <style>
+  /* --- all your existing styles unchanged --- */
+
+  .nav-header {
+    padding: 8px 16px;
+    /* border-bottom: 1px solid var(--p2p-nexus-border-subtle); */
+  }
+
+  .nav-buttons-container {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .nav-action-button {
+    background: transparent;
+    border: none;
+    padding: 4px;
+    margin: 0;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+  }
+
+  .nav-action-button:hover {
+    background-color: var(--p2p-nexus-bg-surface-hover, rgba(0, 0, 0, 0.05));
+  }
+
+  .nav-action-button.is-active {
+    color: var(--interactive-accent);
+    background-color: var(--background-modifier-hover);
+  }
+
+  .view-content {
+    flex: 1;
+    overflow-y: auto;
+    /* padding: var(--p2p-nexus-spacing-container, 16px); */
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
   .p2p-nexus-sidebar {
     display: flex;
     flex-direction: column;
@@ -80,44 +149,63 @@
     overflow: hidden;
   }
 
-  .sticky { position: sticky; }
-  .top-0 { top: 0; }
-  .z-50 { z-index: 50; }
-  .bg-background { background-color: var(--p2p-nexus-bg-base); }
-  .border-b { border-bottom: 1px solid var(--p2p-nexus-border-subtle); }
-  .border-border-subtle { border-color: var(--p2p-nexus-border-subtle); }
-  .flex { display: flex; }
-  .px-4 { padding-left: 1rem; padding-right: 1rem; }
-  .justify-center { justify-content: center; }
-  .items-center { align-items: center; }
-  .w-fit { width: fit-content; }
-  .mx-auto { margin-left: auto; margin-right: auto; }
-  .relative { position: relative; }
-  .gap-2 { gap: 0.5rem; }
+  .p2p-nexus-header {
+    /* border-bottom: 1px solid var(--p2p-nexus-border-subtle); */
+    position: sticky;
+    top: 0;
+    z-index: 50;
+  }
 
-  .nav-button {
+  .p2p-nexus-header-inner {
+    display: flex;
+    padding: 0 var(--p2p-nexus-spacing-container);
+  }
+
+  .p2p-nexus-tabs {
+    flex: 1;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
+  }
+
+  .p2p-nexus-tabs-list {
+    display: flex;
+    justify-content: center;
     align-items: center;
-    padding: 0.75rem 1rem;
+    width: fit-content;
+    margin: 0 auto;
+    gap: var(--p2p-nexus-spacing-sm, 8px);
+  }
+
+  .p2p-nexus-tabs-trigger {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 16px;
+    color: var(--p2p-nexus-text-muted);
     background: transparent;
     border: none;
     border-bottom: 2px solid transparent;
-    color: var(--p2p-nexus-text-muted);
     cursor: pointer;
-    transition: color 0.2s, border-color 0.2s;
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+    border-radius: var(--p2p-nexus-radius-DEFAULT, 4px)
+      var(--p2p-nexus-radius-DEFAULT, 4px) 0 0;
   }
 
-  .nav-button:hover {
+  .p2p-nexus-tabs-trigger svg {
+    display: block;
+    flex-shrink: 0;
+  }
+
+  .p2p-nexus-tabs-trigger:hover {
     color: var(--p2p-nexus-text-main);
+    background-color: var(--p2p-nexus-primary-subtle);
   }
 
-  .nav-button.active {
+  :global(.p2p-nexus-tabs-trigger[data-state="active"]) {
     color: var(--p2p-nexus-primary);
     border-bottom-color: var(--p2p-nexus-primary);
   }
-
-  .text-\[22px\] { font-size: 22px; }
 
   .p2p-nexus-scroll-area {
     flex: 1;
