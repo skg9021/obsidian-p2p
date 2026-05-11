@@ -25,7 +25,7 @@
     "binaryen": "^125.0.0",
     "builtin-modules": "3.3.0",
     "esbuild": "^0.28.0",
-    "esbuild-svelte": "^0.8.0",
+    "esbuild-svelte": "^0.8.2",
     "eslint": "^8.57.1",
     "fake-indexeddb": "^6.2.5",
     "jest": "^30.2.0",
@@ -51,5 +51,8 @@
   },
   "engines": {
     "node": ">=24.0.0"
-  }
+  },
+  "sideEffects": [
+    "**/*.svelte"
+  ]
 }
