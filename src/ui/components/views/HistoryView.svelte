@@ -1,14 +1,13 @@
 <script lang="ts">
   import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
+  import { logger } from "../../../utils/logger";
 
-  let { plugin } = $props();
+  // Svelte 4 state
+  let useAvatarStyle = true;
 
-  // Svelte 5 state for the A/B testing toggle
-  let useAvatarStyle = $state(true);
-
-  // Mock data stored in state so it can update reactively later
-  let historyData = $state([
+  // Mock data
+  let historyData = [
     {
       id: "session-1",
       timestamp: "9 May 2026, 23:20",
@@ -37,17 +36,16 @@
         },
       ],
     },
-  ]);
+  ];
 
-  // Svelte 5 callback function (replaces event dispatchers)
   function handleOpenDiff(sessionId: string) {
-    console.log(`Opening diff view for ID: ${sessionId}`);
+    logger.info(`Opening diff view for ID: ${sessionId}`);
   }
 </script>
 
 <div class="history-panel-container">
   <div class="header-actions">
-    <button class="mod-cta" onclick={() => (useAvatarStyle = !useAvatarStyle)}>
+    <button class="mod-cta" on:click={() => (useAvatarStyle = !useAvatarStyle)}>
       Toggle Layout (A/B Test)
     </button>
   </div>
@@ -66,7 +64,7 @@
 
 <style>
   .history-panel-container {
-    padding: 16px;
+    /* padding: 16px; */
   }
   .header-actions {
     margin-bottom: 16px;

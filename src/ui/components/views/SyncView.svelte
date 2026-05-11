@@ -1,5 +1,4 @@
-<script>
-  let { plugin } = $props();
+<script lang="ts">
 </script>
 
 <div class="p2p-nexus-view">

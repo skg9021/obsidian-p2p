@@ -1,41 +1,41 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import { obsidianIcon } from "../../utils/actions";
-  import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
 
-  // Define props with types
-  let {
-    session,
-    onOpenDiff,
-  }: { session: any; onOpenDiff: (id: string) => void } = $props();
+  // Define props
+  export let session: any;
+  export let onOpenDiff: (id: string) => void;
 
-  // Local state for collapse so we don't mutate the parent prop directly
-  let isCollapsed = $state(untrack(() => session.isCollapsed) ?? false);
+  // Local state for collapse
+  let isCollapsed = session.isCollapsed ?? false;
 
-  function toggleCollapse(event: MouseEvent) {
+  function toggleCollapse(event: Event) {
     event.stopPropagation();
     isCollapsed = !isCollapsed;
   }
 
-  function triggerOpenDiff() {
+  function triggerOpenDiff(event: Event) {
     if (onOpenDiff) onOpenDiff(session.id);
   }
 </script>
 
 <div class="tree-item">
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="tree-item-self is-clickable" onclick={triggerOpenDiff}>
+  <div
+    class="tree-item-self is-clickable"
+    on:click={triggerOpenDiff}
+    on:keydown={(e) => (e.key === "Enter" || e.key === " ") && triggerOpenDiff(e)}
+    role="button"
+    tabindex="0"
+  >
     <div
       class="tree-item-icon collapse-icon {isCollapsed ? 'is-collapsed' : ''}"
       style="visibility: {session.nestedEdits?.length ? 'visible' : 'hidden'}"
-      onclick={toggleCollapse}
+      on:click={toggleCollapse}
+      on:keydown={(e) => (e.key === "Enter" || e.key === " ") && toggleCollapse(e)}
+      role="button"
+      tabindex="0"
+      aria-label={isCollapsed ? "Expand" : "Collapse"}
     >
-      {#if isCollapsed}
-        <div use:obsidianIcon={{ iconId: "chevron-right", size: 14 }}></div>
-      {:else}
-        <div use:obsidianIcon={{ iconId: "chevron-down", size: 14 }}></div>
-      {/if}
+      <div use:obsidianIcon={{ iconId: "chevron-down", size: 14 }}></div>
     </div>
 
     <div class="tree-item-inner">
@@ -67,7 +67,7 @@
     <div class="tree-item-children">
       {#each session.nestedEdits as nested (nested.id)}
         <!-- Recursive call passing the callback down -->
-        <HistoryViewAvatar session={nested} {onOpenDiff} />
+        <svelte:self session={nested} {onOpenDiff} />
       {/each}
     </div>
   {/if}

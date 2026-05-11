@@ -3,17 +3,15 @@
 
   // Accept the icon name, and allow passing custom classes
   // (like "svg-icon" or "clickable-icon")
-  let { iconId, class: className = "" } = $props();
+  export let iconId: string;
+  export let className: string = "";
 
   let container: HTMLElement;
 
-  // $effect runs when the component mounts, and re-runs if iconId changes
-  $effect(() => {
-    if (container && iconId) {
-      container.innerHTML = ""; // Clear any existing SVG
-      setIcon(container, iconId);
-    }
-  });
+  $: if (container && iconId) {
+    container.innerHTML = "";
+    setIcon(container, iconId);
+  }
 </script>
 
 <!-- display: contents prevents this wrapper from breaking flexbox/grid layouts -->

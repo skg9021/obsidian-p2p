@@ -8,16 +8,6 @@
     $: isSyncing = $loroState.isSyncing;
     $: roomName = $loroState.roomName || 'Offline';
 
-<script lang="ts">
-    import { loroState } from '../loroStore';
-
-    // Explicitly reference to prevent 'loroState is not defined' warnings during build
-    loroState;
-
-    $: status = $loroState.status;
-    $: isSyncing = $loroState.isSyncing;
-    $: roomName = $loroState.roomName || 'Offline';
-
     const statusColors = {
         'connected': 'var(--p2p-success)',
         'connecting': 'var(--p2p-warning)',

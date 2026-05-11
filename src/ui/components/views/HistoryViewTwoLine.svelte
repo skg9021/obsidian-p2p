@@ -1,42 +1,39 @@
 <script lang="ts">
-  import { untrack } from "svelte";
   import { obsidianIcon } from "../../utils/actions";
-  import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
 
-  let {
-    session,
-    onOpenDiff,
-  }: { session: any; onOpenDiff: (id: string) => void } = $props();
+  export let session: any;
+  export let onOpenDiff: (id: string) => void;
 
-  let isCollapsed = $state(untrack(() => session.isCollapsed) ?? false);
+  let isCollapsed = session.isCollapsed ?? false;
 
-  function toggleCollapse(event: MouseEvent) {
+  function toggleCollapse(event: Event) {
     event.stopPropagation();
     isCollapsed = !isCollapsed;
   }
 
-  function triggerOpenDiff() {
+  function triggerOpenDiff(event: Event) {
     if (onOpenDiff) onOpenDiff(session.id);
   }
 </script>
 
 <div class="tree-item">
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="tree-item-self is-clickable two-line-self"
-    onclick={triggerOpenDiff}
+    on:click={triggerOpenDiff}
+    on:keydown={(e) => (e.key === "Enter" || e.key === " ") && triggerOpenDiff(e)}
+    role="button"
+    tabindex="0"
   >
     <div
       class="tree-item-icon collapse-icon {isCollapsed ? 'is-collapsed' : ''}"
       style="visibility: {session.nestedEdits?.length ? 'visible' : 'hidden'}"
-      onclick={toggleCollapse}
+      on:click={toggleCollapse}
+      on:keydown={(e) => (e.key === "Enter" || e.key === " ") && toggleCollapse(e)}
+      role="button"
+      tabindex="0"
+      aria-label={isCollapsed ? "Expand" : "Collapse"}
     >
-      {#if isCollapsed}
-        <div use:obsidianIcon={{ iconId: "chevron-right", size: 14 }}></div>
-      {:else}
-        <div use:obsidianIcon={{ iconId: "chevron-down", size: 14 }}></div>
-      {/if}
+      <div use:obsidianIcon={{ iconId: "chevron-down", size: 14 }}></div>
     </div>
 
     <div class="content-wrapper">
@@ -62,7 +59,7 @@
   {#if session.nestedEdits && !isCollapsed}
     <div class="tree-item-children">
       {#each session.nestedEdits as nested (nested.id)}
-        <HistoryViewTwoLine session={nested} {onOpenDiff} />
+        <svelte:self session={nested} {onOpenDiff} />
       {/each}
     </div>
   {/if}

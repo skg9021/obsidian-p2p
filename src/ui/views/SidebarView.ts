@@ -1,14 +1,16 @@
-import Sidebar from '../components/Sidebar.svelte';
+import SidebarTabs from '../components/SidebarTabs.svelte';
+import SidebarContent from '../components/SidebarContent.svelte';
 import { ItemView, WorkspaceLeaf } from 'obsidian';
 import { logger } from '../../utils/logger';
-import { mount, unmount } from 'svelte';
 import type P2PSyncPlugin from '../../main';
 
 export const VIEW_TYPE_P2P_SIDEBAR = "p2p-sidebar-view";
 
 export class P2PSidebarView extends ItemView {
-    component: any;
+    tabsComponent: SidebarTabs;
+    contentComponent: SidebarContent;
     plugin: P2PSyncPlugin;
+    activeTab: string = "sync";
 
     constructor(leaf: WorkspaceLeaf, plugin: P2PSyncPlugin) {
         super(leaf);
@@ -42,7 +44,6 @@ export class P2PSidebarView extends ItemView {
         loadingEl.style.color = 'var(--text-muted)';
 
         // WAIT FOR THE SYSTEM TO HYDRATE AND RECONCILE
-        // If bootstrapper isn't attached yet (very early startup), fallback to waiting if it appears or failing
         const isReady = this.plugin.bootstrapper ? 
             await this.plugin.bootstrapper.waitUntilReady() : false;
 
@@ -53,19 +54,51 @@ export class P2PSidebarView extends ItemView {
         
         try {
             container.empty();
-            this.component = mount(Sidebar, {
-                target: container,
-                props: { plugin: this.plugin }
+            
+            // Set up the container layout
+            this.containerEl.style.display = 'flex';
+            this.containerEl.style.flexDirection = 'column';
+            
+            // 1. Mount Tabs outside view-content (anchored before it)
+            this.tabsComponent = new SidebarTabs({
+                target: this.containerEl,
+                anchor: container,
+                props: { activeTab: this.activeTab }
             });
+
+            this.tabsComponent.$on('tabChange', (event: CustomEvent<string>) => {
+                this.activeTab = event.detail;
+                this.tabsComponent.$set({ activeTab: this.activeTab });
+                this.contentComponent.$set({ activeTab: this.activeTab });
+            });
+
+            // 2. Mount Content inside view-content
+            // Ensure view-content is a flex container for its children
+            container.style.display = 'flex';
+            container.style.flexDirection = 'column';
+            container.style.overflow = 'hidden';
+            container.style.flex = '1';
+
+            this.contentComponent = new SidebarContent({
+                target: container,
+                props: { 
+                    plugin: this.plugin,
+                    activeTab: this.activeTab
+                }
+            });
+
         } catch (e) {
-            logger.error('Failed to load P2P Sidebar component', e);
+            logger.error('Failed to load P2P Sidebar components', e);
             loadingEl.setText('Failed to load P2P Sidebar.');
         }
     }
 
     async onClose() {
-        if (this.component) {
-            unmount(this.component);
+        if (this.tabsComponent) {
+            this.tabsComponent.$destroy();
+        }
+        if (this.contentComponent) {
+            this.contentComponent.$destroy();
         }
     }
 }
