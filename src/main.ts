@@ -239,23 +239,22 @@ export default class P2PSyncPlugin extends Plugin {
 
     async activateView() {
         const { workspace } = this.app;
-        const leaves = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR);
+        let leaf = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR)[0];
         
-        if (leaves.length > 0) {
-            // Toggle: If it exists, remove it
-            leaves.forEach(leaf => leaf.detach());
-            logger.debug('[Ribbon Toggle] Detached P2P Sidebar');
-        } else {
-            // Create a new leaf in the right sidebar
-            const leaf = workspace.getRightLeaf(false);
+        if (!leaf) {
+            // Create a new leaf in the right sidebar if it doesn't exist
+            leaf = workspace.getRightLeaf(false);
             if (leaf) {
                 await leaf.setViewState({
                     type: VIEW_TYPE_P2P_SIDEBAR,
                     active: true,
                 });
-                workspace.revealLeaf(leaf);
-                logger.debug('[Ribbon Toggle] Revealed P2P Sidebar');
             }
+        }
+
+        if (leaf) {
+            workspace.revealLeaf(leaf);
+            logger.debug('[Ribbon] Revealed P2P Sidebar');
         }
     }
 
