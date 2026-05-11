@@ -168,6 +168,58 @@ const loroOptimizedBase64Plugin = {
   },
 };
 
+const svelteModulePlugin = {
+  name: "svelte-module",
+  setup(build) {
+    const { compileModule } = require("svelte/compiler");
+    build.onLoad({ filter: /\.svelte\.(js|ts)$/ }, async (args) => {
+      const source = await fs.promises.readFile(args.path, "utf8");
+      try {
+        const { js } = compileModule(source, {
+          filename: args.path,
+          generate: "client",
+          dev: !prod,
+        });
+        return {
+          contents: js.code,
+          loader: args.path.endsWith(".ts") ? "ts" : "js",
+        };
+      } catch (e) {
+        return {
+          errors: [{ text: e.message, location: { file: args.path } }],
+        };
+      }
+    });
+  },
+};
+
+const aliasPlugin = {
+  name: "aliases",
+  setup(build) {
+    const aliases = {
+      // ws ships a browser build that pulls in Node internals esbuild chokes on.
+      // Point directly at the Node entry to avoid that.
+      "^ws$": path.resolve("node_modules/ws/index.js"),
+      // Trystero's mqtt strategy uses a default export that conflicts with the
+      // rest of trystero's tree — patched version lives in src/
+      "^trystero/mqtt$": path.resolve("src/mqtt-patched.ts"),
+      // Trystero uses explicit .js extensions in its own imports, which esbuild
+      // won't resolve automatically in ESM mode
+      "^trystero/src/strategy\\.js$": path.resolve(
+        "node_modules/trystero/src/strategy.js",
+      ),
+      "^trystero/src/utils\\.js$": path.resolve(
+        "node_modules/trystero/src/utils.js",
+      ),
+    };
+    for (const [filter, resolvedPath] of Object.entries(aliases)) {
+      build.onResolve({ filter: new RegExp(filter) }, () => ({
+        path: resolvedPath,
+      }));
+    }
+  },
+};
+
 const context = await esbuild.context({
   banner: {
     js: banner,
@@ -210,30 +262,7 @@ const context = await esbuild.context({
   minify: false,
   outfile: "main.js",
   plugins: [
-    {
-      name: "svelte-module",
-      setup(build) {
-        const { compileModule } = require("svelte/compiler");
-        build.onLoad({ filter: /\.svelte\.(js|ts)$/ }, async (args) => {
-          const source = await fs.promises.readFile(args.path, "utf8");
-          try {
-            const { js } = compileModule(source, {
-              filename: args.path,
-              generate: "client",
-              dev: !prod,
-            });
-            return {
-              contents: js.code,
-              loader: args.path.endsWith(".ts") ? "ts" : "js",
-            };
-          } catch (e) {
-            return {
-              errors: [{ text: e.message, location: { file: args.path } }],
-            };
-          }
-        });
-      },
-    },
+    svelteModulePlugin,
     esbuildSvelte({
       include: /\.svelte$/,
       compilerOptions: {
@@ -241,47 +270,15 @@ const context = await esbuild.context({
         generate: "client",
         dev: !prod,
       },
-      preprocess: [
-        // preprocessMeltUI(),
-        sveltePreprocess(),
-      ],
+      preprocess: [sveltePreprocess()],
       onwarn: (warning, handler) => {
         if (warning.code.includes("a11y")) return;
         handler(warning);
       },
     }),
-    copyStylesPlugin,
     loroOptimizedBase64Plugin,
-    {
-      name: "ws-node-resolution",
-      setup(build) {
-        const wsPath = require("path").resolve("node_modules/ws/index.js");
-        build.onResolve({ filter: /^ws$/ }, (args) => {
-          return { path: wsPath };
-        });
-      },
-    },
-    {
-      name: "trystero-mqtt-patch",
-      setup(build) {
-        const patchedPath = require("path").resolve("src/mqtt-patched.ts");
-        build.onResolve({ filter: /^trystero\/mqtt$/ }, () => {
-          return { path: patchedPath };
-        });
-        build.onResolve({ filter: /^trystero\/src\/strategy\.js$/ }, () => {
-          return {
-            path: require("path").resolve(
-              "node_modules/trystero/src/strategy.js",
-            ),
-          };
-        });
-        build.onResolve({ filter: /^trystero\/src\/utils\.js$/ }, () => {
-          return {
-            path: require("path").resolve("node_modules/trystero/src/utils.js"),
-          };
-        });
-      },
-    },
+    aliasPlugin,
+    copyStylesPlugin,
   ],
 });
 
