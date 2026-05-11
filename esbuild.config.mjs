@@ -118,16 +118,26 @@ const loroOptimizedBase64Plugin = {
         let contents = fs.readFileSync(args.path, "utf8");
 
         // 1. Replace the optimized WASM base64 string
-        const startMarker = "'AGFzbV";
-        const startIndex = contents.indexOf(startMarker);
-        if (startIndex !== -1) {
-          const endIndex = contents.indexOf("'", startIndex + 1);
-          if (endIndex !== -1) {
-            contents =
-              contents.slice(0, startIndex + 1) +
-              wasmBase64 +
-              contents.slice(endIndex);
-          }
+        // Robust WASM base64 replacement: all WASM binaries start with the
+        // magic bytes \0asm, which base64-encodes to "AGFz". Match the full
+        // quoted base64 string and replace it with our optimized version.
+        const wasmBase64Regex = /(['"`])AGFz[A-Za-z0-9+/=]+\1/;
+        const match = contents.match(wasmBase64Regex);
+        if (match) {
+          const quote = match[1];
+          contents = contents.replace(
+            wasmBase64Regex,
+            `${quote}${wasmBase64}${quote}`,
+          );
+          console.log(
+            `--- Injected ${prod ? "optimized" : "dev"} Loro WASM ---`,
+          );
+        } else {
+          console.warn(
+            "[loro-plugin] Could not find inlined WASM base64 string.\n" +
+              "  loro-crdt may have changed its base64/index.js format.\n" +
+              "  The build will still work but WASM is not optimized.",
+          );
         }
 
         // 2. Wrap top-level await block into an exported async function
