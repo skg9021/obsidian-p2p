@@ -1,34 +1,41 @@
 <script lang="ts">
   import { obsidianIcon } from "../../utils/actions";
+  import { getInitials, getColor, formatTime, getHistoryKey } from "../../../utils/history-utils";
 
-  // Define props
-  export let session: any;
-  export let onOpenDiff: (id: string) => void;
+  export let session: any; // CollatedSession | HistoryItem
+  export let onOpenDiff: (session: any) => void;
 
-  // Local state for collapse
-  let isCollapsed = session.isCollapsed ?? false;
+  let isCollapsed = true;
 
-  function toggleCollapse(event: Event) {
-    event.stopPropagation();
+  // Derive display values reactively
+  $: isSession = !!session.nestedEdits;
+  $: editors = session.editors || [{
+    id: session.peerId,
+    name: session.peerName,
+    initials: getInitials(session.peerName),
+    color: getColor(session.peerId)
+  }];
+  $: timestamp = session.timestamp;
+  $: label = session.label || formatTime(session.timestamp);
+  $: message = session.message || (isSession ? `${session.nestedEdits.length} edits` : "Edit");
+
+  function toggleCollapse(e: Event) {
+    e.stopPropagation();
     isCollapsed = !isCollapsed;
-  }
-
-  function triggerOpenDiff(event: Event) {
-    if (onOpenDiff) onOpenDiff(session.id);
   }
 </script>
 
-<div class="tree-item">
+<div class="tree-item {isSession ? 'nav-folder' : ''}">
   <div
     class="tree-item-self is-clickable"
-    on:click={triggerOpenDiff}
-    on:keydown={(e) => (e.key === "Enter" || e.key === " ") && triggerOpenDiff(e)}
+    on:click={() => onOpenDiff(session)}
+    on:keydown={(e) => (e.key === "Enter" || e.key === " ") && onOpenDiff(session)}
     role="button"
     tabindex="0"
   >
     <div
       class="tree-item-icon collapse-icon {isCollapsed ? 'is-collapsed' : ''}"
-      style="visibility: {session.nestedEdits?.length ? 'visible' : 'hidden'}"
+      style="visibility: {isSession ? 'visible' : 'hidden'}"
       on:click={toggleCollapse}
       on:keydown={(e) => (e.key === "Enter" || e.key === " ") && toggleCollapse(e)}
       role="button"
@@ -39,34 +46,33 @@
     </div>
 
     <div class="tree-item-inner">
-      <span class="timestamp">{session.timestamp}</span>
-      {#if session.label}
-        <span class="label-text">({session.label})</span>
-      {/if}
+      <span class="timestamp">{label}</span>
+      <span class="message-text">{message}</span>
     </div>
 
-    <div class="avatar-group">
-      {#each session.editors.slice(0, 3) as editor, i}
-        <div
-          class="avatar"
-          style="background-color: {editor.color}; z-index: {10 - i};"
-          title={editor.name}
-        >
-          {editor.initials}
-        </div>
-      {/each}
-      {#if session.editors.length > 3}
-        <div class="avatar more-avatar" style="z-index: 1;">
-          +{session.editors.length - 3}
-        </div>
-      {/if}
-    </div>
+    {#if editors.length > 0}
+      <div class="avatar-group">
+        {#each editors.slice(0, 3) as editor, i}
+          <div
+            class="avatar"
+            style="background-color: {editor.color}; z-index: {10 - i};"
+            title={editor.name}
+          >
+            {editor.initials}
+          </div>
+        {/each}
+        {#if editors.length > 3}
+          <div class="avatar more-avatar" style="z-index: 1;">
+            +{editors.length - 3}
+          </div>
+        {/if}
+      </div>
+    {/if}
   </div>
 
-  {#if session.nestedEdits && !isCollapsed}
+  {#if isSession && !isCollapsed}
     <div class="tree-item-children">
-      {#each session.nestedEdits as nested (nested.id)}
-        <!-- Recursive call passing the callback down -->
+      {#each session.nestedEdits as nested (getHistoryKey(nested))}
         <svelte:self session={nested} {onOpenDiff} />
       {/each}
     </div>
@@ -86,9 +92,11 @@
   .timestamp {
     font-size: var(--font-ui-small);
   }
-  .label-text {
+  .label-text, .message-text {
     font-size: var(--font-smallest);
     color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .avatar-group {
     display: flex;

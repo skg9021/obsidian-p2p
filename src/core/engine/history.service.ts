@@ -1,6 +1,7 @@
 import { LoroCore } from './loro-core';
 import { PresenceService } from './presence.service';
 import { logger } from '../../utils/logger';
+import { HistoryCollator, CollatedSession } from './history-collator';
 
 /**
  * HistoryService: Manages CRDT history traversal, diffing, and time travel.
@@ -36,6 +37,14 @@ export class HistoryService {
             logger.error('Failed to traverse history', e);
         }
         return history.sort((a,b) => b.timestamp - a.timestamp);
+    }
+
+    /**
+     * Returns the edit history grouped into sessions.
+     */
+    getCollatedHistory(doc: any = this.core.doc): CollatedSession[] {
+        const rawHistory = this.getHistory(doc);
+        return HistoryCollator.collate(rawHistory);
     }
 
     /**

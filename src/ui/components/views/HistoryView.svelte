@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loroState } from "../../loroStore";
   import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
   import { logger } from "../../../utils/logger";
@@ -6,47 +7,21 @@
   // Svelte 4 state
   let useAvatarStyle = true;
 
-  // Mock data
-  let historyData = [
-    {
-      id: "session-1",
-      timestamp: "9 May 2026, 23:20",
-      label: "First One",
-      isCollapsed: false,
-      editors: [
-        { id: "u1", name: "Person 1", initials: "P1", color: "#4A90E2" },
-        { id: "u2", name: "Person 2", initials: "P2", color: "#50E3C2" },
-      ],
-      nestedEdits: [
-        {
-          id: "edit-1a",
-          timestamp: "9 May 2026, 23:17",
-          label: "Nest One",
-          editors: [
-            { id: "u1", name: "Person 1", initials: "P1", color: "#4A90E2" },
-          ],
-        },
-        {
-          id: "edit-1b",
-          timestamp: "9 May 2026, 23:15",
-          label: "Nest Two",
-          editors: [
-            { id: "u2", name: "Person 2", initials: "P2", color: "#50E3C2" },
-          ],
-        },
-      ],
-    },
-  ];
+  // Real data from store
+  $: historyData = $loroState.history;
+  $: historyTitle = $loroState.historyTitle;
 
-  function handleOpenDiff(sessionId: string) {
-    logger.info(`Opening diff view for ID: ${sessionId}`);
+  function handleOpenDiff(session: any) {
+    logger.info(`Opening diff view for ID: ${session.id || session.lamport}`);
+    // Future: Logic to open a diff view for the session
   }
 </script>
 
 <div class="history-panel-container">
   <div class="header-actions">
+    <h3 class="history-title">{historyTitle}</h3>
     <button class="mod-cta" on:click={() => (useAvatarStyle = !useAvatarStyle)}>
-      Toggle Layout (A/B Test)
+      Toggle Layout
     </button>
   </div>
 
@@ -69,6 +44,13 @@
   .header-actions {
     margin-bottom: 16px;
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 12px;
+  }
+  .history-title {
+    margin: 0;
+    font-size: var(--font-ui-medium);
+    color: var(--text-normal);
   }
 </style>

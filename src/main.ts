@@ -283,7 +283,7 @@ export default class P2PSyncPlugin extends Plugin {
             if (nodeId) {
                 const noteDoc = await this.docRepository.getDoc(nodeId);
                 if (noteDoc) {
-                    patch.history = this.loroService.getHistory(noteDoc);
+                    patch.history = this.loroService.getCollatedHistory(noteDoc);
                     patch.isDetached = this.loroService.getIsDetached(noteDoc);
                     patch.historyTitle = `History: ${activeFile.name}`;
                     patch.currentDoc = noteDoc;
@@ -291,7 +291,7 @@ export default class P2PSyncPlugin extends Plugin {
             }
         } else if (this.loroService) {
             // Fallback to global history if no file is active
-            patch.history = this.loroService.getHistory();
+            patch.history = this.loroService.getCollatedHistory();
             patch.isDetached = this.loroService.isDetached;
             patch.historyTitle = 'Global Activity';
             patch.currentDoc = this.loroService.doc;

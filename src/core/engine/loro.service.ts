@@ -114,7 +114,7 @@ export class LoroService {
             }
             this.requestReconcile();
             this.scheduleRegistrySave();
-            this.events.trigger('loro:history-updated', this.getHistory(), this.isDetached, this.doc.frontiers());
+            this.events.trigger('loro:history-updated', this.getCollatedHistory(), this.isDetached, this.doc.frontiers());
         });
     }
 
@@ -300,6 +300,7 @@ export class LoroService {
 
     /** Returns the full edit history of the document. */
     getHistory(doc?: any) { return this.history.getHistory(doc); }
+    getCollatedHistory(doc?: any) { return this.history.getCollatedHistory(doc); }
     /** Computes a semantic diff between two frontiers (version vectors). */
     getDiff(from: any[], to: any[], doc?: any) { return this.history.getDiff(from, to, doc); }
     /** Returns true if the document view is currently "Time Traveled" (detached from latest). */

@@ -1,6 +1,9 @@
 import { writable, type Writable } from 'svelte/store';
 import type { PeerInfo, ConnectionStatus, TransferProgress, ConflictItem } from '../core/interfaces/p2p-types';
 import type { LoroDoc } from 'loro-crdt';
+import type { CollatedSession } from '../core/engine/history-collator';
+
+export { CollatedSession };
 
 export interface HistoryItem {
     peerId: string;
@@ -18,7 +21,7 @@ export interface LoroState {
     lastUpdate: number;
     roomName: string;
     isSyncing: boolean;
-    history: HistoryItem[];
+    history: CollatedSession[];
     historyTitle: string; // To differentiate between Global Activity and Note History
     currentDoc: any; // The LoroDoc instance for the displayed history
     isDetached: boolean;
