@@ -33,7 +33,9 @@ export class P2PSidebarView extends ItemView {
         const container = this.contentEl;
         container.empty();
         
-        // Show loading state if plugin is not yet fully initialized or if component is loading
+        logger.debug('[SidebarView] onOpen called (non-blocking)');
+
+        // Show loading state immediately
         const loadingEl = container.createEl('div', { cls: 'p2p-loading' });
         loadingEl.createEl('span', { text: 'Booting Synchronization Engine...' });
         loadingEl.style.display = 'flex';
@@ -43,16 +45,27 @@ export class P2PSidebarView extends ItemView {
         loadingEl.style.height = '100%';
         loadingEl.style.color = 'var(--text-muted)';
 
-        // WAIT FOR THE SYSTEM TO HYDRATE AND RECONCILE
-        const isReady = this.plugin.bootstrapper ? 
-            await this.plugin.bootstrapper.waitUntilReady() : false;
+        // Start initialization without awaiting it, so Obsidian can finish layout restoration
+        this.initializeView(loadingEl);
+    }
 
-        if (!isReady) {
-            loadingEl.setText('Failed to initialize P2P Engine. Check logs.');
-            return; 
-        }
+    private async initializeView(loadingEl: HTMLElement) {
+        const container = this.contentEl;
         
         try {
+            // WAIT FOR THE SYSTEM TO HYDRATE AND RECONCILE
+            // This now runs in the background and won't block Obsidian's onLayoutReady
+            const isReady = this.plugin.bootstrapper ? 
+                await this.plugin.bootstrapper.waitUntilReady() : false;
+
+            if (!isReady) {
+                loadingEl.setText('Failed to initialize P2P Engine. Check logs.');
+                return; 
+            }
+
+            logger.info('[SidebarView] P2P Engine ready, mounting components');
+            
+            loadingEl.remove();
             container.empty();
             
             // Set up the container layout
@@ -73,7 +86,6 @@ export class P2PSidebarView extends ItemView {
             });
 
             // 2. Mount Content inside view-content
-            // Ensure view-content is a flex container for its children
             container.style.display = 'flex';
             container.style.flexDirection = 'column';
             container.style.overflow = 'hidden';
