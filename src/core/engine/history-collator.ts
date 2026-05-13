@@ -24,55 +24,65 @@ export class HistoryCollator {
     static collate(items: HistoryItem[]): CollatedSession[] {
         if (!items || items.length === 0) return [];
 
-        // Sort items by timestamp ascending (oldest first) for stable IDs
-        const sortedItems = [...items].sort((a, b) => a.timestamp - b.timestamp);
+        // 1. Sort items chronologically (oldest first) to build sessions naturally
+        const sortedItems = [...items].sort((a, b) => {
+            if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+            return a.lamport - b.lamport;
+        });
         
-        const sessions: CollatedSession[] = [];
-        let currentSession: CollatedSession | null = null;
+        const rawSessions: HistoryItem[][] = [];
+        let currentGroup: HistoryItem[] = [];
 
         for (const item of sortedItems) {
-            if (!currentSession || this.shouldStartNewSession(currentSession, item)) {
-                currentSession = {
-                    // ID is based on the first item encountered (now the oldest)
-                    id: `session-${item.peerId}-${item.lamport}`,
-                    timestamp: item.timestamp,
-                    label: this.formatLabel(item.timestamp),
-                    isCollapsed: true,
-                    editors: [],
-                    nestedEdits: []
-                };
-                sessions.push(currentSession);
+            if (currentGroup.length === 0) {
+                currentGroup.push(item);
+                continue;
             }
 
-            currentSession.nestedEdits.push(item);
-            this.addEditorIfMissing(currentSession, item);
-        }
+            const firstInGroup = currentGroup[0];
+            const lastInGroup = currentGroup[currentGroup.length - 1];
+            
+            const timeSinceStart = item.timestamp - firstInGroup.timestamp;
+            const timeSinceLast = item.timestamp - lastInGroup.timestamp;
 
-        // Post-process: newest sessions first, and newest items first within sessions
-        return sessions.reverse().map(session => {
-            // Sort nested edits newest first for UI display
-            session.nestedEdits.sort((a, b) => b.timestamp - a.timestamp);
-            
-            // The session's primary timestamp and label should reflect the NEWEST item
-            const newestItem = session.nestedEdits[0];
-            session.timestamp = newestItem.timestamp;
-            session.label = this.formatLabel(newestItem.timestamp);
-            
+            if (timeSinceLast > this.IDLE_WINDOW || timeSinceStart > this.ACTIVE_WINDOW) {
+                rawSessions.push(currentGroup);
+                currentGroup = [item];
+            } else {
+                currentGroup.push(item);
+            }
+        }
+        if (currentGroup.length > 0) rawSessions.push(currentGroup);
+
+        // 2. Transform groups into CollatedSessions with Stable IDs (Lamport Leader)
+        const sessions = rawSessions.map(group => {
+            // The "Leader" is the item with the absolute lowest lamport in the group
+            // (Since sortedItems was timestamp+lamport ASC, the leader is likely group[0], 
+            // but we re-check for absolute stability).
+            const leader = group.reduce((prev, curr) => 
+                (curr.lamport < prev.lamport) ? curr : prev
+            , group[0]);
+
+            const session: CollatedSession = {
+                id: `session-${leader.peerId}-${leader.lamport}`,
+                timestamp: group[group.length - 1].timestamp, // End time for sorting
+                label: this.formatLabel(group[group.length - 1].timestamp),
+                isCollapsed: true,
+                editors: [],
+                nestedEdits: [...group].sort((a, b) => b.timestamp - a.timestamp || b.lamport - a.lamport)
+            };
+
+            for (const item of group) {
+                this.addEditorIfMissing(session, item);
+            }
+
             return session;
         });
+
+        // 3. Return reverse chronological (newest sessions first)
+        return sessions.sort((a, b) => b.timestamp - a.timestamp);
     }
 
-    private static shouldStartNewSession(session: CollatedSession, item: HistoryItem): boolean {
-        // Since we process oldest to newest, 'session.nestedEdits' is currently ascending.
-        // The last item in the list is the most recent one we added to this session.
-        const lastItem = session.nestedEdits[session.nestedEdits.length - 1];
-        
-        // item is newer than lastItem
-        const timeSinceSessionStart = item.timestamp - session.timestamp;
-        const timeSinceLastItem = item.timestamp - lastItem.timestamp;
-
-        return timeSinceLastItem > this.IDLE_WINDOW || timeSinceSessionStart > this.ACTIVE_WINDOW;
-    }
 
     private static addEditorIfMissing(session: CollatedSession, item: HistoryItem) {
         if (!session.editors.find(e => e.id === item.peerId)) {
