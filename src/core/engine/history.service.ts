@@ -20,12 +20,17 @@ export class HistoryService {
         const history: any[] = [];
         try {
             doc.travelChangeAncestors(doc.frontiers(), (change: any) => {
-                const peerName = this.presence.getPeerName(change.peer);
+                const peerId = change.peer.toString();
+                const peerName = this.presence.getPeerName(peerId);
+                
+                // Loro timestamps are in seconds. Fallback to a very old date if missing 
+                // to avoid everything looking like "just now".
+                const timestamp = change.timestamp ? Number(change.timestamp) * 1000 : 0;
 
                 history.push({
-                    peerId: change.peer,
+                    peerId: peerId,
                     peerName: peerName,
-                    timestamp: (change.timestamp || Date.now() / 1000) * 1000, 
+                    timestamp: timestamp || Date.now(), 
                     lamport: change.lamport,
                     message: change.message || (doc === this.core.doc ? 'Synchronized vault updates' : 'Edited note content'),
                     frontiers: [{ peer: change.peer, counter: change.counter }],

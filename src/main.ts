@@ -209,12 +209,8 @@ export default class P2PSyncPlugin extends Plugin {
             docStore.set(newCore.doc);
         });
 
-        this.events.on('loro:history-updated', (history: any[], isDetached: boolean, frontiers: any[]) => {
-            updateLoroState({ 
-                history: history as any,
-                isDetached,
-                currentFrontiers: frontiers
-            });
+        this.events.on('loro:history-updated', () => {
+            this.refreshHistory();
         });
     }
 
@@ -287,6 +283,7 @@ export default class P2PSyncPlugin extends Plugin {
                     patch.isDetached = this.loroService.getIsDetached(noteDoc);
                     patch.historyTitle = `History: ${activeFile.name}`;
                     patch.currentDoc = noteDoc;
+                    patch.currentFrontiers = noteDoc.frontiers();
                 }
             }
         } else if (this.loroService) {
@@ -295,6 +292,7 @@ export default class P2PSyncPlugin extends Plugin {
             patch.isDetached = this.loroService.isDetached;
             patch.historyTitle = 'Global Activity';
             patch.currentDoc = this.loroService.doc;
+            patch.currentFrontiers = this.loroService.doc.frontiers();
         }
 
         updateLoroState(patch);

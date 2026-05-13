@@ -142,6 +142,7 @@ export class DocRepository implements IDocRepository {
     }
 
     private configureDoc(doc: LoroDoc) {
+        doc.setRecordTimestamp(true);
         if (this.mainPeerId) {
             try {
                 // @ts-ignore - setPeerId is available in modern Loro-WASM

@@ -68,8 +68,9 @@ export class LoroService {
      * This is called during Phase 2 of the bootstrapper.
      * 
      * @param loro The loaded loro-crdt library.
+     * @param noteBlob The repository managing individual note documents.
      */
-    public async initializeSubServices(loro: any) {
+    public async initializeSubServices(loro: any, noteBlob: any) {
         if (this.initialized) return;
 
         try {
@@ -81,8 +82,13 @@ export class LoroService {
 
             // 1. Initialize Core CRDTs with stable Peer ID
             await this.core.initialize(loro, peerId);
+            
+            // 2. Set the peer ID for individual note documents
+            if (noteBlob && noteBlob.setMainPeerId) {
+                noteBlob.setMainPeerId(peerId);
+            }
 
-            // 2. Ensure presence is set as early as possible using stable device name
+            // 3. Ensure presence is set as early as possible using stable device name
             this.presence.updatePresence({
                 name: stableDeviceName,
                 color: this.settings.userColor,
@@ -114,7 +120,7 @@ export class LoroService {
             }
             this.requestReconcile();
             this.scheduleRegistrySave();
-            this.events.trigger('loro:history-updated', this.getCollatedHistory(), this.isDetached, this.doc.frontiers());
+            this.events.trigger('loro:history-updated');
         });
     }
 

@@ -200,7 +200,7 @@ export class P2PBootstrapper {
                 }
                 
                 logger.info('[Bootstrapper] Initializing Loro Core & Sub-services...');
-                await this.loroService.initializeSubServices(loro);
+                await this.loroService.initializeSubServices(loro, this.noteBlob);
                 
                 logger.info('[Bootstrapper] Initializing Syncable Document wiring...');
 

@@ -40,10 +40,17 @@ export class PresenceService {
         });
     }
 
-    getPeerName(peerId: string): string {
-        const name = this.core.presenceMap.get(peerId) as string;
-        if (name) return name;
-        return peerId === this.core.peerIdStr ? 'You' : `Unknown (#${peerId.slice(0, 6)})`;
+    getPeerName(peerId: string | bigint): string {
+        const idStr = peerId.toString();
+        const name = this.core.presenceMap.get(idStr) as string;
+        const shortId = idStr.length > 8 ? idStr.slice(0, 6) + '..' : idStr;
+        
+        if (name) {
+            return `${name} (${shortId})`;
+        }
+        
+        const label = idStr === this.core.peerIdStr ? 'You' : 'Unknown';
+        return `${label} (${shortId})`;
     }
 
     destroy() {

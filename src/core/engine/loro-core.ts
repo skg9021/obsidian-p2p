@@ -32,6 +32,7 @@ export class LoroCore implements ILoroCore {
         this.EphemeralStoreClass = loro.EphemeralStore;
 
         this.doc = new this.LoroDocClass();
+        this.doc.setRecordTimestamp(true);
         
         if (peerId) {
             try {
