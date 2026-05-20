@@ -55,6 +55,14 @@ export class LoroIdentityManager {
     public static getOrCreateDeviceName(settingsDeviceName?: string): string {
         const key = this.getKey(this.DEVICE_NAME_KEY);
         let name = localStorage.getItem(key);
+
+        // If settings have a name and it's different from localStorage, sync them
+        if (settingsDeviceName && settingsDeviceName.trim() !== '' && settingsDeviceName !== name) {
+            logger.info(`[Identity] Syncing Device Name from settings: ${settingsDeviceName}`);
+            localStorage.setItem(key, settingsDeviceName);
+            name = settingsDeviceName;
+        }
+
         if (!name) {
             const hostname = this.getCleanHostname();
             const shortId = Math.floor(Math.random() * 10000).toString().padStart(4, '0');
@@ -63,8 +71,6 @@ export class LoroIdentityManager {
             logger.info(`[Identity] Generated new stable Device Name: ${name} (Vault: ${this.vaultId || 'unknown'})`);
         }
         
-        // If the user manually changed it in settings, we should probably allow that 
-        // but the internal Loro identity is what matters for sync stability.
         return name;
     }
 

@@ -280,12 +280,16 @@ export default class P2PSyncPlugin extends Plugin {
 
         // Also refresh history for active file if it's a markdown file
         const activeFile = this.app.workspace.getActiveFile();
+        logger.debug(`[Main] Refreshing history. Active file: ${activeFile?.path || 'none'}`);
+        
         if (activeFile && activeFile.extension === 'md' && this.docRepository && this.loroService) {
             const nodeId = this.loroService.getIDByPath(activeFile.path);
+            logger.debug(`[Main] NodeId for active file: ${nodeId}`);
             if (nodeId) {
                 const noteDoc = await this.docRepository.getDoc(nodeId);
                 if (noteDoc) {
                     patch.history = this.loroService.getCollatedHistory(noteDoc);
+                    logger.debug(`[Main] Collated history sessions: ${patch.history.length}`);
                     patch.isDetached = this.loroService.getIsDetached(noteDoc);
                     patch.historyTitle = `History: ${activeFile.name}`;
                     patch.currentDoc = noteDoc;
@@ -371,11 +375,21 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async saveSettings(patch?: Partial<P2PSettings>) {
+        const oldDeviceName = this.settings.deviceName;
         if (patch) {
             this.settings = Object.assign({}, this.settings, patch);
         }
         await this.saveData(this.settings);
         updateLoggerSettings(this.settings);
+
+        // If device name changed, sync with IdentityManager and PresenceService
+        if (this.settings.deviceName !== oldDeviceName && this.loroService) {
+            logger.info(`[Main] Device name changed from "${oldDeviceName}" to "${this.settings.deviceName}". Updating presence.`);
+            LoroIdentityManager.setDeviceName(this.settings.deviceName);
+            this.loroService.updatePresence({
+                name: this.settings.deviceName
+            });
+        }
     }
 
     async confirmReset(): Promise<boolean> {

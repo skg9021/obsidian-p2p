@@ -10,7 +10,7 @@ export class HistoryDiffView extends ItemView {
     private historicalContent: string = '';
     private currentContent: string = '';
     private fileName: string = '';
-    private nodeId: string = '';
+    private versionLabel: string = '';
 
     constructor(leaf: WorkspaceLeaf, plugin: P2PSyncPlugin) {
         super(leaf);
@@ -44,6 +44,7 @@ export class HistoryDiffView extends ItemView {
         this.currentContent = state.currentContent || '';
         this.fileName = state.fileName || 'Unknown File';
         this.nodeId = state.nodeId || '';
+        this.versionLabel = state.versionLabel || 'a previous version';
         
         if (this.component) {
             this.component.$set({
@@ -73,7 +74,8 @@ export class HistoryDiffView extends ItemView {
                 onRestore: async (content: string) => {
                     if (this.nodeId && this.plugin.loroService) {
                         try {
-                            await this.plugin.loroService.setText(this.nodeId, content);
+                            const message = `Restored to version from ${this.versionLabel}`;
+                            await this.plugin.loroService.setText(this.nodeId, content, message);
                             new Notice(`Restored "${this.fileName}" successfully.`);
                             // Close the diff view automatically
                             this.leaf.detach();

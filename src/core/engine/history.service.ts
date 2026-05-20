@@ -22,6 +22,7 @@ export class HistoryService {
             doc.travelChangeAncestors(doc.frontiers(), (change: any) => {
                 const peerId = change.peer.toString();
                 const peerName = this.presence.getPeerName(peerId);
+                logger.debug(`[HistoryService] Resolved peer ${peerId} to "${peerName}"`);
                 
                 // Loro timestamps are in seconds. Fallback to a very old date if missing 
                 // to avoid everything looking like "just now".

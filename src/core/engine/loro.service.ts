@@ -330,8 +330,8 @@ export class LoroService {
     }
 
     /** Updates the text content of a specific note in the CRDT. */
-    async setText(nodeId: string, content: string) {
-        await this.syncableDoc.setText(nodeId, content);
+    async setText(nodeId: string, content: string, message?: string) {
+        await this.syncableDoc.setText(nodeId, content, message);
         // After updating the CRDT, we should push to disk
         // Passing the nodeId ensures a targeted, fast reconciliation instead of a full vault scan.
         await this.reconciler.applyToDisk(nodeId);

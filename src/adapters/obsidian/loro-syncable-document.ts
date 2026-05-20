@@ -82,12 +82,12 @@ export class LoroSyncableDocument implements ISyncableDocument {
         return noteDoc.getText('text').toString();
     }
 
-    public async setText(nodeId: string, content: string): Promise<void> {
+    public async setText(nodeId: string, content: string, message?: string): Promise<void> {
         const noteDoc = await this.noteBlob.getDoc(nodeId);
         const text = noteDoc.getText('text');
         if (text.toString() !== content) {
             text.update(content);
-            noteDoc.commit();
+            noteDoc.commit({ message });
             
             // In the Pure Structural Root architecture, we NO LONGER update the 
             // structural metadata hash on every text change to avoid network churn.

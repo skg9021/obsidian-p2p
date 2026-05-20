@@ -1,5 +1,6 @@
 import { LoroCore } from './loro-core';
 import { PeerInfo } from '../interfaces/p2p-types';
+import { logger } from '../../utils/logger';
 
 /**
  * PresenceService: Manages ephemeral network state and peer-metadata lookup.
@@ -26,6 +27,7 @@ export class PresenceService {
         if (data.name) {
             const currentName = this.core.presenceMap.get(myId);
             if (currentName !== data.name) {
+                logger.info(`[PresenceService] Updating presenceMap for ${myId}: ${data.name}`);
                 this.core.presenceMap.set(myId, data.name);
                 this.core.doc.commit();
             }
@@ -42,15 +44,25 @@ export class PresenceService {
 
     getPeerName(peerId: string | bigint): string {
         const idStr = peerId.toString();
-        const name = this.core.presenceMap.get(idStr) as string;
-        const shortId = idStr.length > 8 ? idStr.slice(0, 6) + '..' : idStr;
         
+        // 1. Check synced presence map (CRDT)
+        const name = this.core.presenceMap.get(idStr) as string;
         if (name) {
-            return `${name} (${shortId})`;
+            return name;
         }
         
-        const label = idStr === this.core.peerIdStr ? 'You' : 'Unknown';
-        return `${label} (${shortId})`;
+        // 2. Fallback to ephemeral store (Real-time heartbeats)
+        const ephemeralData = this.core.ephemeral.get(idStr);
+        if (ephemeralData && ephemeralData.name) {
+            return ephemeralData.name;
+        }
+
+        const isSelf = idStr === this.core.peerIdStr;
+        if (idStr && idStr !== '0') {
+            logger.debug(`[PresenceService] Name not found for peer ${idStr}. isSelf: ${isSelf}`);
+        }
+        
+        return isSelf ? 'You' : 'Unknown';
     }
 
     destroy() {

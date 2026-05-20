@@ -17,7 +17,16 @@
   }];
   $: timestamp = session.timestamp;
   $: label = session.label || formatTime(session.timestamp);
-  $: message = session.message || (isSession ? `${session.nestedEdits.length} edits` : "Edit");
+  
+  // Prioritize "Special" messages (like Restores) in the session summary
+  $: firstNestedMessage = isSession && session.nestedEdits?.[0]?.message;
+  $: hasSpecialMessage = firstNestedMessage && 
+                         firstNestedMessage !== 'Edited note content' && 
+                         firstNestedMessage !== 'Synchronized vault updates';
+  
+  $: message = hasSpecialMessage 
+    ? firstNestedMessage 
+    : (session.message || (isSession ? `${session.nestedEdits.length} edits` : "Edit"));
 
   function toggleCollapse(e: Event) {
     e.stopPropagation();

@@ -232,7 +232,7 @@ export interface ISyncableDocument extends IDestroyable {
     /** Retrieves the text content of a node (e.g. Markdown content). */
     getText(nodeId: string): Promise<string>;
     /** Updates the text content of a node using CRDT-safe operations. */
-    setText(nodeId: string, content: string): Promise<void>;
+    setText(nodeId: string, content: string, message?: string): Promise<void>;
 
     /** Retrieves the raw binary content of a node. */
     getBinary(nodeId: string): Promise<Uint8Array>;

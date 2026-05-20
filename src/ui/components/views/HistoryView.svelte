@@ -62,6 +62,8 @@
         leaf = workspace.getLeaf("tab");
       }
 
+      const versionLabel = new Date(session.timestamp).toLocaleString();
+
       await leaf.setViewState({
         type: VIEW_TYPE_HISTORY_DIFF,
         active: true,
@@ -70,6 +72,7 @@
           currentContent,
           fileName,
           nodeId: currentNodeId,
+          versionLabel,
         },
       });
 
