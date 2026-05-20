@@ -324,6 +324,19 @@ export class LoroService {
         if (!doc || doc === this.core.doc) await this.applyToDisk();
     }
 
+    /** Retrieves the text content of a specific note at a given point in time. */
+    getContentAt(nodeId: string, frontiers: any[], doc?: any) {
+        return this.history.getContentAt(nodeId, frontiers, doc);
+    }
+
+    /** Updates the text content of a specific note in the CRDT. */
+    async setText(nodeId: string, content: string) {
+        await this.syncableDoc.setText(nodeId, content);
+        // After updating the CRDT, we should push to disk
+        // Passing the nodeId ensures a targeted, fast reconciliation instead of a full vault scan.
+        await this.reconciler.applyToDisk(nodeId);
+    }
+
     // Tree Mapping
 
     /** Returns the full vault path (e.g. 'Folder/Note.md') for a given Loro Node ID. */

@@ -111,11 +111,13 @@ export class DocRepository implements IDocRepository {
             }
             
             this.events.trigger('note:local-update', nodeId, update);
+            this.events.trigger('loro:history-updated');
             this.scheduleSave(nodeId, doc);
         });
-
+ 
         doc.subscribe(event => {
             if (event.by === 'import') {
+                this.events.trigger('loro:history-updated');
                 this.scheduleSave(nodeId, doc);
             }
         });

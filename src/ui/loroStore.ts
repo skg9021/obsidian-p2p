@@ -24,6 +24,7 @@ export interface LoroState {
     history: CollatedSession[];
     historyTitle: string; // To differentiate between Global Activity and Note History
     currentDoc: any; // The LoroDoc instance for the displayed history
+    currentNodeId: string | null; // The Loro Node ID for the active note history
     isDetached: boolean;
     currentFrontiers: any[];
     activeTransfers: TransferProgress[];
@@ -39,6 +40,7 @@ export const loroState: Writable<LoroState> = writable({
     history: [],
     historyTitle: 'Global Activity',
     currentDoc: null,
+    currentNodeId: null,
     isDetached: false,
     currentFrontiers: [],
     activeTransfers: [],

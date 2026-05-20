@@ -87,4 +87,50 @@ export class HistoryService {
         if (!doc) return;
         doc.checkoutToLatest();
     }
+
+    /**
+     * Retrieves the text content of a specific note at a given point in time.
+     * 
+     * @param nodeId The Loro tree node ID string.
+     * @param frontiers The frontiers (version vector) to checkout.
+     * @param doc The document to use.
+     * @returns The text content at that point in time.
+     */
+    getContentAt(nodeId: string, frontiers: any[], doc: any = this.core.doc): string {
+        if (!doc || !frontiers || frontiers.length === 0) {
+            logger.warn(`[HistoryService] Cannot get content: missing doc or frontiers. frontiers length: ${frontiers?.length}`);
+            return '';
+        }
+        
+        try {
+            // We use a temporary fork to avoid affecting the main doc's current view
+            const fork = doc.fork();
+            fork.checkout(frontiers);
+            
+            // In our system, notes are LoroText containers.
+            // If doc is a note document, the container name is usually 'text'.
+            // If doc is the root document (registry), we'd look for nodeId.
+            
+            // Try explicit nodeId first (root registry style)
+            let text = fork.getText(nodeId);
+            let content = text.toString();
+            
+            // Fallback to 'text' if nodeId returned nothing and it wasn't already 'text'
+            // We check length 0 because loro.getText() ALWAYS returns a container (empty if new)
+            if (content.length === 0 && nodeId !== 'text') {
+                const altText = fork.getText('text');
+                const altContent = altText.toString();
+                if (altContent.length > 0) {
+                    logger.debug(`[HistoryService] Fallback to 'text' container for ${nodeId} yielded ${altContent.length} chars`);
+                    content = altContent;
+                }
+            }
+            
+            logger.debug(`[HistoryService] Retrieved content for ${nodeId} at version ${JSON.stringify(frontiers)}. Length: ${content.length}`);
+            return content;
+        } catch (e) {
+            logger.error(`[HistoryService] Failed to get content at frontiers for ${nodeId}`, e);
+            return '';
+        }
+    }
 }

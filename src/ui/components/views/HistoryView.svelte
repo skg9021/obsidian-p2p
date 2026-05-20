@@ -3,17 +3,80 @@
   import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
   import { logger } from "../../../utils/logger";
+  import { VIEW_TYPE_HISTORY_DIFF } from "../../views/HistoryDiffView";
 
   // Svelte 4 state
+  export let plugin: any;
   let useAvatarStyle = true;
 
   // Real data from store
   $: historyData = $loroState.history;
   $: historyTitle = $loroState.historyTitle;
+  $: currentDoc = $loroState.currentDoc;
+  $: currentNodeId = $loroState.currentNodeId;
 
-  function handleOpenDiff(session: any) {
-    logger.info(`Opening diff view for ID: ${session.id || session.lamport}`);
-    // Future: Logic to open a diff view for the session
+  async function handleOpenDiff(session: any) {
+    if (!currentDoc || !currentNodeId || !plugin) {
+      logger.warn("No active document, node ID, or plugin found for diff");
+      return;
+    }
+
+    const frontiers = session.nestedEdits?.[0]?.frontiers || session.frontiers;
+    if (!frontiers) {
+      logger.warn("No frontiers found for session", session);
+      return;
+    }
+
+    try {
+      const historicalContent = plugin.loroService.getContentAt(
+        currentNodeId,
+        frontiers,
+        currentDoc
+      );
+      
+      // Try 'text' container first (new system), then fall back to nodeId (old system)
+      let currentContent = "";
+      if (currentDoc) {
+        // We use a fork to get the latest content without affecting the main doc's view
+        const currentFork = currentDoc.fork();
+        currentFork.checkoutToLatest();
+        
+        const textContainer = currentFork.getText('text');
+        const textContent = textContainer ? textContainer.toString() : '';
+        
+        if (textContent.length > 0) {
+          currentContent = textContent;
+        } else {
+          currentContent = currentFork.getText(currentNodeId).toString();
+        }
+        
+        logger.debug(`[HistoryView] currentContent length: ${currentContent.length} for ${currentNodeId}`);
+      }
+
+      const fileName = plugin.app.workspace.getActiveFile()?.name || "Note";
+
+      const { workspace } = plugin.app;
+      let leaf = workspace.getLeavesOfType(VIEW_TYPE_HISTORY_DIFF)[0];
+
+      if (!leaf) {
+        leaf = workspace.getLeaf("tab");
+      }
+
+      await leaf.setViewState({
+        type: VIEW_TYPE_HISTORY_DIFF,
+        active: true,
+        state: {
+          historicalContent,
+          currentContent,
+          fileName,
+          nodeId: currentNodeId,
+        },
+      });
+
+      workspace.revealLeaf(leaf);
+    } catch (e) {
+      logger.error("Failed to open history diff view", e);
+    }
   }
 </script>
 

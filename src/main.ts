@@ -12,6 +12,7 @@ import { FileTransferService } from './core/engine/file-transfer.service';
 import { LocalServerService } from './adapters/network/local-server.service';
 import { PeerInfo } from './core/interfaces/p2p-types';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
+import { HistoryDiffView, VIEW_TYPE_HISTORY_DIFF } from './ui/views/HistoryDiffView';
 import { docStore, updateLoroState } from './ui/loroStore';
 import { ENABLE_QR_FUNCTIONALITY } from './settings-types';
 import { DocRepository } from './core/engine/doc-repository.service';
@@ -60,6 +61,11 @@ export default class P2PSyncPlugin extends Plugin {
         this.registerView(
             VIEW_TYPE_P2P_SIDEBAR,
             (leaf) => new P2PSidebarView(leaf, this)
+        );
+
+        this.registerView(
+            VIEW_TYPE_HISTORY_DIFF,
+            (leaf) => new HistoryDiffView(leaf, this)
         );
         
         this.addRibbonIcon('history', 'P2P History & Rooms', () => {
@@ -283,6 +289,7 @@ export default class P2PSyncPlugin extends Plugin {
                     patch.isDetached = this.loroService.getIsDetached(noteDoc);
                     patch.historyTitle = `History: ${activeFile.name}`;
                     patch.currentDoc = noteDoc;
+                    patch.currentNodeId = nodeId;
                     patch.currentFrontiers = noteDoc.frontiers();
                 }
             }
@@ -292,6 +299,7 @@ export default class P2PSyncPlugin extends Plugin {
             patch.isDetached = this.loroService.isDetached;
             patch.historyTitle = 'Global Activity';
             patch.currentDoc = this.loroService.doc;
+            patch.currentNodeId = null;
             patch.currentFrontiers = this.loroService.doc.frontiers();
         }
 
