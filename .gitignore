@@ -12,10 +12,15 @@ styles.css.map
 .cache/
 
 # Ralph Orchestrator
-.ralph/*
+.ralph/
 !.ralph/tasks/
 .ralph_logs/
 PROMPT.md
+
+# Agent Related Folders
+.agent/
+.gemini/
+.planning/
 
 # Test Coverage
 coverage/
