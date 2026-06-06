@@ -21,6 +21,7 @@ PROMPT.md
 .agent/
 .gemini/
 .planning/
+openspec/
 
 # Test Coverage
 coverage/
