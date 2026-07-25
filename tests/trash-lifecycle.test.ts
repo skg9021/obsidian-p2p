@@ -89,6 +89,7 @@ describe('Trash Lifecycle', () => {
 
         // Capture the mocked S3Client instance so we can inspect its send() calls
         s3ClientInstance = (S3Client as unknown as jest.Mock).mock.results[0].value;
+        s3ClientInstance.send.mockClear();
     });
 
     afterEach(() => {

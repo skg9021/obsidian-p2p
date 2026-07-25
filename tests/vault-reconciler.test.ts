@@ -96,6 +96,7 @@ describe('VaultReconciler (Unit)', () => {
         mockTreeIndex = {
             getIDByPath: jest.fn(),
             getPath: jest.fn(),
+            getCachedPath: jest.fn(),
             updateCache: jest.fn(),
             deleteCache: jest.fn(),
             clearCache: jest.fn(),

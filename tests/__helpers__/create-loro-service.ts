@@ -176,7 +176,7 @@ export async function createTestLoroService(opts: { peerId?: string, vaultId?: s
 
     // Initialize WASM and sub-services
     const loro = require('loro-crdt');
-    await service.initializeSubServices(loro);
+    await service.initializeSubServices(loro, noteBlob);
 
     // Initialize what can be initialized without real WASM in some environments,
     // though in these tests we assume 'loro-crdt' is available via jest-environment.

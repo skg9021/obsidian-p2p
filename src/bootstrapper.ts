@@ -231,6 +231,15 @@ export class P2PBootstrapper {
             this.doc.initialize();
             this.fileTransfer.initialize();
 
+            if (settings.enableS3Sync) {
+                try {
+                    logger.info('[Bootstrapper] Initializing S3 Sync Service...');
+                    await this.s3Sync.initialize();
+                } catch (err) {
+                    logger.error('[Bootstrapper] S3 Sync Initialization Failed', err);
+                }
+            }
+
             // LAZY GC: After stability settles and system is ready, purge unreferenced blobs
             this.reconciler.onStabilityChange(() => {
                 if (this.reconciler.isStable) {

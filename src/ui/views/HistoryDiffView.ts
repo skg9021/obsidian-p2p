@@ -11,6 +11,7 @@ export class HistoryDiffView extends ItemView {
     private currentContent: string = '';
     private fileName: string = '';
     private versionLabel: string = '';
+    private nodeId: string = '';
 
     constructor(leaf: WorkspaceLeaf, plugin: P2PSyncPlugin) {
         super(leaf);

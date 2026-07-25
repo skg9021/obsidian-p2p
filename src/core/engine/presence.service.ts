@@ -52,7 +52,7 @@ export class PresenceService {
         }
         
         // 2. Fallback to ephemeral store (Real-time heartbeats)
-        const ephemeralData = this.core.ephemeral.get(idStr);
+        const ephemeralData = this.core.ephemeral.get(idStr) as any;
         if (ephemeralData && ephemeralData.name) {
             return ephemeralData.name;
         }

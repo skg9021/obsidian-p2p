@@ -6,6 +6,35 @@ import { SecurityService } from '../../security';
 import { logger } from '../../utils/logger';
 import { ObsidianHttpHandler } from '../../utils/obsidian-http-handler';
 import { LoroText } from 'loro-crdt';
+import { LoroIdentityManager } from '../../core/engine/loro-identity-manager';
+
+const safeLocalStorage = {
+    getItem(key: string): string | null {
+        try {
+            return typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null;
+        } catch {
+            return null;
+        }
+    },
+    setItem(key: string, value: string): void {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(key, value);
+            }
+        } catch {
+            // ignore
+        }
+    },
+    removeItem(key: string): void {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.removeItem(key);
+            }
+        } catch {
+            // ignore
+        }
+    }
+};
 
 export class S3SyncService {
     private s3Client: S3Client | null = null;
@@ -52,7 +81,7 @@ export class S3SyncService {
             // Initial Bootstrap logic (Warm Layer catchup)
             await this.bootstrapFromS3();
 
-            this.lastUploadedHash = localStorage.getItem(`p2p-s3-last-hash-${this.vaultId}`);
+            this.lastUploadedHash = safeLocalStorage.getItem(`p2p-s3-last-hash-${this.vaultId}`);
 
             // Set up snapshot loop (Leader only)
             this.setupSnapshotLoop();
@@ -117,14 +146,14 @@ export class S3SyncService {
                 this.loroService.doc.import(byteArray);
 
                 // Store the last_purge_checkpoint (timestamp of last S3 snapshot we consumed)
-                localStorage.setItem(
+                safeLocalStorage.setItem(
                     `p2p-s3-checkpoint-${this.vaultId}`,
                     (response.LastModified?.getTime() || Date.now()).toString()
                 );
 
                 const hash = await this.hashAsset(byteArray);
                 this.lastUploadedHash = hash;
-                localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
+                safeLocalStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
 
                 logger.info(`[S3Sync] Successfully bootstrapped Loro Doc from S3 snapshot (${byteArray.length} bytes, hash: ${hash.substring(0, 8)})`);
             }
@@ -147,12 +176,12 @@ export class S3SyncService {
         if (!this.vaultId) return;
 
         const pendingKey = `p2p-pending-snapshot-${this.vaultId}`;
-        const pendingTimestamp = localStorage.getItem(pendingKey);
+        const pendingTimestamp = safeLocalStorage.getItem(pendingKey);
 
         if (pendingTimestamp) {
             const age = Date.now() - parseInt(pendingTimestamp, 10);
             logger.warn(`[S3Sync] Found pending snapshot from ${Math.round(age / 1000)}s ago. Retrying...`);
-            localStorage.removeItem(pendingKey);
+            safeLocalStorage.removeItem(pendingKey);
 
             // Perform the snapshot now (even if not leader — the flag was set when we WERE leader)
             try {
@@ -168,7 +197,7 @@ export class S3SyncService {
 
                 const hash = await this.hashAsset(snapshot);
                 this.lastUploadedHash = hash;
-                localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
+                safeLocalStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, hash);
 
                 logger.info(`[S3Sync] Pending snapshot retry succeeded (${snapshot.length} bytes, hash: ${hash.substring(0, 8)})`);
             } catch (error) {
@@ -181,49 +210,67 @@ export class S3SyncService {
      * Uploads the full Loro Doc state to S3. Only executed by the Leader unless force=true.
      */
     public async performPeriodicSnapshot(force = false) {
-        if (!force && !this.leaderElectionService.getIsLeader()) return;
-        if (!this.s3Client) throw new Error('S3 client is not initialized.');
+        const isLeader = this.leaderElectionService.getIsLeader();
+
+        if (force || isLeader) {
+            if (!this.s3Client) throw new Error('S3 client is not initialized.');
+
+            try {
+                const snapshot = this.loroService.exportSnapshot();
+                const currentHash = await this.hashAsset(snapshot);
+
+                if (force || currentHash !== this.lastUploadedHash) {
+                    const key = `${this.vaultId}/state/latest.loro`;
+
+                    const command = new PutObjectCommand({
+                        Bucket: this.settings.s3BucketName,
+                        Key: key,
+                        Body: snapshot,
+                        ContentType: 'application/octet-stream'
+                    });
+
+                    await this.s3Client.send(command);
+
+                    // Update the checkpoint timestamp and hash
+                    this.lastUploadedHash = currentHash;
+                    safeLocalStorage.setItem(`p2p-s3-checkpoint-${this.vaultId}`, Date.now().toString());
+                    safeLocalStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, currentHash);
+
+                    logger.info(`[S3Sync] Successfully uploaded snapshot to S3 (${snapshot.length} bytes, hash: ${currentHash.substring(0, 8)})`);
+
+                    // Notify observers that an S3 snapshot completed successfully
+                    if (this.onSnapshotSuccess) {
+                        await this.onSnapshotSuccess();
+                    }
+                } else {
+                    logger.info('[S3Sync] No changes detected in Loro Doc state since last snapshot. Skipping upload.');
+                }
+            } catch (error) {
+                logger.error('[S3Sync] Failed to perform S3 snapshot:', error);
+            }
+        }
+
+        // Perform human-readable snapshot if enabled (all peers do this, bypassing leadership gate)
+        if (this.settings.enableHumanReadableSnapshots) {
+            await this.performHumanReadableSnapshot();
+        }
+    }
+
+    /**
+     * Gets the current client's Loro Peer ID.
+     */
+    public getPeerId(): string {
+        const peerId = this.loroService?.peerId || this.loroService?.peerIdStr;
+        if (peerId) return peerId;
 
         try {
-            const snapshot = this.loroService.exportSnapshot();
-            const currentHash = await this.hashAsset(snapshot);
-
-            if (!force && currentHash === this.lastUploadedHash) {
-                logger.info('[S3Sync] No changes detected in Loro Doc state since last snapshot. Skipping upload.');
-                return;
-            }
-
-            const key = `${this.vaultId}/state/latest.loro`;
-
-            const command = new PutObjectCommand({
-                Bucket: this.settings.s3BucketName,
-                Key: key,
-                Body: snapshot,
-                ContentType: 'application/octet-stream'
-            });
-
-            await this.s3Client.send(command);
-
-            // Update the checkpoint timestamp and hash
-            this.lastUploadedHash = currentHash;
-            localStorage.setItem(`p2p-s3-checkpoint-${this.vaultId}`, Date.now().toString());
-            localStorage.setItem(`p2p-s3-last-hash-${this.vaultId}`, currentHash);
-
-            logger.info(`[S3Sync] Successfully uploaded snapshot to S3 (${snapshot.length} bytes, hash: ${currentHash.substring(0, 8)})`);
-
-            // Notify observers that an S3 snapshot completed successfully
-            if (this.onSnapshotSuccess) {
-                await this.onSnapshotSuccess();
-            }
-
-            // Perform human-readable snapshot if enabled
-            if (this.settings.enableHumanReadableSnapshots) {
-                await this.performHumanReadableSnapshot();
-            }
-
-        } catch (error) {
-            logger.error('[S3Sync] Failed to perform S3 snapshot:', error);
+            const id = LoroIdentityManager.getOrCreatePeerId();
+            if (id) return id;
+        } catch {
+            // ignore
         }
+
+        return 'mock-peer-id';
     }
 
     /**
@@ -233,7 +280,13 @@ export class S3SyncService {
     public async performHumanReadableSnapshot() {
         if (!this.s3Client || !this.vaultId) return;
 
-        logger.info('[S3Sync] Performing optimized human-readable snapshot...');
+        const peerId = this.getPeerId();
+        if (!peerId) {
+            logger.error('[S3Sync] Cannot perform human-readable snapshot: Loro Peer ID is not available.');
+            return;
+        }
+
+        logger.info(`[S3Sync] Performing optimized human-readable snapshot for peer ${peerId}...`);
 
         try {
             const nodePaths = this.loroService.getAllNodePaths();
@@ -245,17 +298,15 @@ export class S3SyncService {
                 const nodeId = nodePaths.get(path as string);
                 if (!nodeId) continue;
                 
-                const node = this.loroService.tree.getNodeByID(nodeId as any);
-                if (!node) continue;
-                
-                const data = node.data;
-                const type = data.get('type');
-                if (type !== 'file') continue;
+                const meta = this.loroService.syncableDoc.getMetadata(nodeId);
+                if (!meta) continue;
+                if (meta.type !== 'file') continue;
 
-                const contentNode = data.get('content') as LoroText;
-                if (!contentNode) continue;
+                // Only Markdown/text files are snapshotted in the human-readable prefix
+                const isMarkdown = path.toLowerCase().endsWith('.md');
+                if (!isMarkdown) continue;
 
-                const content = contentNode.toString();
+                const content = await this.loroService.syncableDoc.getText(nodeId);
                 const currentHash = await this.securityService.hashString(content);
                 
                 // Using a dedicated Loro map for tracking uploaded hashes
@@ -267,7 +318,7 @@ export class S3SyncService {
                     continue;
                 }
 
-                const key = `${this.vaultId}/snapshots/current/${path}`;
+                const key = `${this.vaultId}/peers/${peerId}/${path}`;
 
                 await this.s3Client.send(new PutObjectCommand({
                     Bucket: this.settings.s3BucketName,
@@ -290,15 +341,18 @@ export class S3SyncService {
      * Force-close mitigation. Called when Obsidian is closing.
      */
     public async onAppClose() {
-        if (this.leaderElectionService.getIsLeader()) {
-            logger.info('[S3Sync] App closing. Attempting final S3 snapshot...');
-            try {
-                localStorage.setItem(`p2p-pending-snapshot-${this.vaultId}`, Date.now().toString());
-                await this.performPeriodicSnapshot();
-                localStorage.removeItem(`p2p-pending-snapshot-${this.vaultId}`);
-            } catch (e) {
-                logger.error('[S3Sync] Final snapshot failed', e);
+        logger.info('[S3Sync] App closing. Attempting final S3 snapshot...');
+        const isLeader = this.leaderElectionService.getIsLeader();
+        try {
+            if (isLeader) {
+                safeLocalStorage.setItem(`p2p-pending-snapshot-${this.vaultId}`, Date.now().toString());
             }
+            await this.performPeriodicSnapshot();
+            if (isLeader) {
+                safeLocalStorage.removeItem(`p2p-pending-snapshot-${this.vaultId}`);
+            }
+        } catch (e) {
+            logger.error('[S3Sync] Final snapshot failed', e);
         }
     }
 
@@ -440,19 +494,19 @@ export class S3SyncService {
             const nodePaths = this.loroService.getAllNodePaths();
             
             for (const [path, nodeId] of nodePaths.entries()) {
-                const node = this.loroService.tree.getNodeByID(nodeId as any);
-                if (!node) continue;
+                const meta = this.loroService.syncableDoc.getMetadata(nodeId);
+                if (!meta) continue;
                 
                 // 1. Check direct tree node hash (for binary files)
-                const nodeHash = node.data.get('hash') as string;
-                if (nodeHash) referencedHashes.add(nodeHash);
+                if (meta.hash) referencedHashes.add(meta.hash);
 
                 // 2. Check inline content references (e.g. for markdown images)
-                const contentNode = node.data.get('content') as LoroText;
-                const text = contentNode ? contentNode.toString() : '';
-                const hashMatches = text.matchAll(/assets\/([a-f0-9]{64})/g);
-                for (const match of hashMatches) {
-                    referencedHashes.add(match[1]);
+                if (meta.type === 'file' && path.toLowerCase().endsWith('.md')) {
+                    const text = await this.loroService.syncableDoc.getText(nodeId);
+                    const hashMatches = text.matchAll(/assets\/([a-f0-9]{64})/g);
+                    for (const match of hashMatches) {
+                        referencedHashes.add(match[1]);
+                    }
                 }
             }
 

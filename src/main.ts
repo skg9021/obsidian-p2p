@@ -356,6 +356,13 @@ export default class P2PSyncPlugin extends Plugin {
     }
 
     async onunload() {
+        if (this.bootstrapper?.s3Sync) {
+            try {
+                await this.bootstrapper.s3Sync.onAppClose();
+            } catch (e) {
+                logger.error('[Main] Failed to run S3 onAppClose during onunload', e);
+            }
+        }
         if (this.bootstrapper) {
             await this.bootstrapper.destroy();
         }
