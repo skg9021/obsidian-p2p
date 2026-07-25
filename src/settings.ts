@@ -47,7 +47,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
     private renderNetworkStatus(container: HTMLElement) {
         container.empty();
         if (!this.plugin.networkManager) return;
-        
+
         this.plugin.networkManager.getAdapters().forEach(adapter => {
             const status = adapter.getStatus();
             const id = adapter.id;
@@ -332,17 +332,17 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                 noteEl.innerHTML = '<strong>Note:</strong> Automatic LAN Discovery is not supported on mobile. Please use <strong>Connect Manually</strong> or <strong>Scan QR</strong> to join a Desktop Host.';
             }
 
-            if (ENABLE_QR_FUNCTIONALITY) {
-                new Setting(containerEl)
-                    .setName('Connect Manually')
-                    .setDesc('Manually connect to a host using an IP and Port')
-                    .addButton(button => button
-                        .setButtonText('Enter IP')
-                        .onClick(async () => {
-                            const { ManualConnectModal } = await import('./ui/qr-modals');
-                            new ManualConnectModal(this.app, this.plugin).open();
-                        }));
+            new Setting(containerEl)
+                .setName('Connect Manually')
+                .setDesc('Manually connect to a host using an IP and Port')
+                .addButton(button => button
+                    .setButtonText('Enter IP')
+                    .onClick(async () => {
+                        const { ManualConnectModal } = await import('./ui/qr-modals');
+                        new ManualConnectModal(this.app, this.plugin).open();
+                    }));
 
+            if (ENABLE_QR_FUNCTIONALITY) {
                 if (!Platform.isMobile) {
                     new Setting(containerEl)
                         .setName('Show Connection QR Code')
@@ -624,7 +624,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             await this.plugin.s3Sync.reconfigure();
                         }
                     }
-        }));
+                }));
 
         containerEl.createEl('h3', { text: 'MD Offloading & Performance' });
 
