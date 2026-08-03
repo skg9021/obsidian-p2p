@@ -19,9 +19,15 @@ PROMPT.md
 
 # Agent Related Folders
 .agent/
+.agents/
 .gemini/
 .planning/
 openspec/
+.gitnexus/
+.ua/
+.claude/
+opencode.jsonc
+
 
 # Test Coverage
 coverage/
