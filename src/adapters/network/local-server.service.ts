@@ -110,7 +110,10 @@ export class LocalServerService {
 
             this.log(`Starting signaling server on port ${this.settings.localSyncPort}...`);
             try {
-                this.localWss = new WebSocketServer({ port: this.settings.localSyncPort });
+                this.localWss = new WebSocketServer({
+                    port: this.settings.localSyncPort,
+                    host: '0.0.0.0'
+                });
 
                 this.localWss.on('error', (e: any) => {
                     if (e.code === 'EADDRINUSE') {

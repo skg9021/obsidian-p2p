@@ -18,7 +18,7 @@ export const joinRoom = strategy({
     init: (config: { appId: string, settings: P2PSettings, password?: string, clientUrl?: string }) => {
         return new Promise((resolve, reject) => {
             const { settings, clientUrl, password } = config;
-            const url = clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 8080}`;
+            const url = clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 3030}`;
             logger.info(`[Trystero Local] Connecting to ${url}`);
 
             const messageQueue: any[] = [];
@@ -121,14 +121,15 @@ export const joinRoom = strategy({
                             return;
                         }
                         socketProxy.readyState = 3; // CLOSED
-                        logger.warn(`[Trystero Local] WebSocket closed for ${url}. Code: ${event.code}, Reason: ${event.reason}`);
+                        logger.warn(`[Trystero Local] WebSocket closed for ${url}. Code: ${event.code}, Reason: ${event.reason || 'None'}`);
                         emitSignalingStatus('error');
                         scheduleReconnect();
                     });
 
-                    internalWs.addEventListener('error', (e) => {
+                    internalWs.addEventListener('error', (e: any) => {
                         if (!manualClose) {
-                            logger.error(`[Trystero Local] WebSocket error for ${url}`, e);
+                            const errMsg = e?.message || e?.type || 'Connection error';
+                            logger.error(`[Trystero Local] WebSocket error for ${url}: ${errMsg}`);
                             emitSignalingStatus('error');
                         }
                     });

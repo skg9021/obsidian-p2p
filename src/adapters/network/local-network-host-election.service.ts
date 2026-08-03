@@ -143,8 +143,14 @@ export class LocalNetworkHostElectionService {
     }
 
     public async connectLocalClient(url: string, roomName: string) {
-        // Simple manual connect via NetworkManager
-        await this.networkManager.getAdapter('local')?.connect(roomName, this.settings);
+        this.settings.discoveredLocalAddress = url;
+        const localAdapter = this.networkManager.getAdapter('local');
+        if (localAdapter) {
+            if (localAdapter.getStatus() === 'connected' || localAdapter.getStatus() === 'connecting') {
+                await localAdapter.disconnect();
+            }
+            await localAdapter.connect(roomName, this.settings);
+        }
     }
 
     private async handleDiscoveredHost(host: DiscoveryPeerInfo) {

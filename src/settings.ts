@@ -315,10 +315,10 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .setName('Sync Port')
                         .setDesc('Port to use for local network connections')
                         .addText(text => text
-                            .setPlaceholder('8080')
+                            .setPlaceholder('3030')
                             .setValue(String(this.plugin.settings.localSyncPort))
                             .onChange(async (value) => {
-                                this.plugin.settings.localSyncPort = Number(value) || 8080;
+                                this.plugin.settings.localSyncPort = Number(value) || 3030;
                                 await this.plugin.saveSettingsDebounced();
                                 this.plugin.reloadLocalStrategy();
                             }));
