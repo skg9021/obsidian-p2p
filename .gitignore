@@ -24,9 +24,11 @@ PROMPT.md
 .planning/
 openspec/
 .gitnexus/
+.codegraph/
 .ua/
 .claude/
 opencode.jsonc
+.mcp.json
 
 
 # Test Coverage
