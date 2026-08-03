@@ -224,7 +224,7 @@ export class ManualConnectModal extends Modal {
                             url = `ws://${url}`;
                         }
                         // If no port is specified in ws://host, append default sync port
-                        const hostPart = url.replace(/^wss?:\/\//, '');
+                        let hostPart = url.replace(/^wss?:\/\//, '');
                         if (!hostPart.includes(':')) {
                             const defaultPort = this.plugin.settings.localSyncPort || 3030;
                             url = `${url}:${defaultPort}`;
@@ -232,7 +232,7 @@ export class ManualConnectModal extends Modal {
 
                         this.plugin.settings.enableLocalSync = true;
                         this.plugin.settings.localNetworkMode = 'client';
-                        const hostPart = url.replace(/^wss?:\/\//, '');
+                        hostPart = url.replace(/^wss?:\/\//, '');
                         if (hostPart.includes(':')) {
                             const [ip, port] = hostPart.split(':');
                             this.plugin.settings.manualServerAddress = ip;
