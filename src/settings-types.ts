@@ -1,3 +1,5 @@
+export type LocalNetworkMode = 'off' | 'auto' | 'server' | 'client';
+
 export interface P2PSettings {
     deviceName: string;
     secretKey: string;
@@ -6,7 +8,10 @@ export interface P2PSettings {
     mqttPassword: string;
     iceServersJSON: string;
     enableLocalSync: boolean;
+    localNetworkMode: LocalNetworkMode;
     localSyncPort: number;
+    manualServerAddress: string;
+    manualServerPort: number;
     syncDeltaFrequency: number;
     discoveredLocalAddress: string | null;
     isPrimaryHost: boolean;
@@ -56,7 +61,10 @@ export const DEFAULT_SETTINGS: P2PSettings = {
     mqttPassword: '',
     iceServersJSON: '[{"urls":"stun:stun.l.google.com:19302"}]',
     enableLocalSync: false,
+    localNetworkMode: 'off',
     localSyncPort: 3030,
+    manualServerAddress: '',
+    manualServerPort: 3030,
     syncDeltaFrequency: 1000,
     discoveredLocalAddress: null,
     isPrimaryHost: false,

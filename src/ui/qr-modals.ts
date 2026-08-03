@@ -230,12 +230,22 @@ export class ManualConnectModal extends Modal {
                             url = `${url}:${defaultPort}`;
                         }
 
+                        this.plugin.settings.enableLocalSync = true;
+                        this.plugin.settings.localNetworkMode = 'client';
+                        const hostPart = url.replace(/^wss?:\/\//, '');
+                        if (hostPart.includes(':')) {
+                            const [ip, port] = hostPart.split(':');
+                            this.plugin.settings.manualServerAddress = ip;
+                            this.plugin.settings.manualServerPort = Number(port) || 3030;
+                        } else {
+                            this.plugin.settings.manualServerAddress = hostPart;
+                            this.plugin.settings.manualServerPort = this.plugin.settings.localSyncPort || 3030;
+                        }
                         this.plugin.settings.discoveredLocalAddress = url;
                         await this.plugin.saveSettingsDebounced();
 
                         new Notice('Connecting to Host...');
-                        const roomName = this.plugin.getRoomName();
-                        this.plugin.localHostElection.connectLocalClient(url, roomName);
+                        await this.plugin.reloadLocalStrategy();
                         this.close();
                     } catch (e) {
                         logger.error('Failed to connect manually', e);

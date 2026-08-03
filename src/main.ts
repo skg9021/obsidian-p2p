@@ -380,24 +380,9 @@ export default class P2PSyncPlugin extends Plugin {
 
   async reloadLocalStrategy() {
     if (!this.loroService?.doc || !this.bootstrapper) return;
-    const roomName = this.settings.secretKey || "default-room";
 
-    await this.networkManager?.getAdapter("local")?.disconnect();
-
-    if (this.settings.enableLocalSync) {
-      // These should already be instantiated by the bootstrapper
-      if (this.localHostElection) {
-        await this.localHostElection.startElection();
-      }
-      // networkManager.connect will be called by localHostElection or manually
-      // await this.networkManager?.getAdapter('local')?.connect(roomName, this.settings);
-    } else {
-      if (this.localHostElection) {
-        this.localHostElection.stop();
-      }
-      if (this.localServer) {
-        this.localServer.stopServer();
-      }
+    if (this.localHostElection) {
+      await this.localHostElection.startElection();
     }
   }
 

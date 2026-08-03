@@ -43,6 +43,14 @@ export class LocalNetworkHostElectionService {
     public stop() {
         this.cancelLeaderElection();
         this.lanDiscoveryService.stop();
+        this.lanDiscoveryService.stopBroadcasting();
+
+        if (this.plugin.localServer) {
+            this.plugin.localServer.stopServer();
+        }
+
+        this.networkManager.getAdapter('local')?.disconnect();
+
         this.isLocalHost = false;
         this.settings.discoveredLocalAddress = null;
 
@@ -62,39 +70,70 @@ export class LocalNetworkHostElectionService {
 
     public async startElection() {
         const roomName = this.settings.secretKey || 'default-room';
-        this.cancelLeaderElection();
-        this.isLocalHost = false;
+        this.stop();
 
-        this.lanDiscoveryService.stop();
+        if (!this.settings.enableLocalSync || this.settings.localNetworkMode === 'off') {
+            logger.info('[LocalNetwork] Local network sync is disabled or set to Off.');
+            return;
+        }
 
-        if (Platform.isMobile) {
-            logger.info('Mobile device: Establishing connection as Local Client...');
-            if (this.settings.discoveredLocalAddress) {
-                this.connectLocalClient(this.settings.discoveredLocalAddress, roomName);
+        const mode = this.settings.localNetworkMode || 'auto';
+
+        switch (mode) {
+            case 'server': {
+                if (Platform.isMobile) {
+                    logger.error('[LocalNetwork] Cannot start server on mobile OS due to packaging limitations.');
+                    return;
+                }
+                logger.info('[LocalNetwork] Server Mode: Promoting self to Host immediately.');
+                await this.promoteToHost(roomName);
+                break;
             }
-        } else {
-            // Desktop: Clear stale discovery address to prevent premature connections
-            this.settings.discoveredLocalAddress = null;
-            
-            if (this.settings.isPrimaryHost) {
-                logger.info('Desktop device: Forcing promotion to Host due to manual override...');
-                this.promoteToHost(roomName);
-            } else {
-                logger.info('Desktop device: Initiating LAN Discovery Leader Election...');
-                this.lanDiscoveryService.startListening();
 
-                this.leaderElectionTimeout = window.setTimeout(() => {
-                    this.leaderElectionTimeout = null;
-                    const peers = this.lanDiscoveryService.getDiscoveredPeers();
+            case 'client': {
+                logger.info('[LocalNetwork] Client Mode: Connecting to configured server address...');
+                let address = (this.settings.manualServerAddress || '').trim();
+                const port = this.settings.manualServerPort || 3030;
+                if (!address) {
+                    logger.warn('[LocalNetwork] Client Mode: No manual server address configured.');
+                    return;
+                }
+                if (!address.startsWith('ws://') && !address.startsWith('wss://')) {
+                    address = `ws://${address}`;
+                }
+                if (!address.replace(/^wss?:\/\//, '').includes(':')) {
+                    address = `${address}:${port}`;
+                }
+                await this.connectLocalClient(address, roomName);
+                break;
+            }
 
-                    if (peers.length > 0) {
-                        const host = peers[0];
-                        logger.info(`Found existing host ${host.name} (${host.deviceId}). Acting as Client.`);
-                        this.connectToDiscoveredHost(host, roomName);
-                    } else {
-                        this.promoteToHost(roomName);
+            case 'auto': {
+                if (Platform.isMobile) {
+                    logger.info('Mobile device (Auto Mode): Listening for Local Network Host...');
+                    if (this.settings.discoveredLocalAddress) {
+                        await this.connectLocalClient(this.settings.discoveredLocalAddress, roomName);
                     }
-                }, 3000);
+                    this.lanDiscoveryService.startListening();
+                } else {
+                    this.settings.discoveredLocalAddress = null;
+                    logger.info('Desktop device (Auto Mode): Initiating LAN Discovery Leader Election...');
+                    this.lanDiscoveryService.startListening();
+
+                    this.leaderElectionTimeout = window.setTimeout(() => {
+                        this.leaderElectionTimeout = null;
+                        const peers = this.lanDiscoveryService.getDiscoveredPeers();
+
+                        if (peers.length > 0) {
+                            const host = peers[0];
+                            logger.info(`Found existing host ${host.name} (${host.deviceId}). Acting as Client.`);
+                            this.connectToDiscoveredHost(host, roomName);
+                        } else {
+                            this.promoteToHost(roomName);
+                        }
+                    }, 3000);
+                }
+                break;
             }
         }
     }
@@ -105,11 +144,10 @@ export class LocalNetworkHostElectionService {
 
         try {
             // Ensure no stale local connections before promoting
-            this.networkManager.getAdapter('local')?.disconnect();
+            await this.networkManager.getAdapter('local')?.disconnect();
             
             const targetPort = this.settings.localSyncPort || 3030;
             const ips = await this.plugin.localServer.getLocalIPs();
-            const ipDisplay = ips.length > 0 ? ips[0] : 'localhost';
             
             // Loopback is more reliable for connecting to our OWN server
             this.settings.discoveredLocalAddress = `ws://localhost:${targetPort}`;
@@ -139,7 +177,7 @@ export class LocalNetworkHostElectionService {
         const url = `ws://${host.ip}:${host.port}`;
         logger.info(`Connecting to discovered host at ${url}`);
         this.settings.discoveredLocalAddress = url;
-        this.connectLocalClient(url, roomName);
+        await this.connectLocalClient(url, roomName);
     }
 
     public async connectLocalClient(url: string, roomName: string) {
@@ -154,7 +192,10 @@ export class LocalNetworkHostElectionService {
     }
 
     private async handleDiscoveredHost(host: DiscoveryPeerInfo) {
-        if (!this.settings.enableLocalSync) return;
+        if (!this.settings.enableLocalSync || this.settings.localNetworkMode === 'off') return;
+
+        // In client mode or server mode, we don't automatically flip election
+        if (this.settings.localNetworkMode === 'client' || this.settings.localNetworkMode === 'server') return;
 
         // Don't flip-flop if we are already connected to this EXACT host
         if (!this.isLocalHost && this.settings.discoveredLocalAddress === `ws://${host.ip}:${host.port}`) {
@@ -163,9 +204,7 @@ export class LocalNetworkHostElectionService {
 
         if (this.isLocalHost) {
             const myId = this.loro.peerId;
-            if (this.settings.isPrimaryHost) {
-                logger.info(`[Split-Brain] Another host detected, but we are manually forced as Host. Remaining Host.`);
-            } else if (host.deviceId < myId) {
+            if (host.deviceId < myId) {
                 logger.info(`[Split-Brain] Another host with lower deviceID detected. Stepping down.`);
                 this.plugin.localServer.stopServer();
                 this.lanDiscoveryService.stopBroadcasting();
@@ -175,7 +214,7 @@ export class LocalNetworkHostElectionService {
                 this.loro.setLocalNetworkMetadata([], false);
 
                 const roomName = this.settings.secretKey || 'default-room';
-                this.networkManager.getAdapter('local')?.disconnect();
+                await this.networkManager.getAdapter('local')?.disconnect();
                 this.connectToDiscoveredHost(host, roomName);
             }
         } else if (!this.leaderElectionTimeout) {
@@ -183,19 +222,19 @@ export class LocalNetworkHostElectionService {
             if (this.settings.discoveredLocalAddress !== url) {
                 logger.info(`[LeaderElection] New Host discovered via UDP: ${url}. Switching...`);
                 const roomName = this.settings.secretKey || 'default-room';
-                this.networkManager.getAdapter('local')?.disconnect();
+                await this.networkManager.getAdapter('local')?.disconnect();
                 this.connectToDiscoveredHost(host, roomName);
             }
         }
     }
 
     private async handleLostHost(host: DiscoveryPeerInfo) {
-        if (!this.settings.enableLocalSync) return;
+        if (!this.settings.enableLocalSync || this.settings.localNetworkMode !== 'auto') return;
 
         const hostUrl = `ws://${host.ip}:${host.port}`;
         if (!this.isLocalHost && this.settings.discoveredLocalAddress === hostUrl) {
             logger.info(`Host ${host.name} lost UDP heartbeat.`);
-            this.networkManager.getAdapter('local')?.disconnect();
+            await this.networkManager.getAdapter('local')?.disconnect();
             this.startElection();
         }
     }
