@@ -1,9 +1,35 @@
 import { App, Platform } from 'obsidian';
 import { LANDiscoveryService, DiscoveryPeerInfo } from './lan-discovery.service';
+import { closeLocalSocket } from './trystero-local-strategy';
 import { logger } from '../../utils/logger';
 import P2PSyncPlugin from '../../main';
 import { LoroService } from '../../core/engine/loro.service';
 import { INetworkManager } from '../../core/interfaces/network';
+
+/**
+ * Validates whether the given string is a valid host or IP address.
+ */
+export function isValidHostOrIP(address: string): boolean {
+    if (!address || typeof address !== 'string') return false;
+    const trimmed = address.trim();
+    if (trimmed.length === 0) return false;
+
+    // Strip ws:// or wss:// prefix if present
+    const hostPort = trimmed.replace(/^wss?:\/\//, '');
+    const host = hostPort.split(':')[0];
+
+    if (!host || host.endsWith('.') || host.startsWith('.')) return false;
+
+    // IPv4 check: if host consists only of digits and dots, verify 4 valid octets
+    if (/^[\d\.]+$/.test(host)) {
+        const parts = host.split('.');
+        if (parts.length !== 4) return false;
+        return parts.every(p => p.length > 0 && !isNaN(Number(p)) && Number(p) >= 0 && Number(p) <= 255);
+    }
+
+    // Hostname check: alphanumeric, hyphens, dots
+    return /^[a-zA-Z0-9\.-]+$/.test(host);
+}
 
 /**
  * Handles the leader election for the local network strategy to determine
@@ -49,6 +75,7 @@ export class LocalNetworkHostElectionService {
             this.plugin.localServer.stopServer();
         }
 
+        closeLocalSocket();
         this.networkManager.getAdapter('local')?.disconnect();
 
         this.isLocalHost = false;
@@ -96,6 +123,10 @@ export class LocalNetworkHostElectionService {
                 const port = this.settings.manualServerPort || 3030;
                 if (!address) {
                     logger.warn('[LocalNetwork] Client Mode: No manual server address configured.');
+                    return;
+                }
+                if (!isValidHostOrIP(address)) {
+                    logger.warn(`[LocalNetwork] Client Mode: Invalid server address format '${address}'.`);
                     return;
                 }
                 if (!address.startsWith('ws://') && !address.startsWith('wss://')) {

@@ -321,7 +321,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             .onChange(async (value) => {
                                 this.plugin.settings.localSyncPort = Number(value) || 3030;
                                 await this.plugin.saveSettingsDebounced();
-                                await this.plugin.reloadLocalStrategy();
+                                this.plugin.reloadLocalStrategyDebounced();
                             }));
                 }
             } else if (mode === 'server') {
@@ -357,7 +357,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                             .onChange(async (value) => {
                                 this.plugin.settings.localSyncPort = Number(value) || 3030;
                                 await this.plugin.saveSettingsDebounced();
-                                await this.plugin.reloadLocalStrategy();
+                                this.plugin.reloadLocalStrategyDebounced();
                             }));
                 }
             } else if (mode === 'client') {
@@ -370,7 +370,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .onChange(async (value) => {
                             this.plugin.settings.manualServerAddress = value.trim();
                             await this.plugin.saveSettingsDebounced();
-                            await this.plugin.reloadLocalStrategy();
+                            this.plugin.reloadLocalStrategyDebounced();
                         }));
 
                 new Setting(containerEl)
@@ -382,7 +382,7 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .onChange(async (value) => {
                             this.plugin.settings.manualServerPort = Number(value) || 3030;
                             await this.plugin.saveSettingsDebounced();
-                            await this.plugin.reloadLocalStrategy();
+                            this.plugin.reloadLocalStrategyDebounced();
                         }));
             }
 

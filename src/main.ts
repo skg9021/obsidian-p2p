@@ -73,6 +73,12 @@ export default class P2PSyncPlugin extends Plugin {
     1000,
     true,
   );
+  public reloadLocalStrategyDebounced = debounce(
+    this.reloadLocalStrategy.bind(this),
+    1000,
+    true,
+  );
+
 
   async onload() {
     performance.mark("p2p-onload-start");
