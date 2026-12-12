@@ -1,10 +1,10 @@
 import { App, PluginSettingTab, Setting, Notice, Platform } from 'obsidian';
 import type P2PSyncPlugin from './main';
 import { logger } from './utils/logger';
-import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY } from './settings-types';
+import { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY, LocalNetworkMode } from './settings-types';
 import { LoroIdentityManager } from './core/engine/loro-identity-manager';
 
-export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY };
+export { P2PSettings, DEFAULT_SETTINGS, ENABLE_QR_FUNCTIONALITY, LocalNetworkMode };
 
 export class P2PSyncSettingTab extends PluginSettingTab {
     plugin: P2PSyncPlugin;
@@ -270,31 +270,68 @@ export class P2PSyncSettingTab extends PluginSettingTab {
 
         new Setting(containerEl)
             .setName('Enable Local Network Sync')
-            .setDesc('Automatically discover and sync with devices on the same Wi-Fi network')
+            .setDesc('Enable local Wi-Fi / LAN P2P synchronization')
             .addToggle(toggle => toggle
                 .setValue(this.plugin.settings.enableLocalSync)
                 .onChange(async (value) => {
                     this.plugin.settings.enableLocalSync = value;
+                    if (!value) {
+                        this.plugin.settings.localNetworkMode = 'off';
+                    } else if (this.plugin.settings.localNetworkMode === 'off') {
+                        this.plugin.settings.localNetworkMode = 'auto';
+                    }
                     await this.plugin.saveSettingsDebounced();
-                    this.plugin.reloadLocalStrategy();
+                    await this.plugin.reloadLocalStrategy();
                     this.display();
                 }));
 
         if (this.plugin.settings.enableLocalSync) {
-            if (!Platform.isMobile) {
-                new Setting(containerEl)
-                    .setName('Force Server Mode')
-                    .setDesc('Skip auto-discovery and force this device to act as the Local Server.')
-                    .addToggle(toggle => toggle
-                        .setValue(this.plugin.settings.isPrimaryHost)
-                        .onChange(async (value) => {
-                            this.plugin.settings.isPrimaryHost = value;
-                            await this.plugin.saveSettingsDebounced();
-                            this.plugin.reloadLocalStrategy();
-                            this.display(); // Refresh to show/hide IP and Port
-                        }));
+            new Setting(containerEl)
+                .setName('Local Network Mode')
+                .setDesc('Select how this device participates in the local network')
+                .addDropdown(dropdown => dropdown
+                    .addOption('off', 'Off')
+                    .addOption('auto', 'Auto (LAN Discovery)')
+                    .addOption('server', 'Server Mode (Host)')
+                    .addOption('client', 'Client Mode (Manual IP)')
+                    .setValue(this.plugin.settings.localNetworkMode || 'off')
+                    .onChange(async (value: LocalNetworkMode) => {
+                        this.plugin.settings.localNetworkMode = value;
+                        await this.plugin.saveSettingsDebounced();
+                        await this.plugin.reloadLocalStrategy();
+                        this.display();
+                    }));
 
-                if (this.plugin.settings.isPrimaryHost) {
+            const mode = this.plugin.settings.localNetworkMode;
+
+            if (mode === 'auto') {
+                if (Platform.isMobile) {
+                    const warnEl = containerEl.createEl('p', { cls: 'setting-item-description' });
+                    warnEl.style.color = 'var(--text-error, #ff5555)';
+                    warnEl.style.fontWeight = 'bold';
+                    warnEl.style.marginBottom = '1.5em';
+                    warnEl.innerHTML = '⚠️ Automatic LAN Discovery does not work correctly on mobile due to how Obsidian is packaged on mobile OSes. Please switch to <strong>Client Mode</strong> as a local server cannot be spawned.';
+                } else {
+                    new Setting(containerEl)
+                        .setName('Fallback Sync Port')
+                        .setDesc('Port to use if this device is elevated to host')
+                        .addText(text => text
+                            .setPlaceholder('3030')
+                            .setValue(String(this.plugin.settings.localSyncPort || 3030))
+                            .onChange(async (value) => {
+                                this.plugin.settings.localSyncPort = Number(value) || 3030;
+                                await this.plugin.saveSettingsDebounced();
+                                this.plugin.reloadLocalStrategyDebounced();
+                            }));
+                }
+            } else if (mode === 'server') {
+                if (Platform.isMobile) {
+                    const errEl = containerEl.createEl('p', { cls: 'setting-item-description' });
+                    errEl.style.color = 'var(--text-error, #ff5555)';
+                    errEl.style.fontWeight = 'bold';
+                    errEl.style.marginBottom = '1.5em';
+                    errEl.innerHTML = '❌ Server Mode is unavailable on mobile: Local signaling server cannot be spawned locally due to limitations of how Obsidian is packaged on mobile OSes.';
+                } else {
                     const ipSetting = new Setting(containerEl)
                         .setName('Host IP Address')
                         .setDesc('Loading your local IP address...');
@@ -315,32 +352,39 @@ export class P2PSyncSettingTab extends PluginSettingTab {
                         .setName('Sync Port')
                         .setDesc('Port to use for local network connections')
                         .addText(text => text
-                            .setPlaceholder('8080')
-                            .setValue(String(this.plugin.settings.localSyncPort))
+                            .setPlaceholder('3030')
+                            .setValue(String(this.plugin.settings.localSyncPort || 3030))
                             .onChange(async (value) => {
-                                this.plugin.settings.localSyncPort = Number(value) || 8080;
+                                this.plugin.settings.localSyncPort = Number(value) || 3030;
                                 await this.plugin.saveSettingsDebounced();
-                                this.plugin.reloadLocalStrategy();
+                                this.plugin.reloadLocalStrategyDebounced();
                             }));
                 }
-            }
+            } else if (mode === 'client') {
+                new Setting(containerEl)
+                    .setName('Server IP Address')
+                    .setDesc('IP address of the host server (e.g. 192.168.1.100)')
+                    .addText(text => text
+                        .setPlaceholder('192.168.1.100')
+                        .setValue(this.plugin.settings.manualServerAddress || '')
+                        .onChange(async (value) => {
+                            this.plugin.settings.manualServerAddress = value.trim();
+                            await this.plugin.saveSettingsDebounced();
+                            this.plugin.reloadLocalStrategyDebounced();
+                        }));
 
-            if (Platform.isMobile) {
-                const noteEl = containerEl.createEl('p', { cls: 'setting-item-description' });
-                noteEl.style.color = 'var(--text-warning)';
-                noteEl.style.marginBottom = '1.5em';
-                noteEl.innerHTML = '<strong>Note:</strong> Automatic LAN Discovery is not supported on mobile. Please use <strong>Connect Manually</strong> or <strong>Scan QR</strong> to join a Desktop Host.';
+                new Setting(containerEl)
+                    .setName('Server Port')
+                    .setDesc('Port of the host server (e.g. 3030)')
+                    .addText(text => text
+                        .setPlaceholder('3030')
+                        .setValue(String(this.plugin.settings.manualServerPort || 3030))
+                        .onChange(async (value) => {
+                            this.plugin.settings.manualServerPort = Number(value) || 3030;
+                            await this.plugin.saveSettingsDebounced();
+                            this.plugin.reloadLocalStrategyDebounced();
+                        }));
             }
-
-            new Setting(containerEl)
-                .setName('Connect Manually')
-                .setDesc('Manually connect to a host using an IP and Port')
-                .addButton(button => button
-                    .setButtonText('Enter IP')
-                    .onClick(async () => {
-                        const { ManualConnectModal } = await import('./ui/qr-modals');
-                        new ManualConnectModal(this.app, this.plugin).open();
-                    }));
 
             if (ENABLE_QR_FUNCTIONALITY) {
                 if (!Platform.isMobile) {

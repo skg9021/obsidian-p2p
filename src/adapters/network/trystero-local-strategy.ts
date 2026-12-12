@@ -5,6 +5,21 @@ import { createStrategy as strategy, selfId } from '@trystero-p2p/core';
 
 export { selfId };
 
+let activeSocketProxy: any = null;
+
+export function closeLocalSocket() {
+    if (activeSocketProxy) {
+        logger.info('[Trystero Local] Closing active socket proxy.');
+        try {
+            activeSocketProxy.close();
+        } catch (e) {
+            logger.error('[Trystero Local] Error closing active socket proxy', e);
+        }
+        activeSocketProxy = null;
+    }
+    resetStrategy();
+}
+
 // Define the shape of our signaling messages
 interface SignalMessage {
     type: 'subscribe' | 'unsubscribe' | 'publish' | 'ping' | 'pong';
@@ -13,12 +28,14 @@ interface SignalMessage {
     [key: string]: any;
 }
 
-export const joinRoom = strategy({
+const createStrategy = () => strategy({
     // 1. Initialize connection to the signaling server
     init: (config: { appId: string, settings: P2PSettings, password?: string, clientUrl?: string }) => {
         return new Promise((resolve, reject) => {
+            closeLocalSocket();
+
             const { settings, clientUrl, password } = config;
-            const url = clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 8080}`;
+            const url = clientUrl || settings.discoveredLocalAddress || `ws://localhost:${settings.localSyncPort || 3030}`;
             logger.info(`[Trystero Local] Connecting to ${url}`);
 
             const messageQueue: any[] = [];
@@ -59,6 +76,9 @@ export const joinRoom = strategy({
                     logger.info('[Trystero Local] Manual close initiated via proxy.');
                     manualClose = true;
                     if (internalWs) internalWs.close();
+                    if (activeSocketProxy === socketProxy) {
+                        activeSocketProxy = null;
+                    }
                 },
                 addEventListener: (type: string, listener: any) => {
                     if (!listeners[type]) listeners[type] = [];
@@ -69,6 +89,8 @@ export const joinRoom = strategy({
                     listeners[type] = listeners[type].filter((l: any) => l !== listener);
                 }
             };
+
+            activeSocketProxy = socketProxy;
 
             const listeners: { [key: string]: any[] } = {};
             let internalWs: WebSocket | null = null;
@@ -121,14 +143,15 @@ export const joinRoom = strategy({
                             return;
                         }
                         socketProxy.readyState = 3; // CLOSED
-                        logger.warn(`[Trystero Local] WebSocket closed for ${url}. Code: ${event.code}, Reason: ${event.reason}`);
+                        logger.warn(`[Trystero Local] WebSocket closed for ${url}. Code: ${event.code}, Reason: ${event.reason || 'None'}`);
                         emitSignalingStatus('error');
                         scheduleReconnect();
                     });
 
-                    internalWs.addEventListener('error', (e) => {
+                    internalWs.addEventListener('error', (e: any) => {
                         if (!manualClose) {
-                            logger.error(`[Trystero Local] WebSocket error for ${url}`, e);
+                            const errMsg = e?.message || e?.type || 'Connection error';
+                            logger.error(`[Trystero Local] WebSocket error for ${url}: ${errMsg}`);
                             emitSignalingStatus('error');
                         }
                     });
@@ -247,3 +270,15 @@ export const joinRoom = strategy({
         }));
     }
 });
+
+let currentStrategy = createStrategy();
+
+export const joinRoom = (...args: any[]) => {
+    return (currentStrategy as any)(...args);
+};
+
+const resetStrategy = () => {
+    logger.info('[Trystero Local] Resetting strategy instance');
+    currentStrategy = createStrategy();
+};
+

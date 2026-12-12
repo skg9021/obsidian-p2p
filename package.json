@@ -1,6 +1,6 @@
 {
   "name": "obsidian-plugin-p2p",
-  "version": "0.1.7",
+  "version": "0.1.9",
   "description": "This is a sample plugin for Obsidian",
   "main": "main.js",
   "scripts": {

@@ -190,13 +190,13 @@ export class ManualConnectModal extends Modal {
         noteEl.innerHTML = '<strong>Note:</strong> Using this option will bypass the default LAN auto-discovery. Only this manual connection to the specified Host will be active.';
 
         contentEl.createEl('p', { text: 'Please enter the Host IP address and Server Port below.' });
-        contentEl.createEl('p', { text: 'Example: 192.168.1.100:8080', cls: 'mod-muted' });
+        contentEl.createEl('p', { text: 'Example: 192.168.1.100:3030', cls: 'mod-muted' });
 
         new Setting(contentEl)
             .setName('Host Address')
             .setDesc('IP Address and Port')
             .addText(text => text
-                .setPlaceholder('192.168.1.100:8080')
+                .setPlaceholder('192.168.1.100:3030')
                 .setValue(this.hostAddress)
                 .onChange(value => {
                     this.hostAddress = value;
@@ -223,13 +223,29 @@ export class ManualConnectModal extends Modal {
                         if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
                             url = `ws://${url}`;
                         }
+                        // If no port is specified in ws://host, append default sync port
+                        let hostPart = url.replace(/^wss?:\/\//, '');
+                        if (!hostPart.includes(':')) {
+                            const defaultPort = this.plugin.settings.localSyncPort || 3030;
+                            url = `${url}:${defaultPort}`;
+                        }
 
+                        this.plugin.settings.enableLocalSync = true;
+                        this.plugin.settings.localNetworkMode = 'client';
+                        hostPart = url.replace(/^wss?:\/\//, '');
+                        if (hostPart.includes(':')) {
+                            const [ip, port] = hostPart.split(':');
+                            this.plugin.settings.manualServerAddress = ip;
+                            this.plugin.settings.manualServerPort = Number(port) || 3030;
+                        } else {
+                            this.plugin.settings.manualServerAddress = hostPart;
+                            this.plugin.settings.manualServerPort = this.plugin.settings.localSyncPort || 3030;
+                        }
                         this.plugin.settings.discoveredLocalAddress = url;
                         await this.plugin.saveSettingsDebounced();
 
                         new Notice('Connecting to Host...');
-                        const roomName = this.plugin.getRoomName();
-                        this.plugin.localHostElection.connectLocalClient(url, roomName);
+                        await this.plugin.reloadLocalStrategy();
                         this.close();
                     } catch (e) {
                         logger.error('Failed to connect manually', e);

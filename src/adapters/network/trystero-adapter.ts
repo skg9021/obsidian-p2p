@@ -2,6 +2,7 @@ import { INetworkAdapter, SyncMessage, ConnectionStatus } from '../../core/inter
 import { P2PSettings } from '../../settings';
 import { logger } from '../../utils/logger';
 import { encode, decode } from '@msgpack/msgpack';
+import { closeLocalSocket } from './trystero-local-strategy';
 
 /**
  * TrysteroAdapter: A generic wrapper for any Trystero-based transport strategy.
@@ -123,11 +124,15 @@ export class TrysteroAdapter implements INetworkAdapter {
         this.sendSync = null;
         this.onSync = null;
 
+        if (this.id === 'local') {
+            closeLocalSocket();
+        }
+
         if (room) {
             logger.info(`[TrysteroAdapter:${this.id}] Disconnecting`);
             try {
                 if (typeof room.leave === 'function') {
-                    room.leave();
+                    await room.leave();
                 }
             } catch (err) {
                 logger.debug(`[TrysteroAdapter:${this.id}] Error during room.leave()`, err);
