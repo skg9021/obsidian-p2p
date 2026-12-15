@@ -2,9 +2,9 @@
 
 *   **Author:** skg9021
 *   **Status:** Proposed
-*   **Date:** 2026-12-15
+*   **Date:** 2026-12-16
 *   **Predecessors:** [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md) (frozen; its Key Decisions win), [serverless-sync-design.md](serverless-sync-design.md) (frozen high-level design)
-*   **Scope:** Release R1 = milestones M0–M3 of the brief's build plan. R2 (M4–M7: member list, collaboration, owner verification, deletion) and R3 (M8–M9: live layer, doorbell, orphan rescue) get separate design docs.
+*   **Scope:** Release R1 = milestones M0–M3 of the brief's build plan. R2 (M4–M7: member list, collaboration, owner verification, deletion) and R3 (M8–M9: live layer, Nostr wake-up doorbell, orphan rescue) get separate design docs.
 
 --------------------------------------------------------------------------------
 
@@ -13,100 +13,103 @@
 R1 replaces the plugin's current sync engine with one that lets **one person** use the same vault on several devices (typically desktop + phone). It costs \$0 and needs no server. After R1:
 
 *   Every device merges changes itself with Loro (one Loro doc per note, plus one vault doc for the file tree). The plugin never creates a conflict file.
-*   Devices exchange changes only through an S3-compatible bucket the user owns (Backblaze B2 free tier is the reference provider). Each device writes only files under its own folder in the bucket and never overwrites or deletes anything.
-*   A new device starts from per-note snapshots plus a short tail of recent updates, not by replaying all history.
-*   A newly linked device downloads only the file tree at first. Note and attachment content is fetched **on demand**, when the user opens the file (author decision, 2026-12-16). Files whose content hasn't been fetched yet are visible in the file tree but have no local content.
-*   A plain-markdown copy of the vault (`mirror/`) sits in the bucket, so the backup can be read without the plugin.
-*   Edits made to `.md` files on disk while Obsidian is closed (by the user or by an agent) are merged in at the next launch without overwriting anyone's changes.
+*   Devices exchange changes only through an S3-compatible bucket the user owns (Backblaze B2 free tier is the reference provider). Each device writes create-only update batches and manifests under its own prefix (`updates/<deviceId>/`, `snapshots/manifest/<deviceId>/`) and content-addressed objects under shared `snapshots/docs/` and `blobs/` prefixes, never deleting any bucket object.
+*   A new device starts from cumulative per-note snapshots plus a short tail of recent updates, not by replaying all history.
+*   A newly linked device downloads only the file tree at first. Note and attachment content is fetched **on demand**, when the user opens the file (D2). Files whose content has not been fetched yet appear on disk as read-only placeholder files.
+*   A plain-markdown projection of the vault (`mirror/`) sits in the bucket (the one prefix where overwrites are allowed), so the backup can be read without the plugin.
+*   Edits made to fetched `.md` files on disk while Obsidian is closed (by the user or by an agent) are merged in at the next launch without overwriting remote changes.
 
-R1 is deliberately **minutes, not seconds**: phone ↔ desktop changes arrive in about 1–2 minutes. The live layer (WebRTC, Nostr, LAN) is switched off in R1 and comes back in R3 on top of the same update format.
+R1 targets **minutes, not seconds**: phone ↔ desktop changes arrive within about 2 minutes (≤ 130 s). The live layer (WebRTC, Nostr, LAN) is switched off in R1 and returns in R3 on top of the same update format.
 
 ## The Problem
 
-The current plugin meets neither of its two core goals, and the reasons are in the code:
+The current plugin fails to deliver reliable single-user backup and asynchronous phone ↔ desktop sync:
 
-1.  **Backups depend on one device being online (G1, partial).** Only the elected leader uploads, by overwriting one shared snapshot on a timer ([s3-sync.service.ts](../../src/adapters/storage/s3-sync.service.ts#L210-L215)). If no leader is online, nothing is backed up. If two devices both think they are leader, they overwrite each other's snapshot. The snapshot is a Loro binary, so it can't be read without the plugin.
-2.  **Phone and desktop can't sync unless both are online at the same time (G2, not met).** Sync is peer-to-peer. Mobile operating systems suspend WebRTC/MQTT in the background, so the phone only syncs while both apps are open, unless the optional Firebase/Upstash mailbox is configured.
-3.  **The plugin creates conflict files.** When two devices create the same path (for example, the same daily note made offline on phone and laptop), [conflict-resolver.ts](../../src/core/engine/conflict-resolver.ts#L147-L158) renames one to `"<name> (Conflict - <peer>)"`. The resolver writes this rename **into the shared CRDT**. Every device runs the resolver, and each device's "repair" syncs to the others, which can loop. The existing "Master Reset" command is a symptom of this.
+1.  **Backups depend on one device being online (backup goal partially met).** Only the elected leader uploads, by overwriting one shared snapshot on a timer ([s3-sync.service.ts](../../src/adapters/storage/s3-sync.service.ts#L210-L215)). If no leader is online, nothing is backed up. If two devices both think they are leader, they overwrite each other's snapshot. The snapshot is a Loro binary, so it cannot be read without the plugin.
+2.  **Phone and desktop cannot sync unless both are online at the same time (cross-device sync goal not met).** Sync is peer-to-peer. Mobile operating systems suspend WebRTC/MQTT in the background, so the phone only syncs while both apps are open, unless the optional Firebase/Upstash mailbox is configured.
+3.  **The plugin creates conflict files.** When two devices create the same path (for example, the same daily note made offline on phone and laptop), [conflict-resolver.ts](../../src/core/engine/conflict-resolver.ts#L147-L158) renames one to `"<name> (Conflict - <peer>)"`. The resolver writes this rename **into the shared CRDT**. Every device runs the resolver, and each device's "repair" syncs to the others, which can loop. The existing reset command is a symptom of this.
 4.  **Disk edits silently revert remote changes.** When a file changed on disk, the reconciler compares mtimes and, if the disk is newer, calls `setText(diskContent)` against the current CRDT head ([vault-reconciler.service.ts](../../src/core/reconciler/vault-reconciler.service.ts#L694-L712)). If remote changes were imported after the file was last written, this diff deletes them. That is data loss, not a merge. It hits agents editing files while Obsidian is closed, and anyone editing in another app.
 5.  **Too many moving parts to test.** Five transports (LAN server, WebRTC, MQTT, Firebase/Upstash mailbox, S3) plus leader election. `src/core` imports `obsidian` in 9 files, so none of the merge logic can be tested in Node, which is why there is no multi-device test harness today.
 
-**Proposed solution (R1):** throw away leader election, the mailbox and the overwritten snapshot. Replace them with a bucket that each device only adds to, a merge layer that computes the file tree from synced state without writing fixes back, and a disk bridge that merges disk edits against a stored base instead of the CRDT head. Before any of this, build a Node-runnable core and a simulated multi-device harness, so every merge rule is checked by property tests rather than manual testing on two phones.
+**Proposed solution (R1):** Remove leader election, the mailbox, and the overwritten snapshot. Replace them with a bucket where sync objects are create-only, a pure tree-view layer that computes disk paths from synced state without writing repairs back, and a disk bridge that merges disk edits against a stored base instead of the CRDT head. First, build a Node-runnable core and a simulated multi-device harness, so every merge rule is verified by property tests rather than manual testing on two phones.
 
 ## Goals
 
-*   **G1 — Durable backup without a leader.** Every edit made on any device is in the bucket within about 2 minutes of the edit while the app is in the foreground with a network connection (10 s after the last keystroke, at most 60 s during continuous typing, plus once when the app goes to background). No single device has to be online for another device's edits to be backed up.
-*   **G2 — Same vault on phone and desktop, merged automatically.** With both devices on the same bucket, an edit on one appears on the other within about 2 minutes (one write delay + one 60 s poll), including when the other device was asleep or off at the time of the edit. Concurrent offline edits to the same note merge at character level.
-*   **G3 — No conflict files, ever.** None of the following create a second file or a conflict file, and none lose text: concurrent edits, same-path creates, delete vs edit, rename vs rename, two different notes ending up at the same path, and renames or deletes done outside Obsidian. Behaviour for each case is the A1–A5 rules from the brief, computed from synced state and never written back into the CRDT.
-*   **G4 — Disk edits merge, never revert.** An edit made on disk (while Obsidian runs or while it's closed) is merged against the content last written to or read from that file (the stored base), so it never removes changes that arrived from other devices in the meantime. A file whose content hasn't been fetched yet is never read as an edit: whatever stands in for it on disk is excluded from merging.
+*   **G1 — Durable backup without a leader.** Every edit made on any device is uploaded to the bucket within ≤ 70 s while the app is in the foreground with a network connection (10 s after the last keystroke, at most 60 s during continuous typing, plus once when the app goes to background). No single device has to be online for another device's edits to be backed up.
+*   **G2 — Same vault on phone and desktop, merged automatically.** With both devices on the same bucket, an edit on one appears on the other within about 2 minutes (≤ 130 s: one upload cadence + one 60 s poll), including when the other device was asleep or off at the time of the edit. Concurrent offline edits to the same note merge at character level.
+*   **G3 — No conflict files.** Concurrent edits, same-path creates, delete vs edit, and rename vs rename never create a conflict file or split one note into a second file, and never lose text. When two distinct notes end up at the same path, both remain visible on disk using a view-only `Name (2).ext` suffix without creating a conflict file or writing renames into the CRDT. Merge behaviour follows rules A1–A5:
+    *   **A1 (Pure view, no CRDT repairs):** Disk paths and collision suffixes are computed purely from synced state and never written back into the CRDT.
+    *   **A2 (Deterministic same-path create):** Creating the same path offline derives the same `docId` and merges initial content deterministically without creating a duplicate file.
+    *   **A3 (Edit beats delete):** Editing a note concurrently with deleting it restores the note on all devices.
+    *   **A4 (Deterministic name-collision display):** Distinct notes at the same case-folded path receive a deterministic view-only `Name (2).ext` suffix until one is renamed.
+    *   **A5 (Exact-hash external rename detection):** External moves/renames outside Obsidian preserve `docId` and history when a single disappeared file matches a single appeared file by exact content hash.
+*   **G4 — Disk edits merge, never revert.** An edit made on disk to a fetched file (while Obsidian runs or while it is closed) is merged against the content last written to or read from that file (the stored base), so it never removes remote changes imported in the meantime. An unfetched placeholder is strictly read-only for sync: placeholders are never read into the CRDT or merged.
 *   **G5 — Nothing is lost when a phone is killed.** Each local change is saved to a local outbox (IndexedDB) before upload and removed only after the bucket confirms the write. A device killed mid-edit uploads the pending changes at next launch.
-*   **G6 — Fast setup of a new device, content on demand.** A fresh device downloads one manifest, the vault doc snapshot (file tree + registry) and the update tail for the vault doc, then shows the full file tree. It downloads a note's snapshot plus that note's update tail only when the note is opened, and an attachment's blob only when it is opened or embedded in an opened note. It never downloads the full history of update files.
-*   **G7 — Readable backup.** `mirror/` in the bucket holds a plain `.md` copy of every note, matching the latest manifest.
-*   **G8 — Failures are visible, including on phones.** The status bar shows "Backed up N s ago / N changes not backed up", bucket errors appear as notices, a "Check bucket" command reports permission/versioning/lifecycle problems, and "Export diagnostics" writes a local log buffer (note text removed) to a file.
-*   **G9 — A testable core.** `src/core` has no `obsidian` imports (enforced by lint and a Node smoke test in CI). A simulated harness runs 3+ devices against an in-memory bucket with dropped, reordered, duplicated and crashed operations and checks that all devices end with identical content hashes.
+*   **G6 — Fast setup of a new device, content on demand.** A fresh device downloads the cumulative manifests, the vault doc snapshot (file tree + registry), and the vault doc update tail, then shows the full file tree. It downloads a note's snapshot plus only the relevant update tail when the note is opened, and an attachment's blob only when it is opened or embedded in an opened note. It never downloads the full history of update files.
+*   **G7 — Readable backup.** `mirror/` in the bucket holds a plain `.md` copy of every compacted note, matching the latest manifest.
+*   **G8 — Failures are visible, including on phones.** The status bar shows "Backed up N s ago / N changes not backed up", bucket errors appear as notices, a "Check bucket" command reports permission/versioning/lifecycle status, and "Export diagnostics" writes a redacted local log buffer (note text and file names replaced by hashes) to a file.
+*   **G9 — A testable core.** `src/core` has no `obsidian` imports (enforced by ESLint and a Node smoke test in CI). A simulated harness runs 3+ devices against an in-memory bucket with dropped, reordered, duplicated, and crashed operations and checks that all devices end with identical content hashes.
 
 ## Non-Goals
 
-*   **Collaboration with other people.** The signed member list, invites, per-person bucket keys, authors in history and Remove are R2 (M4–M5). In R1, every device belongs to one person.
-*   **Deleting anything from the bucket.** No garbage collection, no cleanup of old update files or snapshots, no lifecycle-driven purge. R1 only ever adds files. Verified deletion is R2 (M6–M7). Consequence: bucket usage grows by roughly tens of MB per device per 6 months until R2 ships.
-*   **Owner verification of snapshots.** In R1, a new device trusts any manifest written by one of the same person's devices. Owner countersigning is M6.
-*   **Seconds-level sync and any live transport.** WebRTC, Nostr signaling, the LAN server, cursors and presence are switched off in R1 and return in R3 (M8). This includes P2P attachment transfer: attachments travel only through the bucket.
-*   **Doorbell and orphan rescue.** R3 (M9). In R1 a device uploads only its own changes, and since there is no live layer, there are no other devices' changes it could hold that aren't already in the bucket.
-*   **A complete vault on disk on every device.** With on-demand content, a device holds only the files the user has opened. Obsidian search, backlinks, graph, tags and plugins such as Dataview see only fetched files. This knowingly departs from the brief's Ideal Final Result ("every device's vault folder is always the correct, fully merged plain-markdown vault") for devices that haven't fetched everything.
-*   **Migration from the current design.** There are no existing users (brief decision 12). R1 is a clean break: no data or settings migration code, old bucket layouts are ignored. Every bucket object carries a format header from day one so later releases can evolve the format.
-*   **Encryption of bucket contents.** Phase 2. R1 objects are signed but stored in plaintext, and the mirror is plaintext.
+*   **Collaboration with other people.** The signed member list, invites, per-person bucket keys, peer-ID ownership enforcement, quarantine, authors in history, and Remove are R2 (M4–M5). In R1, every device belongs to one person.
+*   **Deleting anything from the bucket.** No garbage collection, no cleanup of old update files, snapshots, or stale mirror paths, and no lifecycle-driven purge. R1 never deletes bucket objects (and only overwrites under `mirror/`). Verified deletion is R2 (M6–M7). Consequence: bucket usage grows by ~20–90 MB per device per 6 months until R2 ships.
+*   **Owner verification of snapshots.** In R1, a new device trusts any manifest written by one of the same person's devices. Owner countersigning is M6 (R2).
+*   **Seconds-level sync and any live transport.** WebRTC, Nostr signaling, the LAN server, cursors, and presence are switched off in R1 and return in R3 (M8). This includes P2P attachment transfer: attachments travel only through the bucket.
+*   **Doorbell and orphan rescue.** R3 (M9). A "doorbell" is an R3 Nostr wake-up signal that triggers an immediate bucket poll when another device uploads. In R1 a device uploads only its own changes; without a live layer, a device holds no remote changes that are not already in the bucket.
+*   **A complete vault on disk on every device.** With on-demand content, a device holds only the files the user has opened (unless `Keep full copy` is enabled). Obsidian search, backlinks, graph, tags, and plugins such as Dataview see only fetched files. This knowingly departs from the brief's Ideal Final Result ("every device's vault folder is always the correct, fully merged plain-markdown vault") for devices that have not fetched everything.
+*   **Migration from the current design.** There are no existing users. R1 is a clean break: no data or settings migration code, old bucket layouts are ignored. Every enveloped bucket object carries a format header from day one so later releases can evolve the format.
+*   **Encryption of bucket contents.** Deferred to Phase 2 (after R1–R3). R1 objects are signed but stored in plaintext, and `mirror/` is plaintext.
 *   **A headless runner or agent API.** Later. R1 only guarantees the core can run in Node (needed for the harness anyway).
 *   **Paid infrastructure or any hosted sync server.** Never.
 *   **Per-folder permissions.** Never in this series.
 
 ## Open Questions
 
-*   **Background pre-fetch for offline use.** Opening an unfetched file while offline can only show the placeholder. Whether R1 pre-fetches recently changed or recently opened files in the background (short of `Keep full copy`) is open. Default if undecided: no pre-fetch in R1.
-*   **What happens to the existing sync UI during R1.** History view, sidebar and settings reference transports that R1 switches off. Which screens are removed, hidden or kept is settled in the Detailed Implementation.
-*   **Stale mirror files.** R1 never deletes bucket objects, so `mirror/<old path>.md` stays after a note is renamed or deleted. R1 lists live paths in `mirror/_index.json`; actual cleanup of stale mirror files is R2 (M7).
+*   **Background pre-fetch for offline use.** Opening an unfetched file while offline shows the placeholder. Whether R1 pre-fetches recently changed or recently opened files in the background (short of `Keep full copy`) is open. Default if undecided: no pre-fetch in R1.
 
-### Decisions recorded during drafting (2026-12-16)
+## Key Decisions (2026-12-16)
 
 | # | Decision |
 |---|---|
 | D1 | Scope of this doc is R1 (M0–M3). R2 and R3 get separate docs. |
 | D2 | A newly linked device fetches note and attachment content on demand. |
-| D3 | R1 trust: self-proving device IDs only (`deviceId` = hash of the device's public key). No device list or member log in R1; the member log stays in M4 and builds on top of this. R1 is not expected to ship to production before R2. |
-| D4 | Unfetched files appear as placeholder files on disk, for notes and attachments. |
+| D3 | R1 trust: self-proving device IDs only (`deviceId` = hash of the device's public key). No device list, member log, `peerClaims`, or quarantine in R1; those stay in M4 (R2) and build on top of self-proving IDs. R1 is an internal development milestone and is not published to users until R2 lands. |
+| D4 | Unfetched files appear as read-only placeholder files on disk, for notes and attachments. |
 | D5 | Per-device `Keep full copy` setting, off by default on every platform. |
-| D6 | A manual `Free up space` command turns chosen files back into placeholders, only after confirming their local changes are in the bucket. No automatic eviction. |
-| D7 | A device discards incoming updates for notes it hasn't fetched. Opening a note downloads its snapshot and re-downloads the batches written since that snapshot. |
-| D8 | Sidebar in R1: History tab plus a rewritten Sync tab (backup status, download queue, quarantine). The Rooms tab is removed. |
-| D9 | Supersedes design §5: live-layer code, including MQTT, is archived uncompiled in `archive/live-layer/`, and the `mqtt`/`trystero` packages are removed. R3 restores what it reuses. |
-| D10 | Supersedes brief §B for R1: `file-transfer.service.ts` is archived uncompiled as reference. R3 rebuilds it behind the transport-independent session. |
-| D11 | Supersedes design §6 for R1: stale mirror files are not deleted until M7. `mirror/_index.json` lists the live paths. |
-| D12 | R1 latency target is about 2 minutes (60 s write cadence + 60 s poll). About 1 minute arrives with the R3 doorbell; this supersedes the brief's "about a minute" for R1. |
+| D6 | A manual `Free up space` command turns chosen files back into placeholders, only after confirming their local changes are no longer in the outbox. No automatic eviction. |
+| D7 | A device discards incoming update *payloads* for notes it has not fetched, while persisting a tiny local inverted index (`docId → [(deviceId, seq)]`) from each polled batch's header. Opening an unfetched note downloads its snapshot and only the batches that touched it (falling back to tail scanning for unindexed/new devices). |
+| D8 | Sidebar in R1: History tab plus a rewritten Sync tab (backup status and download queue). The Rooms tab and legacy SyncHealth/Quarantine views are removed (Quarantine returns in R2). |
+| D9 | Supersedes `serverless-sync-design.md` §5 (which kept live-layer files compiling unwired): live-layer code, including MQTT, is archived uncompiled in `archive/live-layer/`, and `mqtt`/`trystero` packages are removed in M2. R3 restores what it reuses. |
+| D10 | Supersedes `serverless-sync-concepts-brief.md` §B (which kept `file-transfer.service.ts` live for P2P attachments): `file-transfer.service.ts` is archived uncompiled as reference in R1. R3 rebuilds it behind the transport-independent session. |
+| D11 | Supersedes `serverless-sync-design.md` §6 (which deleted stale mirror paths during compaction): stale mirror files are not deleted until M7 (R2). `mirror/_index.json` lists the live paths. |
+| D12 | R1 end-to-end latency target is about 2 minutes (≤ 130 s: ≤ 70 s upload cadence + 60 s poll). About 1 minute arrives with the R3 doorbell; this supersedes the brief's "about a minute" for R1. |
 
 ## Critical User Journeys (CUJs)
 
 ### CUJ 1: Set up the first device
 
 *   **Given**: A vault on the desktop, a B2 account, and a bucket with versioning on.
-*   **When**: The user enters the bucket endpoint, bucket name and application key in settings and runs "Check bucket".
-*   **Then**: The check reports read/write/list permission, versioning state and lifecycle state. The plugin creates a random vault ID, writes the first update batch and a manifest with snapshots for every note, and writes `mirror/`. The status bar shows "Backed up N s ago".
+*   **When**: The user enters the bucket endpoint, bucket name, and application key in settings, runs "Check bucket" (read-only diagnostic), and then clicks "Create vault in this bucket".
+*   **Then**: "Check bucket" reports read/write/list permission, versioning state, and lifecycle state without creating vault data. "Create vault in this bucket" creates a random vault ID, writes `vault.json`, and runs a resumable initial upload (first update batch, initial cumulative manifest with per-note snapshots, and `mirror/`). The status bar shows "Backed up N s ago".
 
 ### CUJ 2: Link a phone and sync both ways
 
 *   **Given**: CUJ 1 is done. The phone has Obsidian and the plugin installed and an empty vault folder.
 *   **When**: The user shows the link QR on the desktop and scans it on the phone.
-*   **Then**: The phone reads the newest manifest, downloads the vault doc snapshot and its update tail, and shows the full file tree within seconds, without downloading any note content. When the user opens a note, the phone downloads that note's snapshot and update tail and shows it. An edit on either device to a note the phone has fetched then appears on the other within about 2 minutes while both apps are in the foreground.
+*   **Then**: The phone reads the newest manifests, downloads the vault doc snapshot and its update tail, and shows the full file tree within seconds, without downloading any note content. When the user opens a note, the phone downloads that note's snapshot and relevant update tail and shows it. An edit on either device to a note the phone has fetched then appears on the other within about 2 minutes (≤ 130 s) while both apps are in the foreground.
 
 ### CUJ 3: Same daily note created offline on both devices
 
 *   **Given**: Phone and desktop are both offline. Neither has today's daily note.
 *   **When**: Both create `Daily/2026-12-15.md` from the same template, then reconnect.
-*   **Then**: Both devices end with one file `Daily/2026-12-15.md`. If the template content was byte-identical, it appears once. If it differed (e.g. a timestamp), both versions appear in one note in the same order on both devices, and history shows "Merged: created on 2 devices". No conflict file exists.
+*   **Then**: Both devices end with one file `Daily/2026-12-15.md`. If the template content was byte-identical, it appears once. If it differed (e.g. a timestamp), both versions appear in one note in the same order on both devices, and the plugin shows a notice: `"Merged: created on 2 devices."` No conflict file exists.
 
 ### CUJ 4: Agent edits while Obsidian is closed
 
 *   **Given**: The desktop has Obsidian closed and has fetched `Ideas.md` before (it is on disk with real content). The phone edited `Ideas.md` and the change is in the bucket. The desktop has not seen it yet.
 *   **When**: An agent appends a paragraph to `Ideas.md` on the desktop disk, then the user opens Obsidian.
-*   **Then**: The desktop imports the phone's change from the bucket and merges the agent's paragraph against the stored base. The final file contains both the phone's edit and the agent's paragraph. History marks the agent's change as "external edit".
+*   **Then**: The desktop imports the phone's change from the bucket and merges the agent's paragraph against the stored base. The final file contains both the phone's edit and the agent's paragraph. History marks the agent's change as `"external edit"`.
 
 ### CUJ 5: Phone killed mid-edit
 
@@ -114,23 +117,23 @@ The current plugin meets neither of its two core goals, and the reasons are in t
 *   **When**: The user types a paragraph and iOS kills the app before the next upload.
 *   **Then**: On next launch the phone finds the change in its local outbox and uploads it. The desktop receives it on its next poll.
 
-### CUJ 6: Open a note that hasn't been fetched
+### CUJ 6: Open a note that has not been fetched
 
 *   **Given**: The phone was linked via CUJ 2 and has never opened `Projects/Roadmap.md`, which embeds `diagram.png`.
-*   **When**: The user taps `Projects/Roadmap.md` while online, then again later while offline after the app restarted.
-*   **Then**: Online: the note opens after its snapshot and tail download, and `diagram.png` downloads and renders. From then on the note stays current. Offline before ever fetching: the plugin shows "Not downloaded yet — connect to fetch" instead of empty content, and nothing is written to the bucket.
+*   **When**: (a) The user taps `Projects/Roadmap.md` while offline, or (b) the user taps `Projects/Roadmap.md` while online.
+*   **Then**: (a) Offline before ever fetching: the placeholder text (`Not downloaded yet. Open this note while online to fetch it.`) remains visible, a notice shows `"Connect to fetch."`, and nothing is written to the bucket. (b) Online: the note opens after its snapshot and tail download, `diagram.png` downloads and renders, and from then on the note stays current.
 
 ### CUJ 7: Delete on one device, edit on the other
 
 *   **Given**: Both devices have `Plan.md`.
 *   **When**: The desktop deletes `Plan.md` while the phone, offline, edits it. Then the phone reconnects.
-*   **Then**: `Plan.md` is restored on both devices with the phone's edit, and both show a notice: "Plan.md was restored because it was edited on another device after being deleted."
+*   **Then**: `Plan.md` is restored on both devices with the phone's edit, and both show a notice: `"Plan.md was restored because it was edited on another device after being deleted."`
 
 ## Technical Plan (Architecture)
 
-### 1. Shape of the system
+### 1. Shape of the system (G9)
 
-R1 splits the plugin into a **core** that has no `obsidian` imports and runs in Node, and **adapters** that connect the core to Obsidian and to S3. Every sync path goes through the bucket. No live transport is wired.
+R1 splits the plugin into a **core** (`src/core/`, consolidated into 5 cohesive subdirectories: `model/`, `bridge/`, `sync/`, `history/`, `testing/`) that has no `obsidian` imports and runs in Node, and **adapters** that connect the core to Obsidian and to S3. Every sync path goes through the bucket. No live transport is wired.
 
 ```mermaid
 flowchart TB
@@ -140,17 +143,12 @@ flowchart TB
         UI["Status bar, notices, commands, settings, link QR"]
     end
     subgraph Core["Core (src/core) - no obsidian imports"]
-        M["Vault model: vault doc + note docs"]
-        V["Tree view (pure)"]
-        B["Disk bridge (3-way, placeholders, renames)"]
-        C["Content fetcher (on demand, full copy, free up space)"]
-        O["Outbox"]
-        U["Uploader"]
-        P["Poller"]
-        K["Compactor + mirror writer"]
-        F["Envelope (format header + signature)"]
-        I["Device identity"]
-        D["Diagnostics: log buffer, backup status"]
+        M["model/: vault doc, note docs, pure tree view"]
+        B["bridge/: disk bridge (3-way, placeholders, renames)"]
+        C["sync/: content fetcher, outbox, uploader, poller, compactor, mirror"]
+        F["sync/: envelope + verifier + device identity"]
+        D["sync/: diagnostics (log buffer, backup status)"]
+        H["history/: history service + collator"]
     end
     subgraph Store["ObjectStore interface"]
         S3["S3 adapter (requestUrl)"]
@@ -158,63 +156,56 @@ flowchart TB
     end
     W --> B
     B --> M
-    M --> V
-    V --> B
+    M --> B
     B --> FS
     W --> C
     C --> M
-    M -- "local updates" --> O
-    O --> U
-    U --> F
-    P --> F
-    F --> I
-    U --> Store
-    P --> Store
+    M -- "local updates" --> C
+    C --> F
     C --> Store
-    K --> Store
-    P --> M
-    K --> M
+    C --> D
+    M --> H
     D --> UI
 ```
 
-**Data flow for a local edit:** the user edits a note → the editor writes the file → the watcher hands the change to the disk bridge → the bridge applies it to the note's Loro doc → Loro's `subscribeLocalUpdates` delivers exactly the bytes of that local commit → the outbox stores them in IndexedDB → the uploader packs all pending outbox entries into one signed batch and writes it to `updates/<deviceId>/<seq>` → on confirmed write, the outbox entries are deleted.
+**Data flow for a local edit:** the user edits a note → the editor writes the file → the watcher hands the change to the disk bridge → the bridge applies it to the note's Loro doc → Loro's local-update callback delivers the bytes of that local commit → the outbox stores them in IndexedDB → on flush, the uploader coalesces `lastEdit` updates into the vault doc, packs all pending outbox entries into one signed batch, and writes it to `updates/<deviceId>/<seq>` → on confirmed write, the outbox entries are deleted.
 
-**Data flow for a remote edit:** the poller lists `updates/` prefixes since the last key seen → downloads new batches → verifies each envelope → imports the parts for the vault doc and for fetched notes (D7: parts for unfetched notes are dropped) → the tree view is recomputed → the disk bridge writes changed files and placeholders.
+**Data flow for a remote edit:** the poller lists other devices' `updates/<deviceId>/` prefixes since the last cursor → downloads new batches → verifies each envelope → records each batch's `header.parts` doc IDs in the local inverted index (`LocalStore('meta')`) → imports parts for the vault doc and for fetched notes (D7: payloads for unfetched notes are dropped) → the tree view is recomputed → the disk bridge writes changed files and placeholders.
 
-### 2. Vault model
+### 2. Vault model (A2, A3)
 
-The model keeps today's split of **one vault doc** plus **one Loro doc per note**, but changes how notes are identified and how the tree records deletes.
+The model keeps today's split of **one vault doc** (reserved ID `VAULT_DOC_ID = 'vault'`) plus **one Loro doc per note**, but changes how notes are identified and how the tree records deletes.
 
-**Doc ID (A2).** `docId = base32(sha256(vaultId ‖ NFC(path) ‖ n))[0..26]`. `n` starts at 0 and increases while that ID is already used in the registry by a different note that isn't deleted. Two offline devices with the same registry pick the same `n`, so they create the same doc. Today the note ID is the Loro tree node ID (`counter@peer`), which differs on every device; that is the root cause of the same-path conflict.
+**Doc ID (A2).** `docId = base32(sha256(vaultId ‖ 0x00 ‖ lowercase(NFC(path)) ‖ 0x00 ‖ n))[0..26]` (RFC 4648 lowercase unpadded Base32). `n` starts at 0 and increases while that ID exists **anywhere in `registry` (whether live or deleted)**. Two offline devices with the same registry pick the same `n`, so they create the same doc, while recreating a previously deleted path gets a fresh `docId` and never resurrects old deleted text. Today the note ID is the Loro tree node ID (`counter@peer`), which differs on every device; that is the root cause of the same-path conflict.
 
 **Vault doc containers:**
 
 | Container | Type | Content |
 |---|---|---|
-| `tree` | `LoroTree` | One node per file-tree entry. Node data: `{ name, docId?, kind: 'file' \| 'folder' }`. Two devices creating the same note create two tree nodes with the same `docId`; the view shows them as one file. |
-| `registry` | `LoroMap<docId, LoroMap>` | Per note: `{ kind: 'md' \| 'binary', blobHash?, size?, createdLamport, deleted?: { lamport, peer, noteVV }, lastEdit: LoroMap<peerId, counter> }`. |
+| `tree` | `LoroTree` | One node per file-tree entry. Node data: `{ name, docId?, kind: 'file' \| 'folder', createdLamport, createdPeer, deleted?: boolean }`. Two devices creating the same note create two tree nodes with the same `docId`; the view collapses them globally into one entry. Folders are soft-deleted by setting `deleted: true` on the folder node's data. |
+| `registry` | `LoroMap<docId, LoroMap>` | Per note/binary: `{ kind: 'md' \| 'binary', blobHash?, size?, createdLamport, deleted: LoroMap<deviceId, { lamport, seenEdits: Record<deviceId, number> }>, lastEdit: LoroMap<deviceId, number> }`. |
 
-*   **Soft delete (A3).** Deleting a note does not call `tree.delete`. It writes `registry[docId].deleted = { lamport, peer, noteVV }`, where `noteVV` is the note version vector the deleting device had seen (for an unfetched note: the highest `lastEdit` counters it had seen).
-*   **`lastEdit` (A3 on devices without the note).** Each local note commit also sets `registry[docId].lastEdit[myPeerId] = <counter after the commit>`. Each peer only writes its own key, so concurrent edits never overwrite each other. This is part of the edit itself, not a repair, so it doesn't violate A1. It lets a device that hasn't fetched the note (D2) still decide whether an edit happened after the delete.
+*   **Coalesced `lastEdit` (A3 without vault-doc write amplification).** `registry[docId].lastEdit` is keyed by `deviceId` (not Loro peer ID) and stores a single monotonic integer `editSeq` per device. Rather than mutating `vaultDoc` on every local keystroke/commit, `uploader.ts` increments `lastEdit[myDeviceId]` **at most once per upload batch per modified doc** right before packing the batch. This covers `mainPeer` edits, `bridgePeer` external edits, and binary `blobHash` updates uniformly, keeps at most one key per device in `vaultDoc`, and lets unfetched devices (D2) evaluate A3 accurately.
+*   **Soft delete (A3).** Deleting a note does not call `tree.delete`. It writes `registry[docId].deleted[myDeviceId] = { lamport, seenEdits }`, where `seenEdits` is a snapshot of `registry[docId].lastEdit` at delete time. Because each deleting device writes its own key in `deleted`, concurrent deletes never overwrite each other.
 *   **Binary files** keep today's content addressing: `blobHash` is the sha256 of the bytes, and the bytes live at `blobs/<blobHash>`.
 
 **Note doc:** unchanged — one `LoroText` named `text`.
 
-**Deterministic first content (A2).** When a device creates a note from existing content (a new file, or a file found on disk), it builds the initial insert in a fresh Loro doc whose peer ID is `genesisPeer = u64(sha256("genesis" ‖ docId ‖ content))` and imports that update into the real doc. Two devices that create the same doc with byte-identical content produce byte-identical operations with the same IDs, so Loro keeps one copy. Different content produces two genesis peers, and Loro orders the two inserts by peer ID, identically on every device. Readers accept a genesis peer only if its operations are a single insert at position 0 with no dependencies and its peer ID equals the recomputed hash.
+**Deterministic first content (A2).** When a device creates a note from existing content (a new file, or a file found on disk), it builds the initial insert in a fresh Loro doc whose peer ID is `genesisPeer = u64(sha256("genesis" ‖ 0x00 ‖ docId ‖ 0x00 ‖ content))` (big-endian) and imports that update into the real doc. Two devices that create the same doc with byte-identical content produce byte-identical operations with the same IDs, so Loro keeps one copy. Different content produces two genesis peers, and Loro orders the two inserts by peer ID, identically on every device.
 
 ### 3. Tree view (A1, A3, A4) — a pure function
 
-`computeView(vaultDoc, previousView?) → { entries: Map<diskPath, ViewEntry>, notices: Notice[] }`. It reads the vault doc and **never writes to it**. Every device computes the same view from the same state. It runs after every import and every local tree change, and the disk bridge writes the difference between the old and new view to disk.
+`computeView(vaultDoc, fetched: Set<docId>, previousView?) → { entries: Map<diskPath, ViewEntry>, notices: Notice[] }`. It reads the vault doc and **never writes to it** (A1). Every device computes the same view from the same state. It runs after every import and every local tree change, and the disk bridge writes the difference between the old and new view to disk.
 
 Steps:
 
 1.  Walk `tree`. For each node with a `docId`, look up `registry[docId]`.
-2.  **Visibility (A3).** A note is visible if it has no `deleted` record, or if any `lastEdit[peer]` is greater than the counter for that peer in `deleted.noteVV` (an edit the deleter hadn't seen). A note made visible this way produces the notice "`<name>` was restored because it was edited on another device after being deleted."
-3.  **Same doc, several tree nodes (A2 counterpart).** Nodes with the same `docId` under the same parent collapse into one entry. The node with the lowest `(createdLamport, peer)` supplies the name. Notice: "Merged: created on 2 devices."
-4.  **Name collisions (A4).** Group visible entries under one parent by `lowercase(NFC(name))`. In a group with different `docId`s, the entry with the lowest `(createdLamport, peer)` keeps the name and the others get `Name (2).ext`, `Name (3).ext`, in order. The suffix exists only in the view, so it disappears on every device once one note is renamed.
-5.  **Folders** are visible if they contain a visible entry or were created explicitly and not deleted.
+2.  **Visibility (A3).** A note or binary is visible if `registry[docId].deleted` is empty, or if any `deviceId` has `lastEdit[d]` strictly greater than `max(seenEdits[d] ?? 0)` across all entries in `registry[docId].deleted` (an edit none of the deleters had seen). When a note transitions from deleted/absent in `previousView` to restored-visible (never on initial startup load when `previousView` is omitted), emit the notice: `"<name> was restored because it was edited on another device after being deleted."`
+3.  **Same doc, several tree nodes (A2 counterpart).** Collapse all tree nodes sharing the same `docId` **globally across the entire tree** into one entry, even if one device moved its node to a different folder before syncing. The node with the lowest `(createdLamport, createdPeer)` supplies the canonical parent and name. When `previousView` had 1 node for `docId` and the new state has ≥ 2 nodes, emit the notice: `"Merged: created on 2 devices."`
+4.  **Name collisions (A4).** Group visible entries under one parent by `lowercase(NFC(name))`. In a group with different `docId`s, the entry with the lowest `(createdLamport, createdPeer)` keeps the name and the others get `Name (2).ext`, `Name (3).ext`, in order. The suffix exists only in the view, so it disappears on every device once one note is renamed.
+5.  **Folders** are visible if they contain a visible entry or were created explicitly and do not have `deleted: true`.
 
-`ViewEntry = { diskPath, docId, kind, blobHash?, fetched: boolean }`. `fetched` comes from local state (D2), so it is the one per-device input to the view. It only decides whether the bridge writes content or a placeholder.
+`ViewEntry = { diskPath, docId, kind, blobHash?, fetched: boolean }`. `fetched` comes from local state (D2) and only decides whether the bridge writes content or a placeholder.
 
 The current `ConflictResolver` and the conflict-path code in `VaultReconciler` (which write renames and deletes into the CRDT) are deleted.
 
@@ -228,17 +219,17 @@ Base { path, docId, kind, hash /* sha256 of bytes last written or read */,
        placeholder: boolean }
 ```
 
-**CRDT → disk.** For each changed view entry: if `fetched`, write the note text or blob bytes; otherwise write the placeholder. Update the base. The write is registered with the watcher's ignore-set so it doesn't come back as a local edit (same mechanism as today, `obsidian-vault-watcher.ts`).
+**CRDT → disk.** For each changed view entry: if `fetched`, write the note text or blob bytes; otherwise write the placeholder. Update the base. The write is registered with the watcher's ignore-set so it does not come back as a local edit.
 
 **Disk → CRDT (3-way merge).** When the watcher reports a change, or at startup for files whose mtime/size changed since the last session:
 
 1.  Read the file and hash it. If the hash equals the base hash, stop.
-2.  If the base is a placeholder: fetch the note first (§6), then continue with base text = placeholder text. The user's change to the placeholder is applied on top of the real content.
-3.  If the note's current frontier equals `base.frontier`, apply `text.update(diskText)` directly.
-4.  Otherwise (remote changes arrived after the file was last written): `fork = doc.forkAt(base.frontier)`, give the fork a fresh random peer ID (a **bridge peer**), apply `fork.getText('text').update(diskText)`, export the fork's new ops and import them into the main doc. Loro merges them as concurrent edits, so the remote changes survive. The bridge peer ID is declared in the next batch header (§7) like any other peer this device uses. A fresh peer is required: reusing the device's main peer ID would collide with counters the main doc has already used past `base.frontier`.
-5.  Commit with `setNextCommitMessage("external edit")` when the change didn't come from the Obsidian editor (detected by the editor not having the file open, or by a startup scan). History shows the tag (brief decision 22).
+2.  **Strict read-only placeholders (G4):** If the base is a placeholder, stop — do not read it into the CRDT, do not upload it, and refuse to overwrite the user's modified bytes on disk during fetch; show a notice: `"<name> was not downloaded yet; edits to placeholders are not synced."` Likewise, if a newly created `.md` file has no base and contains `p2p-sync: placeholder` YAML frontmatter (e.g., from copying a placeholder on disk), ignore it so placeholder boilerplate is never uploaded as a real note.
+3.  If the note's current frontier equals `base.frontier`, apply the disk text update directly against the note doc.
+4.  Otherwise (remote changes arrived after the file was last written): fork the note doc at `base.frontier`. If `mainPeer` has made no commits past `base.frontier` (`fork.version().get(mainPeer) === doc.version().get(mainPeer)`), reuse `mainPeer` on the fork; otherwise assign a fresh random **bridge peer** ID to the fork (preventing counter collision with `mainPeer`). Apply the disk text update to the fork, export the fork's new ops, and import them into the main doc so Loro merges them as concurrent edits.
+5.  Tag the commit with `"external edit"` when the change did not come from the Obsidian editor (detected by the editor not having the file open, or by a startup scan).
 
-**Renames and deletes outside Obsidian (A5).** At startup and on each batch of watcher events: collect paths that disappeared and paths that are new. A new path whose hash equals exactly one disappeared path's base hash is a rename (tree move, same `docId`, history kept). If several bases match, or none, it's a delete (soft delete, §2) plus a create. No similarity threshold.
+**Renames and deletes outside Obsidian (A5).** At startup and on each batch of watcher events: collect paths that disappeared and paths that are new. A new path whose hash equals exactly one disappeared path's base hash is a rename (tree move, same `docId`, history kept). If several bases match, or none, it is a soft delete (§2) plus a create. No similarity threshold.
 
 **Placeholders (D4).**
 
@@ -253,79 +244,67 @@ Base { path, docId, kind, hash /* sha256 of bytes last written or read */,
     ```
 
 *   **Attachment placeholder:** a zero-byte file with the real name.
-*   The local `bases` store, not the content, is the source of truth for "this file is a placeholder". A real zero-byte attachment is therefore never mistaken for a placeholder.
-*   A placeholder is never read into the CRDT, never uploaded and never written to the mirror.
+*   The local `bases` store is the primary source of truth for whether a file is a placeholder (so a real zero-byte attachment is never mistaken for a placeholder); the `p2p-sync: placeholder` frontmatter guard additionally protects against copied placeholders or lost IndexedDB state.
+*   A placeholder is never read into the CRDT, never uploaded, and never written to `mirror/`.
 
 ### 5. Device identity (D3)
 
-*   **Vault ID:** 128 random bits (base32), created when the first device sets up the bucket and stored in the plugin's `data.json` (it belongs to the vault, not to the device). Today's `vaultId` (`app.appId`) is per install and isn't shared, so the link QR now carries the vault ID.
-*   **Device key:** Ed25519 via `@noble/curves`, created on first run and stored with `app.saveLocalStorage` (per device, never in the vault folder).
+*   **Vault ID:** 128 random bits (RFC 4648 lowercase unpadded Base32), created when the first device runs "Create vault in this bucket" and stored in the plugin's `data.json` (it belongs to the vault, not to the device). Today's `vaultId` (`app.appId`) is per install and is not shared, so the link QR now carries the vault ID.
+*   **Device key:** Ed25519 via `@noble/curves/ed25519`, created on first run and stored with `app.saveLocalStorage` (per device, never in the vault folder).
 *   **Device ID:** `base32(sha256(publicKey))[0..16]`. A batch under `updates/<deviceId>/` is accepted only if it is signed by a key whose hash is that `deviceId` (self-proving, D3).
-*   **Loro peer IDs:** the main peer ID is made with `crypto.getRandomValues` and stored with `app.saveLocalStorage`, replacing the `Math.random()` value in localStorage (`loro-identity-manager.ts:37-49`). Every batch header lists the peer IDs the batch's ops use (main, bridge peers, genesis peers). Readers enforce:
-    *   every op in the batch uses a declared peer ID;
-    *   a non-genesis peer ID belongs to the first device that declared it (by bucket key order, `deviceId/seq`). A batch whose ops use a peer ID already claimed by another device is quarantined, and diagnostics report it. This stops one existing device from writing as another, which signatures alone don't prevent.
-*   **Clone detection:** the uploader keeps a local record of the `seq`s it wrote. If the poller finds a batch under its own `deviceId` with a `seq` it didn't write, the vault folder was copied with its local storage, or the device is otherwise duplicated. The device stops uploading, creates a new device key and peer ID, and shows a notice. Pending outbox entries are re-exported under the new identity.
-*   **Limit (accepted for R1, D3):** anyone with bucket credentials can create a new device ID and add edits. The member log in M4 closes this.
-*   **`secretKey` is removed in R1.** Nothing uses it once the live layer is off. R3 brings back a separate vault secret for signaling.
+*   **Loro peer ID:** `mainPeer = u64(sha256("main" ‖ 0x00 ‖ publicKey))` (big-endian), derived deterministically from the device's public key. This replaces the `Math.random()` peer ID in localStorage ([loro-identity-manager.ts](../../src/core/engine/loro-identity-manager.ts#L37-L49)), removes the need to persist a separate peer ID in secure storage, and makes R2's future peer-ownership binding stateless.
+*   **Deferred to R2 (D3):** `peerClaims` tracking, op-level peer-ID inspection, quarantine, and clone detection/rotation are deferred to R2 (M4), where the signed member list binds peer IDs to devices without requiring full batch history. Because device keys live in `app.saveLocalStorage` outside the vault folder, copying the vault folder does not copy the device identity.
+*   **Limit (accepted for R1, D3):** Anyone with bucket credentials can create a new device ID and add edits. This is acceptable because R1 is an internal development milestone not published to users before R2's member log lands.
+*   **`secretKey` is removed in R1.** Nothing uses it once the live layer is off. R3 introduces a separate vault secret for signaling.
 
 ### 6. Content on demand (D2, D5, D6, D7)
 
-The **content fetcher** in core owns the per-device `fetched` set (IndexedDB `fetched` store: `docId → { fetchedAt, snapshotHash }`).
+The **content fetcher** in core tracks fetched state via `LocalStore('bases')` (plus `LocalStore('meta')` for the vault doc and inverted batch index).
 
-*   **Fetch a note:** read the merged manifest entry for the doc (§8), download `snapshots/docs/<docId>/<hash>`, then download every batch with `seq > covered[deviceId]` for each device in that entry's covered vector, import the parts for this doc, mark it fetched, and let the bridge replace the placeholder. Batches already downloaded in the current session are taken from an in-memory cache (bounded LRU), not fetched again.
-*   **Triggers:** Obsidian's `file-open` event on a placeholder; opening a note fetches every attachment the note embeds (from Obsidian's metadata cache, in the adapter); editing a placeholder (§4 step 2).
-*   **`Keep full copy` (D5):** a background queue fetches every unfetched doc and blob, two at a time, while the app is in the foreground. Progress shows in the status bar.
-*   **`Free up space` (D6):** for each selected note, check that its outbox is empty and its local frontier is covered by confirmed uploads, then drop its local doc and base and write the placeholder. Files that fail the check are listed and skipped.
+*   **Fetch a note:** read the merged manifest entry for the doc (§8), download `snapshots/docs/<docId>/<hash>` (if present), then determine the tail batches to download:
+    *   For devices already polled by this device, consult the local inverted batch index (`LocalStore('meta', 'docBatches')`, D7) and download **only** the batches with `seq > covered[deviceId]` that listed `docId` in their `header.parts`.
+    *   For any discovered device prefix absent from `covered` (or batches written before this device started polling), default `covered[deviceId] = 0` and download batches with `seq > covered[deviceId]` from that prefix.
+    *   Import the parts for this doc, mark it fetched, and let the bridge replace the placeholder (only if the on-disk bytes still match the placeholder hash). No 200-batch RAM cache is kept in R1.
+*   **Triggers:** Obsidian's `file-open` event on a placeholder; opening a note fetches every attachment the note embeds (from Obsidian's metadata cache, in the adapter).
+*   **`Keep full copy` (D5):** a background queue fetches every unfetched doc and blob, two at a time, while the app is in the foreground. Progress shows in the status bar and Sync tab.
+*   **`Free up space` (D6):** for each selected note, confirm that `LocalStore('outbox')` has no pending entries for `docId` (since outbox entries are removed only after confirmed `PUT`, §9), then drop its local doc from `LocalStore('notes')` and write the placeholder. Files with pending outbox entries are listed and skipped.
 *   **Fetched notes stay current:** the poller imports every batch part for fetched docs.
-*   **Offline:** opening a placeholder offline leaves the placeholder text visible. The notice says "Connect to fetch."
+*   **Offline:** opening a placeholder offline leaves the placeholder text visible and shows the notice `"Connect to fetch."`
 
-### 7. Bucket format and envelope
+### 7. Bucket format and envelope (G1, G6, G7)
 
 ```text
 <vaultId>/
   updates/<deviceId>/<seq>                     one signed batch of this device's own changes
   snapshots/docs/<docId>/<sha256>              Loro snapshot of one doc (content-addressed)
-  snapshots/manifest/<deviceId>/<n>            signed manifest written by that device
+  snapshots/manifest/<deviceId>/<n>            signed cumulative manifest written by that device
   blobs/<sha256>                               attachment bytes
-  mirror/<diskPath>                            plain copy of each note (from the view)
-  mirror/_index.json                           live mirror paths at the last compaction
+  mirror/<diskPath>                            plain copy of each note (overwrites allowed here only)
+  mirror/_index.json                           live mirror paths at the last compaction (overwritten)
   vault.json                                   { formatVersion, vaultId, createdAt } written once
 ```
 
-`<seq>` and `<n>` are zero-padded to 12 digits so keys sort in order and `StartAfter` works. All prefixes except `mirror/` and `blobs/` hold enveloped objects.
+`<seq>` and `<n>` are zero-padded to 12 digits so keys sort lexicographically and `StartAfter` works. Objects under `updates/` and `snapshots/` are enveloped; `blobs/`, `mirror/`, and `vault.json` are not. `vault.json` is written create-only by "Create vault in this bucket" and read by "Check bucket" and link-QR onboarding to confirm vault existence.
 
-**Envelope (every signed object, from day one):**
+**Envelope contract:** Every enveloped object carries magic bytes (`"OP2P"`), an envelope version, a msgpack header (`kind`, `formatVersion`, `minReaderVersion`, `pluginVersion`, `loroVersion`, `encrypted: false`, `vaultId`, `deviceId`, `publicKey`, `seq?`, `createdAt`, and for batches `parts: { docId, offset, length }[]`), the binary payload, and an Ed25519 signature covering `magic..payload`. Exact byte widths and field types are pinned in Detailed Implementation Plan Item 8.
 
-```text
-magic "OP2P" | u8 envelopeVersion = 1 | u32 headerLen | header (msgpack) | payload | u32 sigLen | Ed25519 signature
-header = {
-  kind: 'batch' | 'snapshot' | 'manifest',
-  formatVersion: 1, minReaderVersion: 1,
-  pluginVersion, loroVersion, encrypted: false,
-  vaultId, deviceId, publicKey, seq?, createdAt,
-  peers?: string[],                     // batch only: peer IDs used
-  parts?: { docId, offset, length }[]   // batch only: one Loro update per doc
-}
-signature covers: magic..payload (exact bytes)
-```
+A reader that sees `minReaderVersion` above its own version enters **read-only mode**: it imports nothing it cannot parse, never compacts, never writes a manifest, and shows `"Update the plugin to keep syncing."`
 
-A reader that sees `minReaderVersion` above its own version goes **read-only**: it imports nothing it can't parse, never compacts, never writes a manifest, and shows "Update the plugin to keep syncing."
+**Write semantics.** All writes outside `mirror/` are create-only (`If-None-Match: *`). No upfront `.probe` object is written; if the provider returns `501` or `400` rejecting `If-None-Match: *` on a real upload, the uploader falls back lazily to `HEAD` before `PUT`, caches `conditionalPut: false` in `LocalStore('meta')`, and surfaces it in "Check bucket". On `412 Precondition Failed`, the uploader relists its own prefix and retries with the next `seq`. Writes under `mirror/` use plain `PUT` (overwrites allowed, eventually consistent if two devices compact concurrently).
 
-**Writes are create-only.** Each upload sends `If-None-Match: *`. If the provider rejects the header as unsupported, the uploader falls back to a `HEAD` check before `PUT` and records that in "Check bucket". On `412 Precondition Failed` it relists its own prefix and retries with the next `seq`.
+**Next `seq`** = max(local high-water mark in `LocalStore('meta')`, highest key from listing its own prefix once at startup) + 1. Listing at startup covers the case where iOS cleared IndexedDB.
 
-**Next `seq`** = max(local high-water mark, highest key from listing its own prefix) + 1. Listing covers the case where iOS cleared local state.
+### 8. Durable layer: upload, poll, catch-up, compaction (G1, G2, G6, G7)
 
-### 8. Durable layer: upload, poll, catch-up, compaction
+**Upload cadence:** write 10 s after the last edit, at most once per 60 s during continuous typing, and once when the app goes to the background (≤ 70 s worst-case while typing). Right before packing a batch, the uploader increments `vaultDoc.registry[docId].lastEdit[myDeviceId]` once per modified doc in the batch, uploads any referenced binary blobs (`PUT blobs/<sha256>`, create-only, skip if `head` is true), and packs all pending outbox entries into one signed batch.
 
-**Upload cadence (design §5):** write 10 s after the last edit, at most once per 60 s during continuous typing, and once when the app goes to the background. One batch contains every pending outbox entry (any number of docs). Attachments: `PUT blobs/<sha256>` (create-only) before the batch that references them.
+**Poll:** while the app is in the foreground, every 60 s (configurable; 90 s recommended for 3-device B2 free-tier accounts) plus on launch and resume:
 
-**Poll:** while the app is in the foreground, every 60 s plus on launch and resume:
+1.  **Device-prefix discovery** (`ListObjectsV2(prefix=updates/, delimiter=/)`) runs on launch, resume, manual "Sync now", and every 15 minutes (~32 calls/day) rather than on every poll tick.
+2.  For each **other** device prefix (a device does not poll its own prefix), `ListObjectsV2(prefix=updates/<deviceId>/, StartAfter=<last key seen>)`.
+3.  Download, verify (`minReaderVersion`, `deviceId == hash(publicKey)`, Ed25519 signature), record each batch's `header.parts` doc IDs in the local inverted batch index (`LocalStore('meta', 'docBatches')`), import vault-doc parts and parts for fetched notes, and drop unfetched note payloads (D7).
 
-1.  `ListObjectsV2(prefix=updates/, delimiter=/)` to discover device prefixes (one request).
-2.  For each device prefix, `ListObjectsV2(prefix=updates/<deviceId>/, StartAfter=<last key seen>)`.
-3.  Download, verify, import. Parts for the vault doc and fetched notes are imported; other parts are dropped (D7).
-
-**Manifest:**
+**Cumulative Manifest:**
 
 ```text
 manifest payload = {
@@ -333,219 +312,234 @@ manifest payload = {
 }
 ```
 
-A device writes a manifest only for the docs it compacted; the vault doc is always included.
+Every manifest is **cumulative**: it carries forward all known doc entries from the previous merged manifest, updates snapshots for docs this device compacted, and advances `covered[deviceId]` on unchanged/unfetched entries whenever the compactor has verified from polled `header.parts` that no batch up to `seq` modified that doc. The vault doc (`VAULT_DOC_ID = 'vault'`) is always included.
 
-**Merged manifest view.** Readers list `snapshots/manifest/<deviceId>/` for every device, take the newest manifest per device, and merge per doc. For each doc, if one entry's `vv` includes the other's, take it. If two entries are concurrent, download both snapshots and import both; Loro merges them. This replaces "take the newest manifest", which isn't defined across devices (brief blocker 4).
+**Merged manifest view.** Readers list `snapshots/manifest/<deviceId>/` for every device, take the newest manifest per device, and merge per doc. For each doc, if one entry's `vv` dominates the other's, take it. If two entries are concurrent, keep both snapshots and import both (Loro merges them), computing the tail `covered` vector as the per-device **minimum** across the concurrent entries (treating missing devices as `0`).
 
-**Catch-up of a fresh device (G6):** merged manifest → vault doc snapshot → batches after the vault doc's `covered` vector → compute view → write placeholders for every file (D4). Notes are fetched on demand (§6).
+**Catch-up of a fresh device (G6):** merged manifest → vault doc snapshot(s) → vault doc tail batches → compute view → write placeholders for every file (D4). Notes are fetched on demand (§6).
 
 **Compaction (no deletion in R1):**
 
-*   **Who:** any device, for the docs it holds current (fetched and imported up to the latest listed batch). The vault doc is held current by every device.
+*   **Who:** any device, for the docs it holds current (fetched, imported up to the latest listed batch, and with no pending outbox entries). The vault doc is held current by every device.
 *   **When:** when more than 200 batches have built up since the newest manifest entry for the vault doc, or once a day, while in the foreground on Wi-Fi (or on desktop).
-*   **How:** for each changed doc, `export({ mode: 'snapshot' })`, `PUT snapshots/docs/<docId>/<sha256>` (create-only, skipped if it exists), then write the manifest **last**.
+*   **How:** compact docs sequentially one at a time (to bound mobile WASM memory): export snapshot, `PUT snapshots/docs/<docId>/<sha256>` (create-only, skip if `exists`), then write the cumulative manifest **last** (with `If-None-Match: *` retry on `<n>`).
 *   Nothing is deleted. Old batches and snapshots stay until R2 (M7).
 
-**Mirror (brief decision 10):** the compacting device writes `mirror/<diskPath>` for every note it compacted whose text changed, using the view's disk path, and rewrites `mirror/_index.json`. Placeholders are never mirrored. Old mirror paths stay until R2.
+**Mirror (G7, D11):** after a successful manifest write, the compacting device writes `mirror/<diskPath>` (plain `PUT`, overwrites allowed) for every compacted note whose text changed, using the view's disk path, and rewrites `mirror/_index.json` with the current list of live mirror paths. Placeholders are never mirrored. Stale mirror paths remain until R2 (M7).
 
 ### 9. Outbox (G5)
 
-IndexedDB store `outbox`: `{ id, docId, bytes, createdAt }`. Each `subscribeLocalUpdates` callback appends one entry **before** the edit is acknowledged as saved. The uploader reads all entries, builds one batch, uploads it, and deletes those entries only after the `PUT` succeeds. At startup, a non-empty outbox triggers an immediate upload. Because the outbox holds only local updates (from `subscribeLocalUpdates`), a device never re-uploads changes it received from other devices (brief E2).
+IndexedDB store `outbox`: `{ id, docId, bytes, blobHash?, blobBytes?, createdAt }`. Each local-update callback appends one entry **before** the edit is acknowledged as saved. For new/updated binary files, the disk bridge stages `{ blobHash, blobBytes }` alongside the vault-doc outbox entry so uploads survive even if the file is later changed or removed on disk. The uploader reads all entries, uploads any staged blobs first, builds one batch, uploads it, and deletes those entries only after the `PUT` succeeds. At startup, a non-empty outbox triggers an immediate upload. Because the outbox holds only local updates, a device never re-uploads changes it received from other devices.
 
 ### 10. Diagnostics and status (G8)
 
-*   **Backup status:** `lastConfirmedUploadAt` and `outbox.count` → status bar "Backed up 40 s ago" / "3 changes not backed up". A persistent warning appears when the oldest outbox entry is more than 10 minutes old while online.
-*   **Bucket errors:** each failed request produces a notice with the operation and HTTP status, rate-limited to one per minute per kind.
-*   **Check bucket** command: tests list, put, get and create-only support; reads versioning and lifecycle settings where the provider exposes them (B2 does); reports each as pass/fail/unknown.
-*   **Log buffer:** a ring buffer of the last 5,000 log lines in memory, flushed to IndexedDB every 30 s. `Export diagnostics` writes it, with note text and file names replaced by hashes, plus device ID, versions, outbox count, quarantine list and last poll result, to `p2p-diagnostics-<timestamp>.json` in the vault root.
-*   **Quarantine:** batches that fail verification or peer-ID rules are recorded with the reason, not imported, and re-checked after each poll.
+*   **Backup status:** `lastConfirmedUploadAt` and `outbox.count` → status bar `"Backed up 40 s ago"` / `"3 changes not backed up"`. A persistent warning appears when the oldest outbox entry is more than 10 minutes old while online.
+*   **Bucket errors & invalid batches:** each failed request or signature-verification failure produces a notice with the operation/reason and HTTP status, rate-limited to one per minute per kind, and is recorded in the diagnostics log buffer. Invalid batches are skipped (persistent Quarantine returns in R2 with the member list).
+*   **"Check bucket" command:** tests list, get, and `vault.json` read; reports conditional-put support (from cached lazy state), versioning, and lifecycle settings where the provider exposes them (B2 does) as pass/fail/unknown without writing probe objects.
+*   **Log buffer:** a ring buffer of the last 5,000 log lines in memory, flushed to IndexedDB (`logs`) every 30 s. `"Export diagnostics"` writes it, with any `path`, `name`, or `text` field (recursively) replaced by an 8-hex-character sha256 prefix, plus device ID, versions, outbox count, and last poll result, to `p2p-diagnostics-<timestamp>.json` in the vault root.
 
 ### 11. Core boundary (G9)
 
-*   `src/core/**` must not import `obsidian`, `svelte`, `src/adapters/**`, `src/ui/**` or `src/settings.ts`. Enforced by an ESLint `no-restricted-imports` rule (the repo has no ESLint config today) and a CI step.
-*   A Node smoke test imports the core entry point in plain Node (no `obsidian` mock) and runs one sync round between two in-memory devices.
-*   Platform needs are injected through interfaces: `ObjectStore`, `LocalStore` (IndexedDB wrapper), `Clock`, `Random`, `DiskPort` (read/write/list/stat/hash), `Logger`.
+*   `src/core/**` must not import `obsidian`, `svelte`, `src/adapters/**`, `src/ui/**`, `src/utils/logger.ts`, or `src/settings*.ts`. Enforced by an ESLint `no-restricted-imports` rule and a CI step.
+*   A Node smoke test imports `src/core/index.ts` in plain Node (no `obsidian` mock) and verifies core execution without Obsidian types or runtime.
+*   Platform needs are injected through interfaces in `src/core/ports.ts`: `ObjectStore`, `LocalStore`, `DiskPort`, `SecureStore`, `PlatformEnv`, `EditorPort`, `Clock`, `Random`, `Logger`.
 
 ### 12. Simulation harness (M0)
 
-`tests/sim/` runs N simulated devices, each with its own core instance, an in-memory `LocalStore` and a `DiskPort` backed by a Map, all sharing one in-memory `ObjectStore`. A seeded scheduler injects faults: dropped requests, reordered and duplicated list results, delayed visibility of new objects, crashes between outbox write and upload, and crashes between snapshot upload and manifest write. Exit check: after quiescence, every device's view and every fetched note have identical content hashes, there are no files matching `(Conflict`, and no text typed by any device is missing. Property tests (fast-check) generate random sequences of creates, edits, renames, deletes, external disk edits, fetches and `Free up space`.
+`tests/sim/` runs N simulated devices, each with its own core instance, an in-memory `LocalStore`, and a `DiskPort` backed by a Map, all sharing one in-memory `ObjectStore`. A seeded scheduler injects faults: dropped requests, reordered and duplicated list results, delayed visibility of new objects, crashes between outbox write and upload, and crashes between snapshot upload and manifest write. Exit check: after quiescence, every device's view and every fetched note have identical content hashes, there are no files matching `(Conflict`, and no text typed by any device is missing. Property tests (`fast-check`) generate random sequences of creates, edits, renames, deletes, external disk edits, fetches, and `Free up space`.
 
-### 13. What R1 removes, keeps unwired, or keeps
+### 13. What R1 removes, archives, or keeps
 
 | Category | Files | Reason |
 |---|---|---|
-| **Deleted** | `conflict-resolver.ts`, `leader-election.service.ts`, `sync-orchestrator.ts`, `s3-sync.service.ts`, `s3-fallback.service.ts`, `mailbox-sync-orchestrator.ts`, `firebase-sync.service.ts`, `upstash-redis-sync.service.ts`, `redis-transport.ts`, `config-sharing.service.ts`, `security.ts`, `mailbox-backend.interface.ts` | Replaced by the new model, or depend on `secretKey` and the old protocol. Git keeps the history. |
-| **Archived** (moved to `archive/live-layer/` at the repo root, outside `src/`, so neither `tsc` nor esbuild sees them) | Trystero adapters, `trystero-local-strategy.ts`, `local-server.service.ts`, `local-network-host-election.service.ts`, `lan-discovery.service.ts`, `webrtc.service.ts`, `mqtt.service.ts`, `mqtt-patched.ts`, `network-manager.service.ts`, `file-transfer.service.ts`, `chunk-engine.service.ts`, `asset-prober.service.ts`, `presence.service.ts`, `cursor-extension.ts` | Needed again in R3 (M8) as reference code. They import modules R1 deletes (`sync-orchestrator.ts`, `s3-sync.service.ts`, `settings.ts` fields), so keeping them compiling would mean keeping the old protocol alive. R3 restores what it reuses. MQTT stays archived after R3 (decision 4). |
-| **Rewritten** | `loro-core.ts`, `doc-repository.service.ts`, `vault-reconciler.service.ts` → disk bridge, `loro-identity-manager.ts` → device identity, `tree-index.service.ts` → tree view, `indexed-db.provider.ts` (new stores), `bootstrapper.ts`, `main.ts`, settings | New model and boundary. |
-| **Kept** | History view and collator (with the `ui/loroStore` type moved into core), `logger.ts` (gains the buffer), `obsidian-http-handler.ts` (used by the S3 adapter), `vault-filter.ts` | Still valid. |
+| **Deleted (M2)** | `conflict-resolver.ts`, `leader-election.service.ts`, `sync-orchestrator.ts`, `s3-sync.service.ts`, `s3-fallback.service.ts`, `mailbox-sync-orchestrator.ts`, `firebase-sync.service.ts`, `upstash-redis-sync.service.ts`, `redis-transport.ts`, `config-sharing.service.ts`, `security.ts`, `mailbox-backend.interface.ts`, `src/utils/lru-cache.ts`, `SyncTab.svelte`, `HistoryTab.svelte` | Replaced by the new model, depend on `secretKey`/old protocol, violate core boundary (`lru-cache.ts`), or are unused placeholders (`SyncTab`/`HistoryTab`). Git keeps the history. |
+| **Archived (M2)** (moved to `archive/live-layer/` at the repo root, outside `src/`, so neither `tsc` nor esbuild sees them) | Trystero adapters, `trystero-local-strategy.ts`, `local-server.service.ts`, `local-network-host-election.service.ts`, `lan-discovery.service.ts`, `webrtc.service.ts`, `mqtt.service.ts`, `mqtt-patched.ts`, `network-manager.service.ts`, `file-transfer.service.ts`, `chunk-engine.service.ts`, `asset-prober.service.ts`, `presence.service.ts`, `cursor-extension.ts` | Needed again in R3 (M8) as reference code. They import modules R1 deletes, so keeping them compiling would keep the old protocol alive. R3 restores what it reuses; MQTT stays archived permanently. |
+| **Rewritten** | `loro-core.ts`, `doc-repository.service.ts`, `vault-reconciler.service.ts` → `disk-bridge.ts`, `loro-identity-manager.ts` → `device-identity.ts`, `tree-index.service.ts` → `tree-view.ts`, `indexed-db.provider.ts` (5 stores), `bootstrapper.ts`, `main.ts`, `settings.ts` | New model and boundary. |
+| **Kept** | History view and collator (with `HistoryItem` moved into `src/core/history/` and `Logger` port injected), `logger.ts` (gains the buffer), `obsidian-http-handler.ts` (used by the S3 adapter), `vault-filter.ts` | Still valid. |
 
 ## Alternatives Considered
 
-### Alternatives for the whole system (from the brief)
+### Alternatives for the whole system
 
 #### Alternative A: Self-hosted LiveSync on Backblaze B2
 
-*   **Pros**: Ready-made, \$0 with B2, mature.
+*   **Pros**: Ready-made, \$0 with B2, established codebase.
 *   **Cons**: Merges line by line and falls back to manual conflict resolution when edits overlap. Agents only merge while Obsidian runs.
-*   **Reason for Rejection**: Rejected by author: violates G3 (no conflicts shown to anyone).
+*   **Reason for Rejection**: Violates G3 (no conflict files or manual conflict resolution) and G4 (offline disk edits by external tools).
 
-#### Alternative B: Remotely Save, Syncthing or Obsidian Git
+#### Alternative B: Remotely Save, Syncthing, or Obsidian Git
 
-*   **Pros**: \$0, simple, files stay plain.
-*   **Cons**: Newer-file-wins, `.sync-conflict` files, or manual merge conflicts. The Syncthing client on iOS is paid.
-*   **Reason for Rejection**: Rejected by author: conflict files or manual merges violate G3.
+*   **Pros**: \$0 (except Syncthing on iOS), files stay plain markdown on disk.
+*   **Cons**: Newer-file-wins, `.sync-conflict` files, or manual Git merge conflicts. The iOS Syncthing client is paid.
+*   **Reason for Rejection**: Newer-file-wins loses concurrent edits, and conflict files / manual merges violate G3.
 
 #### Alternative C: Relay.md or Peerdraft
 
 *   **Pros**: CRDT-based, merges without conflicts.
 *   **Cons**: Depend on hosted third-party servers.
-*   **Reason for Rejection**: Rejected by author: violates the "no hosted sync server" constraint.
+*   **Reason for Rejection**: Violates the \$0 / no hosted sync server constraint.
 
 #### Alternative D: An always-on hub (a VM, or Cloudflare Durable Objects)
 
-*   **Pros**: One place that is always online. Simplest consistency model. Seconds-level sync without NAT traversal.
+*   **Pros**: Single online authority; avoids NAT traversal and gives seconds-level sync.
 *   **Cons**: Costs money or depends on a hosted service.
-*   **Reason for Rejection**: Rejected by author: violates the \$0 / no-server constraint.
+*   **Reason for Rejection**: Violates the \$0 / no hosted sync server constraint.
 
 #### Alternative E: Peer-to-peer first, bucket only when peers are offline
 
-*   **Pros**: Fewer bucket requests.
-*   **Cons**: Edits made during P2P sessions never reach the bucket, so G1 fails. Switching modes adds "is that device online?" edge cases.
-*   **Reason for Rejection**: Rejected by author: breaks G1. R1 goes further and uses only the bucket. R3 adds the live layer carrying the same bytes, so no mode switch is ever needed.
+*   **Pros**: Fewer bucket requests during live sessions.
+*   **Cons**: Edits made during P2P sessions do not reach the bucket until a mode switch, breaking G1 and adding online-detection edge cases.
+*   **Reason for Rejection**: Breaks G1 (durable backup without a leader). R1 uses only the bucket; R3 adds the live layer carrying the same batch bytes without any mode switch.
 
 #### Alternative F: Poll the bucket every few seconds
 
-*   **Pros**: Faster sync with no live layer.
-*   **Cons**: About 10,000 list requests per device per day at a 3 s interval. That exceeds the old B2 daily cap, and the R2 Class A budget when there are several devices.
-*   **Reason for Rejection**: Rejected by author: breaks free-tier request limits. R1 accepts about 2 minutes, and R3 adds seconds-level sync through the live layer and the doorbell.
+*   **Pros**: Lower latency without a live layer.
+*   **Cons**: About 10,000 list requests per device per day at a 3 s interval, exceeding Backblaze B2's 2,500/day account-wide Class C free cap and Cloudflare R2's Class A free budget across multiple devices.
+*   **Reason for Rejection**: Exceeds free-tier S3 request limits. R1 accepts ≤ 130 s end-to-end latency, and R3 adds seconds-level sync via the live layer and doorbell.
 
 #### Alternative G: One shared snapshot overwritten by an elected leader (today's design)
 
-*   **Pros**: One object, so catch-up is simple.
-*   **Cons**: Two leaders overwrite each other. Nothing is backed up while no leader is online. Leader election mixes transport IDs with Loro IDs (`leader-election.service.ts:78-99`).
-*   **Reason for Rejection**: Rejected by author: leads to data loss and breaks G1.
+*   **Pros**: Single object to fetch on catch-up.
+*   **Cons**: Split-brain leaders overwrite each other; nothing is backed up while no leader is online; leader election mixes transport IDs with Loro IDs ([leader-election.service.ts](../../src/core/engine/leader-election.service.ts#L78-L99)).
+*   **Reason for Rejection**: Causes data loss under split-brain and violates G1.
 
 #### Alternative H: MLS group encryption (OpenMLS)
 
-*   **Pros**: A standard for group key management.
-*   **Cons**: Built for large groups with frequent membership changes. Heavy for fewer than 20 members.
-*   **Reason for Rejection**: Rejected by author: disproportionate. Out of R1 scope anyway (no encryption in R1).
+*   **Pros**: Standard group key management protocol with forward secrecy.
+*   **Cons**: Adds large WASM/state-machine complexity designed for large dynamic groups rather than < 20 members; encryption is out of scope for R1.
+*   **Reason for Rejection**: Out of R1 scope (encryption is Phase 2) and excessive protocol overhead for small personal/family groups.
 
 #### Alternative I: A plain synced folder (iCloud Drive, Google Drive, Dropbox, Syncthing) or a free Git repo as the durable layer
 
-*   **Pros**: \$0 with no S3 setup. Many users already have one of these.
-*   **Cons**: Behaviour differs per provider: sync delay, how conflicts on the provider's side are handled, and file-count limits. Plugins can't reliably reach these folders from mobile WebViews.
-*   **Reason for Rejection**: Not selected for R1 (raised by reviewers and left open in the brief). The `ObjectStore` interface (§11) keeps this possible later.
+*   **Pros**: \$0 with no S3 setup; many users already have one.
+*   **Cons**: Sync delay, conflict handling, and file-count limits vary by provider; Obsidian mobile WebViews cannot reliably reach arbitrary synced folders.
+*   **Reason for Rejection**: Unreliable mobile WebView access and inconsistent provider semantics. The `ObjectStore` interface (§11) keeps this pluggable later.
 
 #### Alternative J: Encrypted Nostr events as a short-term mailbox
 
 *   **Pros**: Free, needs no bucket.
-*   **Cons**: Relays don't guarantee how long they keep events. Needs encryption, which is phase 2.
-*   **Reason for Rejection**: Not selected (left open in the brief). Nostr is used only for signaling and the doorbell in R3.
+*   **Cons**: Public relays give no retention guarantee; requires Phase 2 encryption.
+*   **Reason for Rejection**: No durability guarantee for G1/G5. Nostr is reserved for R3 signaling and the doorbell.
 
 ### Alternatives for R1-specific decisions
 
 #### Alternative K: Download the whole vault when a device is linked (instead of D2)
 
-*   **Pros**: Every device holds the complete vault on disk, so search, backlinks, Dataview and agents work everywhere. No placeholders, no fetch path.
-*   **Cons**: Slow over mobile data for large vaults, and uses phone storage. Each new device downloads the whole vault from B2.
-*   **Reason for Rejection**: Rejected by author: on-demand content chosen to keep linking fast and phone storage small.
+*   **Pros**: Every device holds the complete vault on disk, so search, backlinks, Dataview, and agents work everywhere; no placeholders or fetch path.
+*   **Cons**: Slow initial link over mobile data for large vaults, consumes phone storage, and burns B2 download bandwidth on every fresh link.
+*   **Reason for Rejection**: Violates G6's fast-linking and bounded mobile storage goals; users who want a full local copy can enable `Keep full copy` (D5).
 
-#### Alternative L: Download notes right away and attachments in the background (instead of D2)
+#### Alternative L: Download notes right away and attachments lazily (instead of D2)
 
-*   **Pros**: Search and links work at once. Large binaries download lazily.
-*   **Cons**: A download queue and a pending state for attachments.
-*   **Reason for Rejection**: Rejected by author in favour of full on-demand content.
+*   **Pros**: Search and links work immediately while large binaries stay on demand.
+*   **Cons**: Still downloads thousands of individual per-note snapshot objects at link time (until snapshot packing lands) and loads every note into mobile storage.
+*   **Reason for Rejection**: Unpacked per-note downloads fail the < 10 s link target (G6) on mobile without pulling snapshot packing into R1.
 
 #### Alternative M: A minimal signed device log in R1 (instead of D3)
 
-*   **Pros**: Leaked bucket credentials alone couldn't inject edits. Loro peer IDs would be tied to device keys from R1. M4 would extend this format.
-*   **Cons**: Pulls the log code, its tests, and rollback/deletion handling from R2 into R1.
-*   **Reason for Rejection**: Rejected by author: R1 isn't expected to ship to production before R2, so the extra security brings no production benefit. Self-proving IDs are kept by M4, so nothing is thrown away.
+*   **Pros**: Leaked bucket credentials alone could not inject edits; Loro peer IDs would be bound to authorized devices in R1.
+*   **Cons**: Pulls member-log verification, rollback handling, and quarantine UI from R2 (M4) into R1.
+*   **Reason for Rejection**: R1 is an internal development milestone not published to users before R2, so pulling M4 security machinery forward delays M0–M3 without production benefit. Self-proving device IDs and deterministic `mainPeer` are retained by M4.
 
 #### Alternative N: Trusted keys carried in the link QR (instead of D3)
 
-*   **Pros**: Trust starts from a physical scan, and no shared log file is needed.
-*   **Cons**: Needs a merge rule for key lists published by different devices. Devices linked from different parents trust each other late.
-*   **Reason for Rejection**: Rejected by author: the work would be thrown away once the M4 member log arrives.
+*   **Pros**: Trust starts from a physical scan with no shared log file.
+*   **Cons**: Needs a merge rule for key lists published by different devices; devices linked from different parents trust each other late.
+*   **Reason for Rejection**: Throwaway mechanism that would be replaced immediately by the M4 member log in R2.
 
-#### Alternative O: No file on disk until it's downloaded (instead of D4)
+#### Alternative O: No file on disk until it is downloaded (instead of D4)
 
-*   **Pros**: Everything on disk is real content. The disk bridge and agents need no special cases.
-*   **Cons**: Wiki links look unresolved, and clicking one creates an empty note, so the plugin would have to intercept that. When interception misses, a renamed note can end up with a " (2)" duplicate.
-*   **Reason for Rejection**: Rejected by author in favour of placeholder files.
+*   **Pros**: Everything on disk is real content; disk bridge and external tools need no placeholder checks.
+*   **Cons**: Wiki links appear unresolved in Obsidian and clicking one creates an empty note, requiring fragile create-interception hooks that can produce duplicate notes when missed.
+*   **Reason for Rejection**: Create-interception is fragile across Obsidian mobile/desktop lifecycles and risks creating accidental duplicates, whereas deterministic placeholder files preserve the link graph with a single mechanism.
 
 #### Alternative P: Placeholders for notes only, nothing on disk for attachments (instead of D4)
 
-*   **Pros**: Keeps the link graph without fake binary files.
-*   **Cons**: Needs both placeholder detection and create-interception.
-*   **Reason for Rejection**: Rejected by author: two mechanisms for one problem.
+*   **Pros**: Keeps the markdown link graph without zero-byte binary files.
+*   **Cons**: Requires both placeholder handling for notes and create-interception for missing attachments.
+*   **Reason for Rejection**: Doubles mechanism complexity for one problem.
 
 #### Alternative Q: `Keep full copy` on by default on desktop (instead of D5)
 
-*   **Pros**: Desktops become complete vaults by default, so agents and search work there without setup.
-*   **Cons**: Every new desktop downloads the whole vault.
-*   **Reason for Rejection**: Rejected by author: off everywhere by default. Users who run agents turn it on. The trade-off is that agents on a newly linked desktop see placeholders until someone does.
+*   **Pros**: Desktops become complete vaults by default, so agents and search work without extra setup.
+*   **Cons**: Every newly linked desktop immediately downloads the entire vault, creating platform-divergent default behaviour.
+*   **Reason for Rejection**: Keeps default behaviour uniform across platforms and avoids surprise bulk downloads on new desktops; users running local agents enable `Keep full copy` in settings.
 
 #### Alternative R: Automatic eviction of files not opened for N days (instead of D6)
 
 *   **Pros**: Phone storage stays bounded with no user action.
-*   **Cons**: Needs a timer and a last-opened record. Turns files the user expected to have offline back into placeholders.
-*   **Reason for Rejection**: Rejected by author: manual `Free up space` only.
+*   **Cons**: Requires last-opened tracking and a background eviction timer, and silently removes offline access to files the user expects to remain readable.
+*   **Reason for Rejection**: Silent eviction breaks offline predictability on phones; manual `Free up space` keeps offline availability explicit and avoids eviction state.
 
-#### Alternative S: Keep incoming updates for unfetched notes locally (instead of D7)
+#### Alternative S: Keep incoming update payloads for unfetched notes locally (instead of D7)
 
-*   **Pros**: Opening a note needs one snapshot download. No batches are downloaded again.
-*   **Cons**: Phone storage grows with edits to notes it hasn't downloaded, until a newer snapshot covers them.
-*   **Reason for Rejection**: Rejected by author: no local storage for unfetched notes. The cost is more downloads when a note with a long update tail is opened.
+*   **Pros**: Opening a note requires only one snapshot download with no batch re-downloads.
+*   **Cons**: Phone IndexedDB storage grows with every edit to unfetched notes until compaction catches up.
+*   **Reason for Rejection**: Violates bounded mobile storage for unfetched notes. Persisting only the tiny `docBatches` inverted index (D7) avoids blind batch re-downloads without storing unfetched payloads.
 
 #### Alternative T: One bucket folder per note for updates (instead of D7)
 
 *   **Pros**: A device downloads only updates for notes it holds.
-*   **Cons**: One upload per changed note per push, and one listing per held note per poll. That breaks the request budget.
-*   **Reason for Rejection**: Rejected by author: request cost, and it changes the brief's layout.
+*   **Cons**: One upload per changed note per push and one `ListObjectsV2` per held note per poll, blowing past B2 free-tier request caps.
+*   **Reason for Rejection**: Breaks S3 free-tier request budgets and diverges from the brief's bucket layout.
 
 #### Alternative U: Store base text for the 3-way merge instead of a frontier
 
 *   **Pros**: The base is readable without Loro.
-*   **Cons**: Stores a second copy of every note's text locally. The frontier already lets Loro rebuild the base text with `forkAt`.
-*   **Reason for Rejection**: Rejected during drafting (part of the Technical Plan the author approved): it duplicates data the CRDT already holds.
+*   **Cons**: Duplicates every fetched note's full text in IndexedDB even though Loro's `forkAt(base.frontier)` already reconstructs the exact base state.
+*   **Reason for Rejection**: Doubles local IndexedDB storage for data the CRDT already holds.
 
 #### Alternative V: Apply a disk edit as `text.update(diskText)` against the current head (today's behaviour)
 
-*   **Pros**: Simple. No fork, no extra peer ID.
-*   **Cons**: Deletes remote changes imported after the file was last written. This is today's silent data loss (`vault-reconciler.service.ts:694-712`).
-*   **Reason for Rejection**: Rejected during drafting (part of the Technical Plan the author approved): it violates G4. R1 still uses it when the note's frontier equals the stored base frontier, because then there are no remote changes to lose.
+*   **Pros**: No fork and no bridge peer ID.
+*   **Cons**: Deletes remote changes imported after the file was last written ([vault-reconciler.service.ts](../../src/core/reconciler/vault-reconciler.service.ts#L694-L712)).
+*   **Reason for Rejection**: Causes silent data loss and violates G4. R1 uses direct `update(diskText)` only when the note's current frontier equals `base.frontier`.
 
 ## Non-Functional Requirements
 
 *   **Security & Privacy.**
-    *   Bucket contents, including the mirror, are plaintext in R1. Anyone with bucket credentials can read the vault and, under D3, add edits through a new device ID. Acceptable only because R1 isn't released to production before R2.
-    *   The link QR carries bucket credentials in plaintext. The modal warns: "Anyone who sees this code can read and change your vault."
+    *   Bucket contents, including `mirror/`, are plaintext in R1. Anyone with bucket credentials can read the vault and, under D3, add edits through a new device ID. This is accepted strictly because R1 is an internal development milestone and will not be published to users until R2's signed member list ships.
+    *   The link QR carries bucket credentials in plaintext. The modal warns: `"Anyone who sees this code can read and change your vault."`
     *   Device private keys live in `app.saveLocalStorage`, never in the vault folder or `data.json`.
-    *   Diagnostics exports replace note text and file names with hashes.
+    *   Diagnostics exports replace note text and file names with 8-hex-character sha256 prefixes.
 *   **Performance & Latency.**
-    *   Edit → bucket ≤ 70 s while typing, about 10 s after the last edit. Remote edit visible ≤ about 130 s (G1, G2).
-    *   Fresh device to visible file tree: 1 list + 1 manifest per device + 1 vault snapshot + the vault tail. Target < 10 s for a 2,000-note vault on Wi-Fi.
-    *   Opening an unfetched note: 1 snapshot download plus the batches after its covered vector. Each batch downloaded at most once per session (in-memory cache).
-    *   Request budget per device per 8-hour day: ≤ 480 writes, about 500 + 480 × (devices) lists, downloads ≤ other devices' writes plus re-downloads for opened notes. Within B2 limits for 2–3 devices.
-    *   Signing and verification use Ed25519 (about 1 ms on a phone), once per batch.
-*   **Storage growth.** No deletion in R1, so the bucket grows by about 100 batches per device per day (a few KB each) plus snapshots for changed notes at each compaction. Roughly tens of MB per device per 6 months, well under B2's 10 GB free tier.
-*   **Rollout & Rollback.** No existing users (decision 12). R1 ships behind no flag; it replaces the old engine. Rollback = install the previous plugin version with a new bucket prefix. R1 writes only under `<vaultId>/`, so old layouts are never touched. Format headers let R2 read R1 data.
+    *   Edit → bucket: ≤ 70 s while typing, ~10 s after the last edit (G1).
+    *   End-to-end phone ↔ desktop sync: ≤ 130 s (about 2 minutes) at 60 s poll (G2, D12).
+    *   Fresh device to visible file tree: 1 prefix list + 1 manifest per device + 1 vault snapshot + the vault tail. Target < 10 s for a 2,000-note vault on Wi-Fi.
+    *   Opening an unfetched note: 1 snapshot download plus only the batches touching `docId` (via the local `docBatches` inverted index; or batches past `covered[deviceId] ?? 0` for unindexed/new devices).
+    *   **Account-wide B2 request budget (8-hour active day, B2 free Class C cap = 2,500/day account-wide):**
+        *   Each device runs prefix discovery ~32 times/day (every 15 min + launch/resume) and lists only the other `D - 1` devices on each poll tick (never its own prefix).
+        *   2 devices @ 60 s poll: `2 × (32 + 480 × 1) = 1,024` Class C calls/day (< 2,500).
+        *   3 devices @ 90 s poll: `3 × (32 + 320 × 2) = 2,016` Class C calls/day (< 2,500).
+        *   Writes: ≤ 480 Class A `PUT`s per device per 8-hour day (B2 Class A is free).
+    *   Ed25519 signing and verification are estimated at ~1 ms per batch on mobile WebViews (once per batch).
+*   **Storage growth.** No deletion in R1, so the bucket grows by ~100 batches per device per day (a few KB each) plus snapshots for changed notes at each compaction: roughly 20–90 MB per device per 6 months, compared to B2's 10 GB free tier.
+*   **Rollout & Rollback.** No existing users. R1 replaces the old engine on the development branch behind no feature flag and is not published to users until R2 completes. Rollback = install the previous plugin version with a new bucket prefix. R1 writes only under `<vaultId>/`, so old layouts are never touched. Format headers let R2 read R1 data.
+
+## Risks & Mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| **iOS IndexedDB eviction** | iOS may clear `LocalStore` while vault files and `app.saveLocalStorage` keys remain on disk, losing `bases`, `outbox`, and poll cursors. | On launch, if `LocalStore('meta')` is empty while files exist on disk, list own prefix for `nextSeq`, run catch-up, recognize note placeholders by `p2p-sync: placeholder` frontmatter, and treat non-placeholder files on disk with no base as local content to merge/preserve rather than overwrite. |
+| **Mobile WebView WASM RAM limits** | Loading many Loro docs during `Keep full copy` or compaction can crash mobile Obsidian. | Keep `maxLruNoteDocs` bounded (default 20 on mobile, 50 on desktop) using an O(1) `Map`-based LRU in `note-store.ts`, and compact docs sequentially one at a time, evicting each doc after snapshot export. |
+| **Active-editor race during on-demand fetch** | Opening an unfetched note loads the placeholder into the editor before the async fetch finishes. | Single-flight `fetch(docId)` + `vault.process` for open markdown files; write fetched content only if disk bytes still match the placeholder hash (never clobbering user edits). |
+| **External moves of unfetched zero-byte attachments** | Moving a folder containing ≥ 2 zero-byte attachment placeholders outside Obsidian causes A5 hash matching to see duplicate empty-file hashes and treat them as delete + create. | Known R1 limit: move unfetched attachments inside Obsidian (which fires a vault rename event) or enable `Keep full copy` on devices where external tools reorganize attachments. |
+| **Leaked bucket credentials under D3** | Without a member list in R1, anyone with bucket credentials can mint a new `deviceId` and upload signed batches. | R1 is an internal development milestone not released to users before R2's signed member list (M4). Link QR displays an explicit plaintext warning. |
+| **Concurrent `mirror/` overwrite race** | Two devices compacting at the same time can overwrite `mirror/<diskPath>` or `mirror/_index.json` out of order. | Accepted eventual-consistency trade-off for the human-readable projection; the canonical CRDT state in `updates/` and `snapshots/` is create-only and unaffected, and the next compaction refreshes `mirror/`. |
 
 --------------------------------------------------------------------------------
 
-### Additional Resources
+## Additional Resources
 
-*   [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md): frozen brief; Key Decisions, A1–A5, E2, G′, R, build plan.
+*   [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md): frozen concepts brief; Key Decisions, A1–A5, build plan.
 *   [serverless-sync-design.md](serverless-sync-design.md): frozen high-level design; request budget, bucket layout, catch-up, history.
-*   [2026-12-12_DRIFT_REPORT.md](../../2026-12-12_DRIFT_REPORT.md) and the per-directory `README.md` contracts from the EGM bootstrap.
-*   Loro API (`node_modules/loro-crdt/nodejs/loro_wasm.d.ts`, checked during drafting on 1.10.8; the target is 1.21.1): `subscribeLocalUpdates`, `forkAt`, `setNextCommitMessage`, `export({ mode: 'updates-in-range' | 'snapshot' })`, `importBatch`.
+*   [2026-12-12_DRIFT_REPORT.md](../../2026-12-12_DRIFT_REPORT.md) and the per-directory `README.md` contracts.
+*   Loro API (`node_modules/loro-crdt/nodejs/loro_wasm.d.ts`, checked during drafting on 1.10.8; target is 1.21.1): `subscribeLocalUpdates`, `forkAt`, `setNextCommitMessage`, `export({ mode: 'updates-in-range' | 'snapshot' })`, `importBatch`.
 
-### Future Improvements
+## Future Improvements
 
-*   **Snapshot packing.** Pack many small per-doc snapshots into a few large objects to cut per-note requests for `Keep full copy` devices (brief item 9).
-*   **Batch tables of contents.** Write a small per-batch index (doc IDs only) next to each batch, so opening an unfetched note downloads only batches that touch it (reduces the D7 cost).
+*   **Snapshot packing.** Pack many small per-doc snapshots into a few large bundle objects to cut per-note requests for `Keep full copy` devices.
+*   **Bucket-side batch tables of contents.** Write a small per-batch index (doc IDs only) next to each batch, so even a brand-new device that has not polled yet downloads only batches touching an opened note.
 *   **Background pre-fetch** of recently changed notes for offline use.
 *   **Plain-folder durable layer** behind `ObjectStore` (Alternative I).
 
@@ -553,367 +547,380 @@ IndexedDB store `outbox`: `{ id, docId, bytes, createdAt }`. Each `subscribeLoca
 
 ## Detailed Implementation Plan
 
-Work is ordered by milestone. Each milestone ends green on `npm run build`, `npm run lint`, `npm test`, and its exit test. **Nothing in R1 deletes bucket objects.** Paths are relative to the repo root.
+Work is ordered by milestone. Each milestone passes `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke`, and its exit test. **Nothing in R1 deletes bucket objects.** Paths are relative to the repo root.
 
 ### M0 — Foundations
 
 #### 1. `package.json` (Modify)
 
 *   **Type / Scope**: Build configuration.
-*   **Proposed Changes**: Upgrade `loro-crdt` from `^1.4.3` (1.10.8 installed today) to `^1.21.1`, the latest release on npm as of 2026-12-16, and regenerate `package-lock.json`. All of R1 is built on this version, so it is the first change in M0: the envelope header records `loroVersion`, the harness pins behaviour, and the Loro WASM cache in CI is keyed by the WASM hash, so it refreshes on its own. Before relying on `subscribeLocalUpdates`, `forkAt`, `setNextCommitMessage`, `export({ mode: 'snapshot' | 'updates-in-range' })` and `importBatch`, check their signatures against the upgraded `loro_wasm.d.ts`. The existing test suite must pass on the new version before any old code is deleted. Add dependencies `@noble/curves` (Ed25519) and `@noble/hashes` (sha256 in Node and WebView without `crypto.subtle` async). Add dev dependency `fast-check` (property tests). Remove `mqtt`, `trystero`, `@trystero-p2p/firebase`, `ws`, `@types/ws` (only used by archived or deleted code). Add script `"lint:core": "eslint src/core --max-warnings 0"` and change `"lint"` to `eslint "src/**/*.ts"`. Add `"test:smoke": "node scripts/core-smoke.mjs"`.
+*   **Proposed Changes**:
+    *   Upgrade `loro-crdt` from `^1.4.3` (1.10.8 installed today) to `^1.21.1` and regenerate `package-lock.json`. Before relying on `subscribeLocalUpdates`, `forkAt`, `setNextCommitMessage`, `export({ mode: 'snapshot' | 'updates-in-range' })`, and `importBatch`, verify their signatures against the upgraded `loro_wasm.d.ts`. The existing test suite must pass on the new version before any old code is deleted.
+    *   Upgrade `@typescript-eslint/parser` and `@typescript-eslint/eslint-plugin` from `5.29.0` to `^8.x` (compatible with `typescript@^5.9.3` and `eslint@^8.57.1`).
+    *   Add dependencies `@noble/curves` (imported via `@noble/curves/ed25519` subpath for tree-shaking) and `@noble/hashes` (sha256 in Node and WebView without async `crypto.subtle`). Add dev dependency `fast-check`.
+    *   Add script `"lint:core": "eslint src/core --max-warnings 0"`, update `"lint"` to `eslint "src/**/*.ts"`, and add `"test:smoke": "node scripts/core-smoke.mjs"`.
+    *   **Do not remove** `mqtt`, `trystero`, `@trystero-p2p/firebase`, `ws`, `@types/ws`, or `@codemirror/{state,view}` in M0; those are removed in M2 alongside the Removals table so M0–M1 builds and legacy tests stay green.
 
-#### 2. `.eslintrc.cjs` (Create)
+#### 2. `esbuild.config.mjs` (Modify — M0 verify, M2 cleanup)
 
-*   **Type / Scope**: Lint configuration (the repo has none today, so `npm run lint` uses defaults).
-*   **Proposed Changes**: `@typescript-eslint` parser and recommended rules. An override for `src/core/**` with `no-restricted-imports` banning `obsidian`, `svelte`, `svelte/*`, `**/adapters/**`, `**/ui/**`, `**/settings`, `**/settings-types`, `**/main`. Ignore `archive/**`.
+*   **Type / Scope**: Bundler configuration.
+*   **Proposed Changes**: In M0, verify and update `loroOptimizedBase64Plugin` (literal substring patches against `node_modules/loro-crdt/base64/index.js`) so `npm run build` cleanly bundles `loro-crdt@^1.21.1`. In M2, remove `aliasPlugin` and its dead `ws`, `trystero`, and `src/mqtt-patched.ts` aliases.
 
-#### 3. `.github/workflows/ci.yml` (Modify)
+#### 3. `.eslintrc.cjs` (Create)
+
+*   **Type / Scope**: Lint configuration (the repo has none today).
+*   **Proposed Changes**: `@typescript-eslint` parser and recommended rules. Ignore `archive/**`. In M0–M1, ignore legacy `src/core/{engine,interfaces,reconciler}/**` and apply `no-restricted-imports` (banning `obsidian`, `svelte`, `svelte/*`, `**/adapters/**`, `**/ui/**`, `**/utils/logger`, `**/settings`, `**/settings-types`, `**/main`) to the new R1 core paths (`src/core/{ports.ts,index.ts,sync-core.ts,model/**,bridge/**,sync/**,history/**,testing/**}`). In M2 (after legacy core directories are removed), widen the override to `src/core/**`.
+
+#### 4. `.github/workflows/ci.yml` (Modify)
 
 *   **Type / Scope**: CI.
 *   **Proposed Changes**: Run on pushes and PRs to `main` and `develop-rearch`. Steps after install: `npm run lint`, `npm run build`, `npm test`, `npm run test:smoke`.
 
-#### 4. `jest.config.js` (Modify)
+#### 5. `jest.config.js` (Modify)
 
 *   **Type / Scope**: Test configuration.
-*   **Proposed Changes**: Raise `testTimeout` to 20000 (simulation runs). Add `testPathIgnorePatterns: ['/archive/']`. Keep the `obsidian` mock mapping for adapter tests only.
+*   **Proposed Changes**: Raise `testTimeout` to `20000` (simulation runs). Add `testPathIgnorePatterns: ['/archive/']`. Update `transformIgnorePatterns` to transform ESM packages `@noble/*` alongside `@trystero-p2p|trystero` (drop trystero in M2). Keep `moduleNameMapper` for `obsidian` in Jest; core isolation without `obsidian` is enforced by `.eslintrc.cjs` and `npm run test:smoke`.
 
-#### 5. `src/core/ports.ts` (Create)
+#### 6. `src/core/ports.ts` (Create)
 
-*   **Type / Scope**: Core interfaces.
-*   **Proposed Changes**: The only way core touches the platform.
+*   **Type / Scope**: Core interfaces (the only way `src/core` touches platform APIs).
+*   **Proposed Changes**: Define complete, valid TypeScript port interfaces:
 
     ```ts
-    interface ObjectStore {
+    export type StoreName = 'notes' | 'bases' | 'outbox' | 'meta' | 'logs';
+
+    export class ObjectStoreError extends Error {
+      constructor(
+        public readonly op: 'put' | 'get' | 'list' | 'head' | 'meta',
+        public readonly status: number | undefined,
+        message: string,
+      ) { super(message); }
+    }
+
+    export interface BucketMetadata {
+      versioning: 'enabled' | 'suspended' | 'disabled' | 'unknown';
+      lifecycle: 'configured' | 'none' | 'unknown';
+    }
+
+    export interface ObjectStore {
       put(key: string, body: Uint8Array, opts?: { ifNoneMatch?: boolean }): Promise<'created' | 'exists'>;
       get(key: string): Promise<Uint8Array | null>;
       list(prefix: string, opts?: { startAfter?: string; delimiter?: string; max?: number }):
         Promise<{ keys: string[]; prefixes: string[]; truncated: boolean }>;
       head(key: string): Promise<boolean>;
-      capabilities(): Promise<{ conditionalPut: boolean }>;
+      getBucketMetadata(): Promise<BucketMetadata>;
     }
-    interface LocalStore { get<T>(store: StoreName, key: string): Promise<T | undefined>;
-      put<T>(store: StoreName, key: string, v: T): Promise<void>; delete(store: StoreName, key: string): Promise<void>;
-      keys(store: StoreName): Promise<string[]>; }
-    type StoreName = 'notes' | 'vault' | 'bases' | 'outbox' | 'fetched' | 'uploaded' | 'cursors' | 'quarantine' | 'logs' | 'blobs';
-    interface DiskPort { read(path): Promise<Uint8Array | null>; write(path, bytes): Promise<void>;
-      remove(path): Promise<void>; rename(from, to): Promise<void>; list(): Promise<{ path; mtime; size }[]>; }
-    interface Clock { now(): number; setTimeout(fn, ms): unknown; clearTimeout(h): void; }
-    interface Random { bytes(n: number): Uint8Array; }
-    interface Logger { debug/info/warn/error(msg: string, data?: object): void; }
+
+    export interface LocalStore {
+      get<T>(store: StoreName, key: string): Promise<T | undefined>;
+      put<T>(store: StoreName, key: string, value: T): Promise<void>;
+      delete(store: StoreName, key: string): Promise<void>;
+      deleteMany(store: StoreName, keys: string[]): Promise<void>;
+      keys(store: StoreName): Promise<string[]>;
+      entries<T>(store: StoreName): Promise<Array<[string, T]>>;
+    }
+
+    export interface DiskPort {
+      read(path: string): Promise<Uint8Array | null>;
+      write(path: string, bytes: Uint8Array): Promise<void>;
+      remove(path: string): Promise<void>;
+      rename(from: string, to: string): Promise<void>;
+      mkdir(path: string): Promise<void>;
+      stat(path: string): Promise<{ mtime: number; size: number } | null>;
+      list(): Promise<Array<{ path: string; mtime: number; size: number }>>;
+    }
+
+    export interface SecureStore {
+      get(key: string): string | null;
+      set(key: string, value: string): void;
+    }
+
+    export interface PlatformEnv {
+      isOnline(): boolean;
+      isWifiOrDesktop(): boolean;
+    }
+
+    export interface EditorPort {
+      ignoreNext(path: string): void;
+      isEditorOpen(path: string): boolean;
+    }
+
+    export interface Clock {
+      now(): number;
+      setTimeout(fn: () => void, ms: number): unknown;
+      clearTimeout(handle: unknown): void;
+    }
+
+    export interface Random {
+      bytes(n: number): Uint8Array;
+    }
+
+    export interface Logger {
+      debug(msg: string, data?: Record<string, unknown>): void;
+      info(msg: string, data?: Record<string, unknown>): void;
+      warn(msg: string, data?: Record<string, unknown>): void;
+      error(msg: string, data?: Record<string, unknown>): void;
+    }
     ```
 
-    No `delete` on `ObjectStore` in R1, so no code path can delete bucket objects.
+    No `delete` method exists on `ObjectStore` in R1.
 
-#### 6. `src/core/testing/in-memory-object-store.ts` (Create)
+#### 7. `src/core/testing/in-memory-object-store.ts` (Create)
 
-*   **Type / Scope**: Test double inside core (used by the harness and smoke test).
-*   **Proposed Changes**: Map-backed `ObjectStore` with lexicographic `list`, `startAfter`, `delimiter`, `ifNoneMatch`. Fault hooks: `failNext(op, n)`, `delayVisibility(ms)`, `duplicateListResults`, `reorderListResults` (seeded).
+*   **Type / Scope**: Test double inside core.
+*   **Proposed Changes**: Map-backed `ObjectStore` with lexicographic `list`, `startAfter`, `delimiter`, `ifNoneMatch`, and `getBucketMetadata()`. Fault hooks: `failNext(op, n)`, `delayVisibility(ms)`, `setDuplicateListResults(enabled: boolean)`, `setReorderListResults(seed: number | null)`.
 
-#### 7. `src/core/testing/in-memory-local-store.ts` and `src/core/testing/memory-disk.ts` (Create)
+#### 8. `src/core/testing/in-memory-local-store.ts` and `src/core/testing/memory-disk.ts` (Create)
 
 *   **Type / Scope**: Test doubles.
-*   **Proposed Changes**: Map-backed `LocalStore` and `DiskPort`; `memory-disk` supports `simulateExternalEdit(path, bytes)` and `simulateExternalRename(from, to)` that bypass the watcher.
+*   **Proposed Changes**: Map-backed `LocalStore` (5 stores) and `DiskPort`; `memory-disk` supports `simulateExternalEdit(path, bytes)` and `simulateExternalRename(from, to)` that bypass the watcher.
 
-#### 8. `src/core/format/envelope.ts` (Create)
+#### 9. `src/core/sync/envelope.ts` (Create)
 
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `encodeEnvelope(header, payload, sign) → Uint8Array`, `decodeEnvelope(bytes) → { header, payload, signedBytes, signature }`, `verifyEnvelope(env) → boolean` (checks `deviceId == hash(publicKey)` and the Ed25519 signature). Layout exactly as Technical Plan §7. `FORMAT_VERSION = 1`, `MIN_READER_VERSION = 1`. msgpack via the existing `@msgpack/msgpack`.
+*   **Type / Scope**: Core module (envelope + bucket keys).
+*   **Proposed Changes**:
+    *   Wire format: `magic "OP2P" (4 B) | u8 envelopeVersion = 1 | u32 BE headerLen | header (msgpack) | payload | u32 BE sigLen | Ed25519 signature (64 B)`. Signature covers `magic..payload`.
+    *   `EnvelopeHeader`: `{ kind: 'batch' | 'snapshot' | 'manifest'; formatVersion: 1; minReaderVersion: 1; pluginVersion: string; loroVersion: string; encrypted: false; vaultId: string; deviceId: string; publicKey: Uint8Array; seq?: number; createdAt: number /* epoch ms */; parts?: Array<{ docId: string; offset: number; length: number }> }`.
+    *   `encodeEnvelope`, `decodeEnvelope`, `verifyEnvelope` (checks `deviceId === base32(sha256(publicKey)).slice(0, 16)` using RFC 4648 lowercase unpadded Base32 `a-z2-7` and verifies the Ed25519 signature). `FORMAT_VERSION = 1`, `MIN_READER_VERSION = 1`, `VAULT_DOC_ID = 'vault'`. msgpack via `@msgpack/msgpack`.
+    *   Key builders and parsers in the same module (or `src/core/sync/keys.ts`): `updateKey(vaultId, deviceId, seq)`, `snapshotKey`, `manifestKey`, `blobKey`, `mirrorKey`, `vaultJsonKey`, `pad12(n)`, `parseSeq(key)`.
 
-#### 9. `src/core/format/keys.ts` (Create)
+#### 10. `src/core/sync/diagnostics.ts` (Create)
 
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Key builders and parsers: `updateKey(vaultId, deviceId, seq)`, `snapshotKey`, `manifestKey`, `blobKey`, `mirrorKey`, `vaultJsonKey`, `pad12(n)`, `parseSeq(key)`. Single place for the bucket layout.
-
-#### 10. `src/core/diagnostics/log-buffer.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Ring buffer of 5,000 entries `{ t, level, msg, data }`. `flush(localStore)` every 30 s to store `logs`. `export(redact)` returns JSON with any `path`, `name` or `text` field replaced by a sha256 prefix.
+*   **Type / Scope**: Core module (`LogBuffer` + `BackupStatus`).
+*   **Proposed Changes**:
+    *   `LogBuffer`: ring buffer of 5,000 entries `{ t, level, msg, data }`; `startFlush(localStore)` flushes every 30 s to `LocalStore('logs')`; `export(redact)` returns JSON with any `path`, `name`, or `text` field (traversed recursively) replaced by an 8-hex-character sha256 prefix.
+    *   `BackupStatus`: observable `{ lastConfirmedUploadAt, pending, oldestPendingAt, lastPollAt, lastError, readOnlyReason? }` consumed by the status bar and Sync tab.
 
 #### 11. `src/utils/logger.ts` (Modify)
 
 *   **Type / Scope**: Utility.
-*   **Proposed Changes**: Implement the core `Logger` port. Every call also appends to the log buffer. Keep console output gated by `enableDebugLogs`.
+*   **Proposed Changes**: Implement the core `Logger` port. Expose `attachLogBuffer(buf: LogBuffer)` (wired in `bootstrapper.ts` once `LocalStore` is ready) so every log call appends to the buffer. Keep console output gated by `enableDebugLogs`.
 
 #### 12. `tests/sim/harness.ts`, `tests/sim/scheduler.ts`, `tests/sim/sim-device.ts` (Create)
 
 *   **Type / Scope**: Simulation harness.
-*   **Proposed Changes**: `SimDevice` wraps one `SyncCore` (from M2 onwards; in M0 a stub that writes/reads raw batches) with its own in-memory stores and memory disk. `Scheduler(seed)` interleaves device actions and fault injection. `harness.converge()` runs polls until no device changes for 3 rounds, then asserts identical view hashes and fetched-note hashes.
+*   **Proposed Changes**: `SimDevice` wraps one `SyncCore` (from M2 onwards; in M0 a stub that writes/reads signed batches) with its own in-memory stores and memory disk. `Scheduler(seed)` interleaves device actions and fault injection. `harness.converge()` runs polls until no device changes for 3 rounds, then asserts identical view hashes and fetched-note hashes.
 
 #### 13. `tests/sim/harness.test.ts` (Create)
 
 *   **Type / Scope**: Test.
 *   **Proposed Changes**: M0 exit test: 3 devices, random envelope writes with faults, every device ends with the same set of verified batches.
 
-#### 14. `tests/smoke/core-smoke.ts` and `scripts/core-smoke.mjs` (Create)
+#### 14. `src/core/index.ts`, `tests/smoke/core-smoke.ts`, and `scripts/core-smoke.mjs` (Create)
 
-*   **Type / Scope**: Node smoke test (no Jest, no `obsidian` mock).
-*   **Proposed Changes**: `core-smoke.ts` imports `src/core/index.ts`, creates two cores on one in-memory store, edits a note on one, polls on the other, and asserts equal text. `scripts/core-smoke.mjs` bundles it with the esbuild API (`platform: 'node'`, only `loro-crdt` external, no `obsidian` alias) and runs the bundle with `node`. If any core module imports `obsidian`, bundling fails, because the `obsidian` package ships types only.
+*   **Type / Scope**: Core entry point and Node smoke test (no Jest, no `obsidian` mock).
+*   **Proposed Changes**: In M0, `src/core/index.ts` exports the M0 modules (`ports`, `sync/envelope`, `sync/diagnostics`, `testing/*`), and `core-smoke.ts` encodes/verifies a signed envelope through `InMemoryObjectStore` in plain Node. `scripts/core-smoke.mjs` bundles `core-smoke.ts` with the esbuild API (`platform: 'node'`, only `loro-crdt` external, no `obsidian` alias) and runs it with `node` (failing immediately if any core module imports `obsidian`). In M2, expand `core-smoke.ts` to instantiate two `SyncCore`s on one `InMemoryObjectStore`, edit a note on one, poll on the other, and assert equal text.
 
 #### 15. `tests/core/envelope.test.ts` (Create)
 
 *   **Type / Scope**: Unit test.
-*   **Proposed Changes**: Round trip; tampered payload fails; `deviceId` not matching `publicKey` fails; `minReaderVersion` above own version is reported as `unsupported`.
+*   **Proposed Changes**: Round trip; tampered payload fails; `deviceId` not matching `publicKey` fails; `minReaderVersion` above own version returns `unsupported`.
 
 ### M1 — Correct merges (no network)
 
 #### 16. `src/core/model/doc-id.ts` (Create)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: `docIdFor(vaultId, path, registry) → string` implementing `base32(sha256(vaultId ‖ NFC(path) ‖ n))[0..26]` with `n` increasing while the ID belongs to a different non-deleted note. Paths are vault-relative, `/`-separated, NFC.
+*   **Proposed Changes**: `docIdFor(vaultId, path, registry) → string` implementing `base32(sha256(utf8(vaultId) ‖ 0x00 ‖ utf8(lowercase(NFC(path))) ‖ 0x00 ‖ utf8(String(n))))[0..26]` (RFC 4648 lowercase unpadded Base32), incrementing `n` while the candidate `docId` exists anywhere in `registry` (live or deleted).
 
 #### 17. `src/core/model/genesis.ts` (Create)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: `genesisUpdate(docId, text) → { peer: bigint, bytes }` builds the first insert in a fresh `LoroDoc` with `peer = u64(sha256("genesis" ‖ docId ‖ text))` and `setRecordTimestamp(false)`. `isValidGenesis(docId, peer, ops)` for the verifier.
+*   **Proposed Changes**: `genesisUpdate(docId, text) → { peer: bigint, bytes }` builds the first insert in a fresh `LoroDoc` with big-endian `peer = u64(sha256(utf8("genesis") ‖ 0x00 ‖ utf8(docId) ‖ 0x00 ‖ utf8(text)))` and `setRecordTimestamp(false)`.
 
 #### 18. `src/core/model/vault-model.ts` (Create)
 
-*   **Type / Scope**: Core module, replaces `loro-core.ts`.
-*   **Proposed Changes**: Owns the vault `LoroDoc` (containers `tree`, `registry` per Technical Plan §2). API: `createFile(path, kind, docId)`, `createFolder(path)`, `move(nodeId, newParentPath, newName)`, `softDelete(docId, noteVV)`, `recordEdit(docId, peer, counter)`, `setBlob(docId, hash, size)`, `export/import`, `subscribeLocalUpdates`. Never deletes tree nodes or registry entries.
+*   **Type / Scope**: Core module, replaces `loro-core.ts` (in M2).
+*   **Proposed Changes**: Owns the vault `LoroDoc` (`tree`, `registry` per Technical Plan §2). API: `createFile(path, kind, docId, createdPeer)`, `createFolder(path, createdPeer)`, `move(nodeId, newParentPath, newName)`, `softDelete(docId, deviceId)`, `softDeleteFolder(nodeId)` (sets `deleted: true` on folder node data), `incrementLastEdit(docId, deviceId)`, `setBlob(docId, hash, size)`, `export/import`, `subscribeLocalUpdates`. Never calls `tree.delete` or removes registry entries.
 
 #### 19. `src/core/model/note-store.ts` (Create)
 
-*   **Type / Scope**: Core module, replaces `doc-repository.service.ts`.
-*   **Proposed Changes**: Loads/saves note `LoroDoc`s from `LocalStore('notes')`, LRU of `maxLruNoteDocs`, debounced save (2 s). Subscribes to each loaded doc's local updates and forwards `{ docId, bytes }` to the outbox and `recordEdit` to the vault model. `drop(docId)` for `Free up space`. Sets each doc's peer ID to the device main peer.
+*   **Type / Scope**: Core module, replaces `doc-repository.service.ts` (in M2).
+*   **Proposed Changes**: Loads/saves note `LoroDoc`s from `LocalStore('notes')`, using an internal ~15-line dependency-free `Map`-based O(1) LRU (`maxLruNoteDocs`, default 20 mobile / 50 desktop) and debounced save (2 s). Subscribes to each loaded doc's local updates and forwards `{ docId, bytes }` to the outbox (does **not** mutate `vaultDoc.lastEdit` per commit; `uploader.ts` coalesces `lastEdit` once per batch). `drop(docId)` for `Free up space`. Sets each doc's peer ID to `mainPeer`.
 
-#### 20. `src/core/view/tree-view.ts` (Create)
+#### 20. `src/core/model/tree-view.ts` (Create)
 
-*   **Type / Scope**: Core module, replaces `tree-index.service.ts` and all conflict code.
-*   **Proposed Changes**: `computeView(vault, fetched: Set<docId>, prev?) → { entries, notices }` exactly as Technical Plan §3. Pure: takes a read-only vault snapshot; a unit test asserts the vault doc's version vector is unchanged after the call.
+*   **Type / Scope**: Core module, replaces `tree-index.service.ts` and all conflict code (in M2).
+*   **Proposed Changes**: `computeView(vault, fetched: Set<docId>, prev?) → { entries, notices }` per Technical Plan §3 (global same-`docId` collapse, `(createdLamport, createdPeer)` tie-breaking, A3 visibility against `deleted` map, transition-only A2/A3 notices). Pure: a unit test asserts the vault doc's version vector is unchanged after the call.
 
-#### 21. `src/core/bridge/placeholders.ts` (Create)
+#### 21. `src/core/bridge/disk-bridge.ts` (Create)
 
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `notePlaceholder(docId) → Uint8Array` (exact text from Technical Plan §4), `attachmentPlaceholder() → Uint8Array(0)`, `placeholderHash(docId, kind)`.
+*   **Type / Scope**: Core module (includes placeholder helpers and exact-hash rename detector), replaces `vault-reconciler.service.ts` (in M2).
+*   **Proposed Changes**:
+    *   Placeholder helpers: `notePlaceholder(docId) → Uint8Array`, `attachmentPlaceholder() → Uint8Array(0)`, `placeholderHash(docId, kind)`, `isPlaceholderFrontmatter(bytes) → boolean`.
+    *   Rename detector: `detectRenames(disappeared: Base[], appeared: { path, hash }[]) → { renames, deletes, creates }` — rename only for a unique exact hash match (A5).
+    *   Bridge API: `applyView(diff)` (CRDT → disk, registering writes via `EditorPort.ignoreNext`), `onDiskChange(path)`, `onDiskBatch(events)`, `startupScan()`.
+    *   3-way merge: if `base.placeholder` is true, do not merge or upload, refuse to overwrite user bytes on fetch, and emit a notice; if a new `.md` file has `isPlaceholderFrontmatter`, ignore it. For fetched files where `doc.frontier !== base.frontier`, `forkAt(base.frontier)` reusing `mainPeer` when `fork.version().get(mainPeer) === doc.version().get(mainPeer)`, else a fresh random bridge peer. Commit message `"external edit"` when `EditorPort.isEditorOpen(path)` is false.
+    *   For new/updated binaries, pass `{ blobHash, blobBytes }` to the outbox alongside the `setBlob` vault update.
 
-#### 22. `src/core/bridge/rename-detector.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `detect(disappeared: Base[], appeared: { path, hash }[]) → { renames, deletes, creates }` — rename only for a unique exact hash match (A5).
-
-#### 23. `src/core/bridge/disk-bridge.ts` (Create)
-
-*   **Type / Scope**: Core module, replaces `vault-reconciler.service.ts`.
-*   **Proposed Changes**: `applyView(diff)` (CRDT → disk, with ignore-set registration through a callback), `onDiskChange(path)`, `onDiskBatch(events)`, `startupScan()`. 3-way merge with `forkAt(base.frontier)` and a fresh bridge peer from `Random`; records bridge peers in `LocalStore('cursors', 'declaredPeers')` for the next batch header. Commit message `"external edit"` when `isEditorOpen(path)` (callback) is false. Placeholder handling per §4, including "fetch then merge" when a placeholder is edited (calls content fetcher; queues the merge if offline and keeps the edited file untouched until fetch succeeds).
-
-#### 24. `src/adapters/obsidian/obsidian-filesystem.ts` (Modify)
-
-*   **Type / Scope**: Adapter.
-*   **Proposed Changes**: Implement `DiskPort` using `app.vault.adapter` (read/write binary, `list` via recursive `adapter.list`, `stat`). Keep `vault.process` for markdown writes of open files so the editor isn't reset.
-
-#### 25. `src/adapters/obsidian/obsidian-vault-watcher.ts` (Modify)
-
-*   **Type / Scope**: Adapter.
-*   **Proposed Changes**: Emit events to `DiskBridge.onDiskBatch` (debounced 300 ms) instead of the reconciler. Keep the ignore-set. Add `isEditorOpen(path)` from `workspace.getLeavesOfType('markdown')`.
-
-#### 26. `src/core/reconciler/vault-filter.ts` (Move → `src/core/bridge/vault-filter.ts`)
+#### 22. `src/core/bridge/vault-filter.ts` (Copy from `src/core/reconciler/vault-filter.ts` in M1; delete legacy copy in M2)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: Unchanged logic; also excludes the diagnostics export file pattern `p2p-diagnostics-*.json`.
+*   **Proposed Changes**: Copy to `src/core/bridge/vault-filter.ts` in M1 (leaving the legacy file intact until M2 so M1 builds stay green) and add exclusion for `p2p-diagnostics-*.json`.
 
-#### 27. Tests for M1 (Create)
+#### 23. Tests for M1 (Create)
 
 *   **Type / Scope**: Unit and property tests.
 *   **Proposed Changes**:
-    *   `tests/core/doc-id.test.ts`: same path and registry → same ID; renamed-away path gets `n = 1` for a new note.
-    *   `tests/core/genesis.test.ts`: identical content dedupes; different content gives the same order on both orders of import.
-    *   `tests/core/tree-view.test.ts`: A3 restore, A4 suffixes (including case and NFC variants), A2 collapse, purity.
-    *   `tests/core/disk-bridge.test.ts`: external edit after remote import keeps both (the bug at `vault-reconciler.service.ts:694-712`); rename detection cases from the A5 table; placeholder never uploaded; edited placeholder merges after fetch.
-    *   `tests/sim/merge-properties.test.ts`: fast-check over random creates, edits, renames, deletes and external edits across 3 devices exchanging raw updates directly (no bucket yet) → identical views, no `(Conflict` paths, no lost inserted text. Includes the daily-note template case (CUJ 3).
+    *   `tests/core/doc-id.test.ts`: same path (including case/NFC variants) and registry → same ID; deleted or renamed-away path gets `n = 1` for a new note.
+    *   `tests/core/genesis.test.ts`: identical content dedupes; different content gives the same order regardless of import order.
+    *   `tests/core/tree-view.test.ts`: A3 restore (including concurrent double-delete and binary replace), A4 suffixes (case/NFC variants), global A2 collapse across moves, transition-only notices, purity.
+    *   `tests/core/disk-bridge.test.ts`: external edit after remote import keeps both (the bug at [vault-reconciler.service.ts](../../src/core/reconciler/vault-reconciler.service.ts#L694-L712)); A5 rename detection cases (unique hash match → rename; duplicate hash match → delete + create; modified-and-moved → delete + create; delete only; create only); placeholder never uploaded; modified placeholder ignored without data loss; copied placeholder frontmatter ignored.
+    *   `tests/sim/merge-properties.test.ts`: `fast-check` over random creates, edits, renames, deletes, and external edits across 3 devices exchanging raw updates directly (no bucket yet) → identical views, no `(Conflict` paths, no lost inserted text. Includes CUJ 3.
 
-### M2 — Bucket sync for one person's devices
+### M2 — Bucket sync for one person's devices + legacy cutover
 
-#### 28. `src/core/identity/device-identity.ts` (Create)
+#### 24. `src/core/sync/device-identity.ts` (Create)
 
 *   **Type / Scope**: Core module, replaces `loro-identity-manager.ts`.
-*   **Proposed Changes**: `loadOrCreate(secureStore)` returns `{ deviceId, publicKey, sign(bytes), mainPeer }`. `secureStore` is a port implemented by the adapter with `app.saveLocalStorage`. Main peer from `Random`. `rotate()` for clone detection.
+*   **Proposed Changes**: `loadOrCreate(secureStore, vaultId)` returns `{ deviceId, publicKey, sign(bytes), mainPeer }`. `mainPeer = u64(sha256("main" ‖ 0x00 ‖ publicKey))` (big-endian). Uses `@noble/curves/ed25519`. No `rotate()` in R1.
 
-#### 29. `src/adapters/obsidian/local-secure-store.ts` (Create)
+#### 25. `src/adapters/obsidian/local-secure-store.ts` (Create)
 
 *   **Type / Scope**: Adapter.
-*   **Proposed Changes**: `get/set` via `app.loadLocalStorage` / `app.saveLocalStorage`, keys `p2p-device-key-<vaultId>` and `p2p-main-peer-<vaultId>`.
+*   **Proposed Changes**: Implements `SecureStore` via `app.loadLocalStorage` / `app.saveLocalStorage`, key `p2p-device-key-<vaultId>`.
 
-#### 30. `src/core/durable/outbox.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `append({ docId, bytes })` (awaits IndexedDB write), `peekAll()`, `remove(ids)`, `count()`, `oldestAt()`.
-
-#### 31. `src/core/durable/uploader.ts` (Create)
+#### 26. `src/core/sync/outbox.ts` (Create)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: Cadence timers (10 s idle, 60 s max, on background). Builds one batch envelope: `parts` grouped by docId (multiple outbox entries for one doc are concatenated with `importBatch` semantics on read; written as separate parts), `peers` = main + declared bridge + genesis peers used. Uploads referenced blobs first (`blobs/<hash>`, create-only, skip if `head` true). Computes next seq (§7), `put(..., { ifNoneMatch: true })`, on `exists` relists and retries. Records the seq in `LocalStore('uploaded')`; removes outbox entries; updates backup status.
+*   **Proposed Changes**: `append({ docId, bytes, blobHash?, blobBytes? })` (awaits `LocalStore('outbox')` write), `peekAll()`, `remove(ids)`, `hasPending(docId)`, `count()`, `oldestAt()`.
 
-#### 32. `src/core/durable/verifier.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `verifyBatch(env, peerClaims) → ok | quarantine(reason)`: signature, `deviceId` match, format version, every op peer in `peers`, non-genesis peers not claimed by another device (claims persisted in `LocalStore('cursors', 'peerClaims')`, first claim by `(deviceId, seq)` key order wins), genesis peers validated with `isValidGenesis`. Quarantine stored in `LocalStore('quarantine')` and re-checked each poll.
-
-#### 33. `src/core/durable/poller.ts` (Create)
+#### 27. `src/core/sync/uploader.ts` (Create)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: 60 s timer in foreground, plus `pollNow()` on launch/resume. Discovers device prefixes, lists each with `startAfter` cursor (`LocalStore('cursors')`), downloads, verifies, imports vault-doc parts and parts for fetched docs (D7), drops the rest, keeps downloaded batches in an LRU (`src/utils/lru-cache.ts`, 200 entries). Clone check against `LocalStore('uploaded')`. Emits `remoteChanged` so the core recomputes the view.
+*   **Proposed Changes**: Cadence timers (10 s idle, 60 s max, on background). Right before packing a batch, calls `vaultModel.incrementLastEdit(docId, deviceId)` once per modified doc in the batch (coalescing the vault-doc update into the same batch). Uploads any staged blobs first (`blobs/<hash>`, create-only, skip if `head` true). Builds one batch envelope with `parts` as a flat array sorted by `docId` (one part per outbox entry, imported on read via `importBatch`). Computes `nextSeq` from `LocalStore('meta')` (initialized by listing own prefix once at startup). Sends `put(..., { ifNoneMatch: true })`; on `501`/`400` rejecting `If-None-Match`, caches `conditionalPut: false` in `LocalStore('meta')` and falls back to `head` + `put`; on `'exists'` (`412`), relists own prefix and retries. Updates local `lastSeq` in `LocalStore('meta')`, removes outbox entries, and updates `BackupStatus`.
 
-#### 34. `src/core/diagnostics/backup-status.ts` (Create)
+#### 28. `src/core/sync/verifier.ts` (Create)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: Observable `{ lastConfirmedUploadAt, pending, oldestPendingAt, lastPollAt, lastError, readOnlyReason? }`, consumed by the status bar and the Sync tab.
+*   **Proposed Changes**: `verifyBatch(env) → 'ok' | 'unsupported' | { invalid: string }`: checks `minReaderVersion` (`> FORMAT_VERSION` → `'unsupported'`, entering read-only mode), `deviceId === base32(sha256(publicKey))[0..16]`, and Ed25519 signature over `magic..payload`. Invalid batches are logged and surfaced as rate-limited error notices. (`peerClaims`, op-level peer inspection, and persistent Quarantine are deferred to R2.)
 
-#### 35. `src/core/sync-core.ts` and `src/core/index.ts` (Create)
+#### 29. `src/core/sync/poller.ts` (Create)
+
+*   **Type / Scope**: Core module.
+*   **Proposed Changes**: 60 s timer in foreground (configurable), plus `pollNow()` on launch/resume. Runs device-prefix discovery (`delimiter: '/'`) on launch, resume, `pollNow()`, and every 15 minutes; skips its own `deviceId` prefix during regular polling. Lists each other device prefix with `startAfter` cursor (`LocalStore('meta')`), downloads, verifies, appends `(deviceId, seq)` per touched `docId` into the local inverted index (`LocalStore('meta', 'docBatches')`), imports vault-doc parts and parts for fetched notes (D7), drops unfetched payloads (no 200-batch RAM cache), and emits `remoteChanged`.
+
+#### 30. `src/core/sync-core.ts` and `src/core/index.ts` (Create / Update)
 
 *   **Type / Scope**: Core composition root.
-*   **Proposed Changes**: `createSyncCore({ ports, vaultId, settings }) → SyncCore` wiring model, view, bridge, outbox, uploader, poller, fetcher, compactor, diagnostics. Public API: `start()`, `stop()`, `onAppBackground()`, `onAppForeground()`, `fetch(path)`, `freeUpSpace(paths)`, `setKeepFullCopy(bool)`, `checkBucket()`, `exportDiagnostics()`, `history(path)`, `revert(path, frontier)`, `status$`, `notices$`, `queue$`, `quarantine$`. `index.ts` re-exports only these and the port types.
+*   **Proposed Changes**: `createSyncCore({ ports, vaultId, settings }) → SyncCore` wiring model, view, bridge, outbox, uploader, poller, history, diagnostics, and (in M3) fetcher/compactor/mirror. Public API: `start()`, `stop()`, `createVault()`, `onAppBackground()`, `onAppForeground()`, `fetch(path)`, `freeUpSpace(paths)`, `setKeepFullCopy(bool)`, `checkBucket()`, `exportDiagnostics()`, `history(path)`, `revert(path, frontier)`, `status$`, `notices$`, `remoteChanged$`, `queue$`. In M2, `fetch`, `freeUpSpace`, `setKeepFullCopy`, and `queue$` are explicit M2 stubs (no-op / empty observable) replaced by M3 modules so M2 compiles green. `createVault()` generates `vaultId`, writes `vault.json` create-only, scans disk, and triggers initial upload. `index.ts` re-exports only `createSyncCore`, `SyncCore`, `HistoryItem`, and port types. Expand `tests/smoke/core-smoke.ts` in M2 to test two `SyncCore`s exchanging an edit via `InMemoryObjectStore`.
 
-#### 36. `src/adapters/storage/s3-object-store.ts` (Create)
+#### 31. `src/adapters/storage/s3-object-store.ts` (Create)
 
 *   **Type / Scope**: Adapter, replaces `s3-sync.service.ts`.
-*   **Proposed Changes**: `ObjectStore` over `@aws-sdk/client-s3` (`PutObject` with `IfNoneMatch: '*'`, `GetObject`, `ListObjectsV2` with `StartAfter`/`Delimiter`, `HeadObject`) using `ObsidianHttpHandler` (`requestUrl`, avoids WebView CORS). `capabilities()` probes conditional put once by writing `<vaultId>/.probe/<random>` twice. Maps HTTP errors to typed errors for notices. Also `checkBucket()` helpers: `GetBucketVersioning`, `GetBucketLifecycleConfiguration` (unknown on failure).
+*   **Proposed Changes**: `ObjectStore` over `@aws-sdk/client-s3` (`forcePathStyle: true`, `PutObject` with `IfNoneMatch: '*'`, `GetObject`, `ListObjectsV2` with `StartAfter`/`Delimiter`, `HeadObject`, `GetBucketVersioning`, `GetBucketLifecycleConfiguration` returning `'unknown'` on failure) using `ObsidianHttpHandler` (`requestUrl`). Maps HTTP errors to `ObjectStoreError`. No `.probe` writes.
 
-#### 37. `src/adapters/storage/indexed-db.provider.ts` (Modify)
-
-*   **Type / Scope**: Adapter.
-*   **Proposed Changes**: Implement `LocalStore`. New DB name `p2p-sync-<vaultId>` (new random vault ID, so no collision with the old DB), version 1, stores = `StoreName` values. Old DB is ignored (clean break).
-
-#### 38. `src/adapters/obsidian/status-bar.ts` (Create)
-
-*   **Type / Scope**: Adapter UI.
-*   **Proposed Changes**: Renders `status$`: "Backed up 40 s ago", "3 changes not backed up", "Read-only: update the plugin", "Downloading 12 files". Click opens the Sync tab.
-
-#### 39. `src/adapters/obsidian/commands.ts` (Create)
+#### 32. `src/adapters/storage/indexed-db.provider.ts` (Modify)
 
 *   **Type / Scope**: Adapter.
-*   **Proposed Changes**: Commands: `Check bucket`, `Export diagnostics`, `Sync now`, `Show link QR`, `Free up space for current file/folder` (also in the file-menu context), `Fetch current file`.
+*   **Proposed Changes**: Implement `LocalStore` (including `entries` and `deleteMany`). New DB name `p2p-sync-<vaultId>`, version 1, 5 stores: `'notes' | 'bases' | 'outbox' | 'meta' | 'logs'`. Old DB is ignored (clean break).
 
-#### 40. `src/adapters/obsidian/open-hooks.ts` (Create)
+#### 33. `src/adapters/obsidian/obsidian-filesystem.ts` and `obsidian-vault-watcher.ts` (Modify — moved from M1 to M2)
 
-*   **Type / Scope**: Adapter.
-*   **Proposed Changes**: `workspace.on('file-open')`: if the file is a placeholder, call `core.fetch(path)`. After a note is fetched or opened, read `metadataCache.getFileCache(file).embeds` and fetch unfetched embedded attachments. `app.workspace` visibility/`document.visibilitychange` → `core.onAppBackground/Foreground`.
-
-#### 41. `src/settings-types.ts` (Modify)
-
-*   **Type / Scope**: Settings model.
-*   **Proposed Changes**: New `P2PSettings`: `settingsVersion: 1`, `vaultId`, `deviceName`, `userColor`, `enableDebugLogs`, `debugLevel`, `maxSyncFileSize`, `maxLruNoteDocs`, `keepFullCopy: false`, `s3Endpoint`, `s3Region`, `s3BucketName`, `s3AccessKeyId`, `s3SecretAccessKey`. Remove all MQTT, WebRTC, LAN, mailbox fields, `secretKey`, `enableS3Sync`, `snapshotIntervalMinutes`, `enableHumanReadableSnapshots`, `enableAggressiveReplication`, `syncDeltaFrequency`, `trashRetentionDays`, `ENABLE_QR_FUNCTIONALITY`, `LocalNetworkMode`.
-
-#### 42. `src/settings.ts` (Modify)
-
-*   **Type / Scope**: Settings UI (961 lines today).
-*   **Proposed Changes**: Rewrite to three sections: **Bucket** (fields, "Check bucket" button, "Create vault in this bucket" for the first device), **This device** (device name, colour, `Keep full copy` toggle with a note on download size, device ID shown read-only), **Diagnostics** (debug logs, export). Remove network status rendering and all transport sections.
-
-#### 43. `src/ui/qr-modals.ts` (Rename → `src/ui/link-modals.ts`, Modify)
-
-*   **Type / Scope**: UI.
-*   **Proposed Changes**: `ShowLinkQrModal`: payload `{ v: 1, vaultId, s3Endpoint, s3Region, s3BucketName, s3AccessKeyId, s3SecretAccessKey }` as QR (msgpack + base64url), with the plaintext warning. `ScanLinkQrModal`: scans with `html5-qrcode`, writes settings, runs catch-up. Remove the `secretKey` payload and `ENABLE_QR_FUNCTIONALITY` gate.
-
-#### 44. `src/bootstrapper.ts` (Modify)
-
-*   **Type / Scope**: Composition (adapter side).
-*   **Proposed Changes**: Replace phases 0–4 with: build ports (IndexedDB `LocalStore`, S3 `ObjectStore`, `DiskPort`, secure store, clock, random, logger) → `createSyncCore` → wire watcher, open hooks, status bar, commands, sidebar → `core.start()`. No Trystero, no leader election, no network manager.
-
-#### 45. `src/main.ts` (Modify)
-
-*   **Type / Scope**: Plugin entry.
-*   **Proposed Changes**: Remove `generateVaultId()` (vault ID now comes from settings, created by "Create vault" or the link QR), cursor extension registration, QR feature flag, "Master Reset" and "Wipe" commands. `onunload` → `core.onAppBackground()` then `core.stop()`. Remove the 3 s history polling loop; history refreshes on `notices$`/`remoteChanged`.
-
-#### 46. Tests for M2 (Create)
-
-*   **Type / Scope**: Unit, adapter and simulation tests.
+*   **Type / Scope**: Adapters.
 *   **Proposed Changes**:
-    *   `tests/core/uploader.test.ts`: cadence; seq from listing after cleared local state; `exists` → relist and retry; outbox entries removed only after success.
-    *   `tests/core/verifier.test.ts`: tampered batch, foreign peer claim, valid genesis peer, unknown `minReaderVersion`.
-    *   `tests/core/poller.test.ts`: `startAfter` cursors; parts for unfetched docs dropped; clone detection.
-    *   `tests/adapters/s3-object-store.test.ts`: request shapes against a mocked `ObsidianHttpHandler`.
+    *   `obsidian-filesystem.ts`: implement `DiskPort` (`read`, `write`, `remove`, `rename`, `mkdir`, `stat`, `list`) using `app.vault.adapter`, keeping `vault.process` for markdown writes of open files so the editor is not reset.
+    *   `obsidian-vault-watcher.ts`: emit events to `DiskBridge.onDiskBatch` (debounced 300 ms), implement `EditorPort` (`ignoreNext`, `isEditorOpen` via `workspace.getLeavesOfType('markdown')`).
+
+#### 34. `src/adapters/obsidian/status-bar.ts`, `commands.ts`, `open-hooks.ts` (Create)
+
+*   **Type / Scope**: Adapter UI & lifecycle hooks.
+*   **Proposed Changes**:
+    *   `status-bar.ts`: renders `status$` (`"Backed up 40 s ago"`, `"3 changes not backed up"`, `"Read-only: update the plugin"`, `"Downloading 12 files"`). Click opens the Sync tab.
+    *   `commands.ts`: commands `"Check bucket"`, `"Export diagnostics"`, `"Sync now"`, `"Show link QR"`, `"Free up space for current file/folder"` (also in file-menu context), `"Fetch current file"`.
+    *   `open-hooks.ts`: `workspace.on('file-open')` calls `core.fetch(path)` on placeholders and fetches unfetched embedded attachments from `metadataCache.getFileCache(file).embeds`. `document.visibilitychange` → `core.onAppBackground()` / `core.onAppForeground()`.
+
+#### 35. `src/core/history/` & `src/ui/` History + Sidebar Cutover (Move/Modify/Delete — moved from M3 to M2 so M2 compiles green)
+
+*   **Type / Scope**: Core history modules and UI views.
+*   **Proposed Changes**:
+    *   Move `src/core/engine/history.service.ts` → `src/core/history/history.service.ts`: depend on `NoteStore`, `VaultModel`, and injected `Logger` port (remove `../../utils/logger`, `LoroCore`, `PresenceService`). Peer names use device ID short form; surface `"external edit"` commit messages; `revert(docId, frontier)` applies `text.update(textAt(frontier))` as a new commit.
+    *   Move `history-collator.ts` and `src/utils/history-utils.ts` → `src/core/history/`; extract `HistoryItem` into `src/core/history/history-types.ts` (removing the `ui/loroStore` Svelte dependency from core). Update `tests/history-collator.test.ts` → `tests/core/history-collator.test.ts`.
+    *   `src/ui/loroStore.ts` (Modify): remove network/peer state and `p2p-types` imports; update `CollatedSession` import path to `../core/history/history-collator`; re-export `HistoryItem` from core; add `syncStatus` and `downloadQueue` stores fed from core observables.
+    *   Sidebar & History UI:
+        *   Modify `SidebarView.ts`, `SidebarTabs.svelte`, `SidebarContent.svelte`, `SyncView.svelte`, `HistoryView.svelte`, `HistoryViewAvatar.svelte` (update `history-utils` import), `HistoryViewTwoLine.svelte` (update `history-utils` import), `DiffView.svelte`, `HistoryDiffView.ts` (restore via `core.revert`).
+        *   Create `src/ui/components/sync/BackupStatus.svelte` and `DownloadQueue.svelte`.
+        *   Delete `SyncHealth.svelte`, `HistoryViewOld.svelte`, `RoomsTab.svelte`, `RoomsView.svelte`, `src/ui/components/sidebar/SyncTab.svelte`, and `HistoryTab.svelte` (the latter two are unused Lorem Ipsum placeholders).
+
+#### 36. `src/settings-types.ts`, `src/settings.ts`, `src/ui/link-modals.ts` (Modify / Rename)
+
+*   **Type / Scope**: Settings & link QR UI.
+*   **Proposed Changes**:
+    *   `src/settings-types.ts`: new `P2PSettings`: `settingsVersion: 1`, `vaultId`, `deviceName`, `enableDebugLogs`, `debugLevel`, `maxSyncFileSize`, `maxLruNoteDocs`, `keepFullCopy: false`, `pollIntervalSeconds: 60`, `s3Endpoint`, `s3Region`, `s3BucketName`, `s3AccessKeyId`, `s3SecretAccessKey`. Remove `userColor`, `enableQRCodeSetup`, `secretKey`, `enableS3Sync`, `snapshotIntervalMinutes`, `enableHumanReadableSnapshots`, `enableAggressiveReplication`, `syncDeltaFrequency`, `trashRetentionDays`, `ENABLE_QR_FUNCTIONALITY`, `LocalNetworkMode`, and all MQTT/WebRTC/LAN/mailbox fields.
+    *   `src/settings.ts` (962 lines today): rewrite to three sections — **Bucket** (fields, `"Check bucket"`, `"Create vault in this bucket"`), **This device** (device name, `Keep full copy` toggle, poll interval, read-only device ID), **Diagnostics** (debug logs, export).
+    *   Rename `src/ui/qr-modals.ts` → `src/ui/link-modals.ts`: `ShowLinkQrModal` encodes `{ v: 1, vaultId, s3Endpoint, s3Region, s3BucketName, s3AccessKeyId, s3SecretAccessKey }` (msgpack + base64url) with the plaintext warning from NFRs. `ScanLinkQrModal` rejects `v !== 1` or missing fields with an error notice, prompts for confirmation before overwriting an existing non-empty `settings.vaultId`, writes settings, and runs catch-up.
+
+#### 37. `src/bootstrapper.ts` and `src/main.ts` (Modify)
+
+*   **Type / Scope**: Composition & plugin entry.
+*   **Proposed Changes**:
+    *   `src/bootstrapper.ts`: build ports (`LocalStore`, `S3ObjectStore`, `DiskPort`, `SecureStore`, `PlatformEnv` using `navigator.onLine`/`navigator.connection`/`Platform.isDesktop`, `EditorPort`, `Clock`, `Random`, `Logger` with `attachLogBuffer`) → `createSyncCore` → wire watcher, open hooks, status bar, commands, sidebar → `core.start()`.
+    *   `src/main.ts`: remove `generateVaultId()`, cursor extension registration, QR feature flag, `p2p-full-reset`/`confirmReset()`, the 4 legacy debug commands (`p2p-dump-debug-state`, `p2p-dump-loro-tree`, `p2p-print-peers`, `p2p-print-connections`), the 12 service proxy getters, the 5 legacy transport/config methods (`reloadLocalStrategy`, `reloadMqttStrategy`, `requestConfigFromPeer`, `shareConfigWithPeer`, `getRoomName`), and the 3 s history polling loop. Refresh history on `notices$`/`remoteChanged$`. `onunload` → `core.onAppBackground()` then `core.stop()`.
+
+#### 38. M2 Build/Lint/Dependency Cleanup
+
+*   **Type / Scope**: `package.json`, `esbuild.config.mjs`, `.eslintrc.cjs`, `jest.config.js`.
+*   **Proposed Changes**: Remove `mqtt`, `trystero`, `@trystero-p2p/firebase`, `ws`, `@types/ws`, and `@codemirror/{state,view}` from `package.json`; remove `aliasPlugin` from `esbuild.config.mjs`; widen `.eslintrc.cjs` `no-restricted-imports` override to `src/core/**`; remove `@trystero-p2p|trystero` from `jest.config.js` `transformIgnorePatterns`.
+
+#### 39. Tests for M2 (Create)
+
+*   **Type / Scope**: Unit, adapter, and simulation tests.
+*   **Proposed Changes**:
+    *   `tests/core/uploader.test.ts`: cadence; coalesced `lastEdit` once per batch; seq from startup listing after cleared local state; lazy `If-None-Match` fallback on `501`/`400`; `'exists'` → relist and retry; outbox entries removed only after success.
+    *   `tests/core/verifier.test.ts`: tampered batch → `invalid`, `deviceId` mismatch → `invalid`, unknown `minReaderVersion` → `unsupported`.
+    *   `tests/core/poller.test.ts`: `startAfter` cursors; skips own prefix; 15-min prefix discovery cadence; records `docBatches` inverted index; drops unfetched payloads.
+    *   `tests/adapters/s3-object-store.test.ts`: request shapes (`forcePathStyle`, `IfNoneMatch`, `StartAfter`) against a mocked `ObsidianHttpHandler`.
     *   `tests/sim/bucket-sync.test.ts`: 3 devices on the in-memory store with faults and crashes between outbox and upload → convergence, nothing lost (CUJ 5).
 
 ### M3 — Snapshots, catch-up, content on demand, mirror
 
-#### 47. `src/core/durable/manifest.ts` (Create)
+#### 40. `src/core/sync/compactor.ts` (Create — includes manifest and mirror writer)
 
 *   **Type / Scope**: Core module.
-*   **Proposed Changes**: `buildManifest(docs)`, `mergeManifests(list) → Map<docId, Entry[]>` (dominating entry, or all concurrent ones), per Technical Plan §8.
+*   **Proposed Changes**:
+    *   Manifest helpers: `buildCumulativeManifest(prevMerged, updatedDocs, polledBatchHeaders)` (carries forward all known entries and advances `covered[deviceId]` on unchanged docs when no polled batch touched them), `mergeManifests(list) → Map<docId, Entry[]>` (dominating entry, or all concurrent entries with per-device-`min` `covered`, missing = `0`).
+    *   Catch-up helper: fresh-device / cleared-IDB path (list manifest prefixes → merged manifest → vault snapshot(s) → vault tail → write placeholders via bridge).
+    *   Compactor: triggers per §8 (`PlatformEnv.isWifiOrDesktop()`). Requires empty outbox for compacted docs. Compacts docs sequentially one at a time (evicting each doc after snapshot export to bound mobile WASM RAM), puts `snapshots/docs/<docId>/<sha256>` create-only, then writes cumulative manifest `<n>` last with `ifNoneMatch` retry. Never deletes. Skips when read-only.
+    *   Mirror writer: after a successful manifest write, plain `put mirror/<diskPath>` for compacted notes whose text changed, then `put mirror/_index.json`. Skips placeholders.
 
-#### 48. `src/core/durable/catch-up.ts` (Create)
+#### 41. `src/core/sync/content-fetcher.ts` (Create)
 
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Fresh-device path: list manifest prefixes → merged manifest → vault snapshot(s) → vault tail → write placeholders via the bridge. Also used on launch when local state is missing.
+*   **Type / Scope**: Core module (replaces M2 stubs in `SyncCore`).
+*   **Proposed Changes**: `fetch(docId)` (single-flight per doc: downloads snapshot(s) + tail batches using `LocalStore('meta', 'docBatches')` inverted index when indexed, falling back to `covered[deviceId] ?? 0` for unindexed/new devices; prunes covered `docBatches` entries as manifests advance), `fetchBlob(hash)`, full-copy queue (concurrency 2, foreground only, progress on `queue$`), `freeUpSpace(docIds)` (checks `!outbox.hasPending(docId)`, drops local doc from `LocalStore('notes')`, writes placeholder).
 
-#### 49. `src/core/content/content-fetcher.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: `fetch(docId)` (snapshot + tail per §6, single-flight per doc), `fetchBlob(hash)`, full-copy queue (concurrency 2, foreground only, progress on `queue$`), `freeUpSpace(docIds)` with the backed-up check (outbox has no entries for the doc and `LocalStore('uploaded')` covers its local frontier). Maintains `LocalStore('fetched')`.
-
-#### 50. `src/core/durable/compactor.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Trigger rules from §8 (`isWifiOrDesktop` passed in as a port). For each held-current doc changed since its newest manifest entry: export snapshot, put create-only, then write the manifest last. Never deletes. Skips when read-only.
-
-#### 51. `src/core/durable/mirror-writer.ts` (Create)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: After a successful manifest write, `put mirror/<diskPath>` for compacted notes whose text changed (plain put, overwrites allowed for `mirror/` only), then `mirror/_index.json` = list of live mirror paths. Skips placeholders.
-
-#### 52. `src/core/history/history.service.ts` (Move from `src/core/engine/history.service.ts`, Modify)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Depend on `NoteStore` and `VaultModel` instead of `LoroCore`/`PresenceService`. Peer names: device ID short form (authors arrive in M5). Surface commit messages (`"external edit"`). `revert(docId, frontier)` = `text.update(textAt(frontier))` as a new commit. Unfetched notes: fetch first.
-
-#### 53. `src/core/history/history-collator.ts` and `src/core/history/history-utils.ts` (Move from `src/core/engine/history-collator.ts` and `src/utils/history-utils.ts`)
-
-*   **Type / Scope**: Core module.
-*   **Proposed Changes**: Import `HistoryItem` from new `src/core/history/history-types.ts` (Create) instead of `ui/loroStore` (removes the svelte dependency from core).
-
-#### 54. `src/ui/loroStore.ts` (Modify)
-
-*   **Type / Scope**: UI store.
-*   **Proposed Changes**: Remove network/peer state; keep `docStore`; re-export `HistoryItem` from core. Add `syncStatus`, `downloadQueue`, `quarantine` stores fed from core observables.
-
-#### 55. Sidebar (decision: History + rewritten Sync tab, Rooms removed)
-
-*   `src/ui/views/SidebarView.ts` (Modify): two tabs, History and Sync.
-*   `src/ui/components/SidebarTabs.svelte` (Modify): remove the Rooms tab.
-*   `src/ui/components/SidebarContent.svelte` (Modify): route to History or Sync only.
-*   `src/ui/components/views/SyncView.svelte` (Modify): render `BackupStatus`, `DownloadQueue`, `QuarantineList`.
-*   `src/ui/components/sync/BackupStatus.svelte` (Create): last backup, pending count, last poll, last error, read-only reason, `Sync now` and `Check bucket` buttons.
-*   `src/ui/components/sync/DownloadQueue.svelte` (Create): `Keep full copy` progress, files currently fetching, failures with retry.
-*   `src/ui/components/sync/QuarantineList.svelte` (Create): quarantined batches with device ID, reason, first seen.
-*   `src/ui/components/SyncHealth.svelte` (Delete): P2P/network health only.
-*   `src/ui/components/sidebar/RoomsTab.svelte`, `src/ui/components/views/RoomsView.svelte` (Delete): no peers in R1.
-*   `src/ui/components/sidebar/SyncTab.svelte`, `HistoryTab.svelte` (Keep): thin wrappers.
-*   `src/ui/components/views/HistoryView.svelte`, `HistoryViewAvatar.svelte`, `HistoryViewTwoLine.svelte`, `DiffView.svelte` (Modify): call `core.history`/`core.revert`; show "external edit" tag.
-*   `src/ui/components/HistoryViewOld.svelte` (Delete): unused.
-*   `src/ui/views/HistoryDiffView.ts` (Modify): restore via `core.revert` instead of `plugin.loroService.setText`.
-
-#### 56. Tests for M3 (Create)
+#### 42. Tests for M3 (Create)
 
 *   **Type / Scope**: Unit and simulation tests.
 *   **Proposed Changes**:
-    *   `tests/core/manifest.test.ts`: merge picks dominating entries; concurrent entries both kept.
-    *   `tests/core/content-fetcher.test.ts`: fetch = snapshot + tail; `Free up space` refuses when outbox non-empty; placeholder written after.
-    *   `tests/core/compactor.test.ts`: manifest written last; crash between snapshot and manifest leaves readers on the old manifest; no `delete` reachable (compile-time: `ObjectStore` has none).
-    *   `tests/core/mirror-writer.test.ts`: mirror matches view paths; placeholders never mirrored.
+    *   `tests/core/manifest.test.ts`: cumulative carry-forward; `covered` advancement on unchanged docs; concurrent entries merged with per-device `min` `covered`.
+    *   `tests/core/content-fetcher.test.ts`: fetch = snapshot + indexed tail (and `covered ?? 0` fallback for new device); `Free up space` refuses when outbox non-empty; placeholder written after.
+    *   `tests/core/compactor.test.ts`: manifest written last; crash between snapshot and manifest leaves readers on the old manifest; outbox-empty precondition; `<n>` retry on `exists`.
+    *   `tests/core/mirror-writer.test.ts`: mirror matches view paths; placeholders never mirrored; `_index.json` lists live paths.
     *   `tests/sim/catch-up.test.ts`: fresh 4th device sees the full tree with placeholders; opening any note gives the same text as the other devices (CUJ 2, CUJ 6).
-    *   `tests/history-collator.test.ts` (Modify → `tests/core/history-collator.test.ts`): new import paths.
 
 ### Removals (land with M2, when the new path replaces the old)
 
 | File | Action | Rationale |
 |---|---|---|
 | `src/core/engine/conflict-resolver.ts` | Delete | Writes conflict renames/deletes into the CRDT; replaced by the pure view (A1). |
-| `src/core/engine/leader-election.service.ts` | Delete | No leader in R1 (decision 4). |
+| `src/core/engine/leader-election.service.ts` | Delete | No leader in R1. |
 | `src/core/engine/sync-orchestrator.ts` | Delete | Old peer protocol (`n-push`, `n-reset` discarding history). R3 designs a transport-independent session. |
-| `src/core/engine/loro.service.ts`, `loro-core.ts`, `doc-repository.service.ts`, `tree-index.service.ts`, `system-state-tracker.ts`, `note-reconciliation-types.ts`, `loro-identity-manager.ts`, `config-sharing.service.ts` | Delete | Replaced by `vault-model`, `note-store`, `tree-view`, `sync-core`, `device-identity`; config sharing used `secretKey` over Trystero. |
-| `src/core/reconciler/vault-reconciler.service.ts`, `reconciliation-state.ts` | Delete | Replaced by `disk-bridge` and the `bases` store. |
+| `src/core/engine/loro.service.ts`, `loro-core.ts`, `doc-repository.service.ts`, `tree-index.service.ts`, `system-state-tracker.ts`, `note-reconciliation-types.ts`, `loro-identity-manager.ts`, `config-sharing.service.ts` | Delete | Replaced by `model/`, `sync/`, `sync-core.ts`, `device-identity.ts`; config sharing used `secretKey` over Trystero. |
+| `src/core/reconciler/vault-reconciler.service.ts`, `reconciliation-state.ts`, `vault-filter.ts` (legacy copy) | Delete | Replaced by `src/core/bridge/disk-bridge.ts`, `vault-filter.ts`, and `bases` store. |
 | `src/core/interfaces/index.ts`, `storage.ts`, `mailbox-backend.interface.ts` | Delete | Replaced by `src/core/ports.ts`; `index.ts` imported `obsidian`. |
-| `src/adapters/storage/s3-sync.service.ts`, `s3-fallback.service.ts` | Delete | Leader snapshot overwrite; replaced by `s3-object-store` + durable layer. |
-| `src/adapters/network/mailbox-sync-orchestrator.ts`, `firebase-sync.service.ts`, `upstash-redis-sync.service.ts`, `redis-transport.ts` | Delete | Mailbox backends removed (decision 4). |
-| `src/adapters/obsidian/loro-syncable-document.ts` | Delete | Replaced by `note-store` + `vault-model`. |
-| `src/security.ts` | Delete | `secretKey` and fake-salt PBKDF2 removed. |
-| `src/utils/greedy-batcher.ts`, `src/utils/node-metadata.ts`, `src/utils/obsidian-fetch.ts` | Delete | Only used by deleted code, or unused. |
+| `src/adapters/storage/s3-sync.service.ts`, `s3-fallback.service.ts` | Delete | Leader snapshot overwrite; replaced by `s3-object-store.ts` + durable layer. |
+| `src/adapters/network/mailbox-sync-orchestrator.ts`, `firebase-sync.service.ts`, `upstash-redis-sync.service.ts`, `redis-transport.ts` | Delete | Mailbox backends removed. |
+| `src/adapters/obsidian/loro-syncable-document.ts` | Delete | Replaced by `note-store.ts` + `vault-model.ts`. |
+| `src/security.ts` | Delete | `secretKey` and static-salt PBKDF2 removed. |
+| `src/utils/greedy-batcher.ts`, `src/utils/node-metadata.ts`, `src/utils/obsidian-fetch.ts`, `src/utils/lru-cache.ts` | Delete | Unused or replaced (`lru-cache.ts` imported global `logger` and is replaced by a dependency-free `Map` LRU in `note-store.ts`). |
 | `src/dev-config.ts` | Delete | Tunables for the old reconciliation protocol only. |
+| `src/ui/components/sidebar/SyncTab.svelte`, `HistoryTab.svelte`, `RoomsTab.svelte`, `src/ui/components/views/RoomsView.svelte`, `src/ui/components/SyncHealth.svelte`, `HistoryViewOld.svelte` | Delete | Unused Lorem Ipsum placeholders (`SyncTab`/`HistoryTab`) or legacy P2P/Rooms UI. |
 | `src/adapters/network/trystero-adapter.ts`, `trystero-local-strategy.ts`, `local-server.service.ts`, `local-network-host-election.service.ts`, `lan-discovery.service.ts`, `webrtc.service.ts`, `mqtt.service.ts` | Move → `archive/live-layer/` | R3 reference (§13). |
-| `src/core/engine/network-manager.service.ts`, `file-transfer.service.ts`, `chunk-engine.service.ts`, `asset-prober.service.ts`, `presence.service.ts`, `src/core/interfaces/network.ts`, `src/core/interfaces/p2p-types.ts` | Move → `archive/live-layer/` | R3 reference; brief §B keeps the transfer code for no-bucket attachments. |
+| `src/core/engine/network-manager.service.ts`, `file-transfer.service.ts`, `chunk-engine.service.ts`, `asset-prober.service.ts`, `presence.service.ts`, `src/core/interfaces/network.ts`, `src/core/interfaces/p2p-types.ts` | Move → `archive/live-layer/` | R3 reference; keeps transfer code for future P2P attachments. |
 | `src/mqtt-patched.ts`, `src/cursor-extension.ts`, `src/ui/components/RoomView.svelte`, `src/ui/components/NetworkStatus.svelte` | Move → `archive/live-layer/` | Live-layer UI and MQTT patch; R3. |
 | `tests/trystero-adapter.test.ts`, `webrtc.service.test.ts`, `mqtt.service.test.ts`, `local-server.service.test.ts`, `network-manager.test.ts` | Move → `archive/live-layer/tests/` | Tests of archived modules. |
 | `tests/bidirectional-sync`, `binary-sync-repro`, `bootstrapper`, `conflict-resolution-loop`, `ghost-buffer`, `greedy-batcher`, `handle-remote-delete-race`, `healing-loop`, `leader-election.service`, `loro-document-hardening`, `loro-persistence`, `loro-tree-sync`, `mapping-storage`, `metadata-storage`, `multiplex-convergence`, `network-fault-tolerance`, `network-integration`, `note-blob-metadata`, `note-pulse`, `note-smoothness`, `repro-deletion-bug`, `repro-regression`, `s3-sync`, `slice2-integration`, `slice3-integration`, `sync-lifecycle-integration`, `sync-orchestrator-multiplex`, `trash-lifecycle`, `two-phase-sync`, `vault-reconciler` (`.test.ts`) and `tests/__helpers__/create-loro-service.ts` | Delete | Test deleted code or the old protocol. Their scenarios (delete races, trash, binary sync, bidirectional edits) are re-covered by the M1–M3 property and simulation tests. |
-| `tests/env.test.ts`, `tests/__mocks__/obsidian.ts` | Keep / Modify | Mock gains `loadLocalStorage`/`saveLocalStorage`, `metadataCache.getFileCache`. |
+| `tests/env.test.ts`, `tests/__mocks__/obsidian.ts` | Keep / Modify | Mock gains `loadLocalStorage`/`saveLocalStorage`, `metadataCache.getFileCache`, `requestUrl`, and `vault.adapter`. |
 
 ### Documentation
 
@@ -921,30 +928,31 @@ Work is ordered by milestone. Each milestone ends green on `npm run build`, `npm
 |---|---|---|
 | `docs/designs/serverless-sync-r1.md` | Create | This design. |
 | `docs/designs/serverless-sync-design.md` | Modify | Add a line under the status banner linking to the R1 design. |
-| `README.md` | Modify | Replace setup instructions (secret key, MQTT, LAN) with bucket setup, link QR, `Keep full copy`, `Free up space`, and the R1 limits (no live sync, plaintext bucket). |
-| `src/README.md`, `src/core/README.md`, `src/core/engine/README.md`, `src/core/interfaces/README.md`, `src/core/reconciler/README.md`, `src/adapters/README.md`, `src/adapters/network/README.md`, `src/adapters/storage/README.md`, `src/adapters/obsidian/README.md`, `src/ui/README.md`, `src/ui/components/README.md`, `src/ui/components/sidebar/README.md`, `src/ui/components/views/README.md`, `src/ui/views/README.md`, `src/ui/utils/README.md`, `src/utils/README.md` | Modify / Delete | Update each directory contract to the new modules; delete the READMEs for `src/core/engine`, `src/core/interfaces`, `src/core/reconciler` and `src/adapters/network` once those directories are empty, and create `src/core/{format,identity,model,view,bridge,durable,content,diagnostics,history,testing}/README.md` with one-paragraph contracts. |
-| `archive/live-layer/README.md` | Create | What is archived, why, and that it doesn't build. |
-| `CHANGELOG.md` | Modify | R1 entry: breaking change, new setup. |
-| `manifest.json`, `versions.json`, `package.json` version | Modify | Bump to `0.2.0` (breaking, clean break). |
+| `README.md` | Modify | Replace setup instructions (secret key, MQTT, LAN) with bucket setup, link QR, `Keep full copy`, `Free up space`, and R1 limits (no live sync, plaintext bucket). |
+| `src/README.md`, `src/core/README.md`, `src/adapters/README.md`, `src/adapters/storage/README.md`, `src/adapters/obsidian/README.md`, `src/ui/README.md`, `src/ui/components/README.md`, `src/ui/components/views/README.md`, `src/ui/views/README.md`, `src/ui/utils/README.md`, `src/utils/README.md` | Modify | Update directory contracts to the new 5-subdirectory core (`model/`, `bridge/`, `sync/`, `history/`, `testing/`). |
+| `src/core/engine/README.md`, `src/core/interfaces/README.md`, `src/core/reconciler/README.md`, `src/adapters/network/README.md`, `src/ui/components/sidebar/README.md` | Delete | Directories are empty after M2 removals. |
+| `archive/live-layer/README.md` | Create | Explains what is archived, why, and that it does not build. |
+| `CHANGELOG.md` | Modify | R1 entry: breaking change, no migration. |
+| `manifest.json`, `versions.json`, `package.json` version | Modify | Bump to `0.2.0` (breaking change, no migration). |
 
 ### Verification Plan
 
 *   **Compilation/Build**: `npm run build` (`tsc -noEmit` + esbuild production).
-*   **Static Analysis & Linting**: `npm run lint` with the new `.eslintrc.cjs`; the `src/core/**` import ban must report zero violations.
+*   **Static Analysis & Linting**: `npm run lint` with `.eslintrc.cjs`; the `src/core/**` import ban must report zero violations.
 *   **Unit Tests**: `npm test` — all `tests/core/**`, `tests/adapters/**`.
-*   **Simulation / Property Tests**: `tests/sim/**` with at least 200 fast-check runs per property in CI and a fixed seed list for regressions. Exit checks per milestone as stated above.
+*   **Simulation / Property Tests**: `tests/sim/**` with at least 200 `fast-check` runs per property in CI and a fixed seed list for regressions. Exit checks per milestone as stated above.
 *   **Node smoke test**: `npm run test:smoke`.
 *   **Test Coverage Requirement**: ≥ 85% line coverage for `src/core/**` (`jest --coverage --collectCoverageFrom='src/core/**'`), excluding `src/core/testing/**`.
-*   **Manual E2E (R1 exit, from the brief's M2/M3 rows)**: real desktop + iPhone on B2:
-    1.  CUJ 1–2: set up, link by QR, tree visible on the phone with placeholders.
-    2.  Edits both ways arrive within about 2 minutes.
-    3.  Kill the phone mid-edit; the edit arrives after relaunch (CUJ 5).
-    4.  Same daily note created offline on both (CUJ 3).
-    5.  Agent appends with Obsidian closed (CUJ 4).
-    6.  Delete vs edit (CUJ 7).
-    7.  `Free up space` on a folder, then reopen a file.
-    8.  `mirror/` in the B2 web console matches the vault after compaction.
-    9.  `Export diagnostics` on the phone produces a file with no note text.
+*   **Manual E2E (R1 exit)**: real desktop + iPhone on B2:
+    1.  CUJ 1–2: set up, link by QR, tree visible on the phone with placeholders within 10 s.
+    2.  Edits both ways arrive within `≤ 120 s` on the other device.
+    3.  Kill the phone mid-edit; the edit arrives on desktop after relaunch (CUJ 5).
+    4.  Same daily note created offline on both devices (CUJ 3): both converge to one file containing both edits with no `(Conflict` file and show the merge notice.
+    5.  Agent appends to a fetched note with Obsidian closed (CUJ 4): on reopen, both the remote phone edit and the agent's append are present, and History tags the append `"external edit"`.
+    6.  Delete on desktop vs offline edit on phone (CUJ 7): on reconnect, the file is restored on both devices with the phone's edit and both show the restore notice.
+    7.  `"Free up space"` on a folder, then reopen a file: freed files become placeholders on disk, and reopening fetches and restores full content without data loss.
+    8.  `mirror/` in the B2 web console matches live vault notes after compaction.
+    9.  `"Export diagnostics"` on the phone produces `p2p-diagnostics-*.json` containing no plaintext note text or file names.
 
 --------------------------------------------------------------------------------
 
