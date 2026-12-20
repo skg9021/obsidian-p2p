@@ -1,9 +1,18 @@
-# Core
+# `src/core/` — Node-Runnable Sync Core
 
-## Overview
-Contains the Obsidian-decoupled P2P synchronization core: shared type/protocol/storage contracts, the CRDT and network synchronization engine, and the filesystem-to-CRDT vault reconciler.
+## Boundary Invariant
+`src/core/**` MUST NOT import `obsidian`, `svelte`, `svelte/*`, `src/adapters/**`, `src/ui/**`, `src/utils/logger`, `src/settings*`, or `src/main`. This boundary is enforced by `.eslintrc.cjs` (`npm run lint:core`) and verified in plain Node by `npm run test:smoke` (`scripts/core-smoke.mjs`).
 
-## Subdirectories & Boundaries
-- `engine`: [./engine/README.md](./engine/README.md) - P2P synchronization runtime implementing WASM-backed Loro CRDT management, per-note `DocRepository`, multi-adapter `NetworkManager`, `SyncOrchestrator`, semantic conflict resolution, chunked binary `FileTransferService`, presence, history collation, leader election, encrypted config sharing, and lifecycle tracking.
-- `interfaces`: [./interfaces/README.md](./interfaces/README.md) - Foundational TypeScript contracts, `SystemState` lifecycle enum, `SyncMessage` wire-protocol discriminated union, `MailboxBackend`, and storage/filesystem/network/CRDT abstractions.
-- `reconciler`: [./reconciler/README.md](./reconciler/README.md) - Bidirectional filesystem-to-CRDT vault reconciler (`VaultReconciler`), path-to-node mapping/hash state (`ReconciliationState`), and syncable path filtering (`VaultFilter`).
+**Global R1 Invariant:** Nothing in `src/core/**` deletes bucket objects (`ObjectStore` intentionally omits `delete`).
+
+## Entry Points
+- `ports.ts` — All external port interfaces (`ObjectStore`, `LocalStore`, `DiskPort`, `SecureStore`, `PlatformEnv`, `EditorPort`, `Clock`, `Random`, `Logger`), `ObjectStoreError`, and `BucketMetadata`.
+- `sync-core.ts` — `createSyncCore({ ports, vaultId, settings, ... }) → SyncCore` composition root wiring model, view, bridge, outbox, uploader, verifier, poller, compactor, content fetcher, diagnostics, and optional history provider.
+- `index.ts` — Public core exports (`createSyncCore`, `SyncCore`, port types, and core module exports).
+
+## 5-Subdirectory Core Layout
+- `model/` — Deterministic `docIdFor` (`doc-id.ts`), genesis content (`genesis.ts`), `VaultModel` (`vault-model.ts`), LRU-cached `NoteStore` (`note-store.ts`), and pure `computeView` (`tree-view.ts`).
+- `bridge/` — `DiskBridge` (`disk-bridge.ts`: 3-way merge via `forkAt(base.frontier)`, strictly read-only placeholders, exact-hash rename detection) and `VaultFilter` (`vault-filter.ts`).
+- `sync/` — Signed `OP2P` envelopes & key builders (`envelope.ts`), Ed25519 `DeviceIdentity` (`device-identity.ts`), crash-safe `Outbox` (`outbox.ts`), create-only `Uploader` (`uploader.ts`), `BatchVerifier` (`verifier.ts`), `Poller` (`poller.ts`), cumulative manifests / sequential `Compactor` / `mirror/` writer (`compactor.ts`), on-demand `ContentFetcher` (`content-fetcher.ts`), and `LogBuffer` / `BackupStatusObservable` (`diagnostics.ts`).
+- `history/` — `HistoryService` (`history.service.ts`), `HistoryCollator` (`history-collator.ts`), `history-types.ts`, and `history-utils.ts`.
+- `testing/` — In-memory test doubles (`InMemoryObjectStore` with fault injection, `InMemoryLocalStore`, `MemoryDisk`).

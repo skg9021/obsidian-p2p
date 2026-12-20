@@ -12,17 +12,17 @@
 | Slice | Milestone | Status | Title | Type | Blocked By |
 |---|---|---|---|---|---|
 | [Slice 1](#slice-1-m0-upgrade-tooling-enforce-core-boundary-and-pass-node-envelope-smoke-test) | M0 | Done | Upgrade tooling, enforce core boundary, and pass Node envelope smoke test | AFK | None |
-| [Slice 2](#slice-2-m0-simulation-harness-with-fault-injection-and-redacted-diagnostics-log-buffer) | M0 | Todo | Simulation harness with fault injection and redacted diagnostics log buffer | AFK | Slice 1 |
+| [Slice 2](#slice-2-m0-simulation-harness-with-fault-injection-and-redacted-diagnostics-log-buffer) | M0 | Done | Simulation harness with fault injection and redacted diagnostics log buffer | AFK | Slice 1 |
 | [Slice 3](#slice-3-m1-deterministic-doc-ids-genesis-content-vault-model-note-store-and-pure-tree-view) | M1 | Done | Deterministic doc IDs, genesis content, vault model, note store, and pure tree view | AFK | Slice 1 |
 | [Slice 4](#slice-4-m1-disk-bridge-with-3-way-merge-read-only-placeholders-and-exact-hash-rename-detection) | M1 | Done | Disk bridge with 3-way merge, read-only placeholders, and exact-hash rename detection | AFK | Slice 3 |
 | [Slice 5](#slice-5-m1-multi-device-merge-property-tests-in-simulation-harness) | M1 | Done | Multi-device merge property tests in simulation harness | AFK | Slice 2, Slice 4 |
-| [Slice 6](#slice-6-m2-core-bucket-sync-engine-identity-outbox-uploader-verifier-poller-synccore) | M2 | Todo | Core bucket sync engine (identity, outbox, uploader, verifier, poller, `SyncCore`) | AFK | Slice 5 |
-| [Slice 7](#slice-7-m2-s3-objectstore-and-localsecurestore-adapters) | M2 | Todo | S3 ObjectStore and LocalSecureStore adapters | AFK | Slice 1 |
-| [Slice 8](#slice-8-m2-core-history-service-and-collator-on-the-new-vaultnote-model) | M2 | Todo | Core history service and collator on the new vault/note model | AFK | Slice 3 |
-| [Slice 9](#slice-9-m2-obsidian-adapters-settingsqrsidebar-ui-and-atomic-cutover-from-legacy-engine) | M2 | Todo | Obsidian adapters, settings/QR/sidebar UI, and atomic cutover from legacy engine | AFK | Slice 6, Slice 7, Slice 8 |
-| [Slice 10](#slice-10-m3-cumulative-manifests-sequential-compaction-and-mirror-projection) | M3 | Todo | Cumulative manifests, sequential compaction, and `mirror/` projection | AFK | Slice 6 |
-| [Slice 11](#slice-11-m3-on-demand-content-fetcher-keep-full-copy-free-up-space-and-catch-up-simulation) | M3 | Todo | On-demand content fetcher, `Keep full copy`, `Free up space`, and catch-up simulation | AFK | Slice 9, Slice 10 |
-| [Slice 12](#slice-12-r1-exit-documentation-directory-contracts-020-version-bump-and--85-core-coverage-gate) | R1 Exit | Todo | Documentation, directory contracts, `0.2.0` version bump, and ≥ 85% core coverage gate | AFK | Slice 11 |
+| [Slice 6](#slice-6-m2-core-bucket-sync-engine-identity-outbox-uploader-verifier-poller-synccore) | M2 | Done | Core bucket sync engine (identity, outbox, uploader, verifier, poller, `SyncCore`) | AFK | Slice 5 |
+| [Slice 7](#slice-7-m2-s3-objectstore-and-localsecurestore-adapters) | M2 | Done | S3 ObjectStore and LocalSecureStore adapters | AFK | Slice 1 |
+| [Slice 8](#slice-8-m2-core-history-service-and-collator-on-the-new-vaultnote-model) | M2 | Done | Core history service and collator on the new vault/note model | AFK | Slice 3 |
+| [Slice 9](#slice-9-m2-obsidian-adapters-settingsqrsidebar-ui-and-atomic-cutover-from-legacy-engine) | M2 | Done | Obsidian adapters, settings/QR/sidebar UI, and atomic cutover from legacy engine | AFK | Slice 6, Slice 7, Slice 8 |
+| [Slice 10](#slice-10-m3-cumulative-manifests-sequential-compaction-and-mirror-projection) | M3 | Done | Cumulative manifests, sequential compaction, and `mirror/` projection | AFK | Slice 6 |
+| [Slice 11](#slice-11-m3-on-demand-content-fetcher-keep-full-copy-free-up-space-and-catch-up-simulation) | M3 | Done | On-demand content fetcher, `Keep full copy`, `Free up space`, and catch-up simulation | AFK | Slice 9, Slice 10 |
+| [Slice 12](#slice-12-r1-exit-documentation-directory-contracts-020-version-bump-and--85-core-coverage-gate) | R1 Exit | Done | Documentation, directory contracts, `0.2.0` version bump, and ≥ 85% core coverage gate | AFK | Slice 11 |
 | [Slice 13](#slice-13-r1-exit-manual-e2e-verification-on-desktop--iphone-with-backblaze-b2) | R1 Exit | Todo | Manual E2E verification on desktop + iPhone with Backblaze B2 | HITL | Slice 12 |
 
 ---
@@ -83,7 +83,7 @@ Stand up the Node-runnable core foundation, upgrade dependencies/lint/CI, define
 ---
 
 ## Slice 2: M0: Simulation harness with fault injection and redacted diagnostics log buffer
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§10 Diagnostics and status](../docs/designs/serverless-sync-r1.md#L334-L340), [§12 Simulation harness](../docs/designs/serverless-sync-r1.md#L347-L350), [Detailed Plan Items 8, 10–13](../docs/designs/serverless-sync-r1.md#L673-L708)
 
@@ -107,10 +107,10 @@ Build the remaining in-memory test doubles, the core diagnostics log buffer & ba
   - Unit tests for `LogBuffer` ring eviction and recursive redaction of `path`/`name`/`text`.
 
 ### Acceptance criteria
-- [ ] `tests/sim/harness.test.ts` passes: 3 simulated devices converge on identical verified batch sets under dropped, reordered, duplicated, and delayed `InMemoryObjectStore` faults.
-- [ ] `LogBuffer.export(true)` recursively replaces `path`, `name`, and `text` fields with 8-hex sha256 prefixes and caps in-memory entries at 5,000.
-- [ ] `src/utils/logger.ts` implements the core `Logger` port and forwards entries to an attached `LogBuffer`.
-- [ ] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
+- [x] `tests/sim/harness.test.ts` passes: 3 simulated devices converge on identical verified batch sets under dropped, reordered, duplicated, and delayed `InMemoryObjectStore` faults.
+- [x] `LogBuffer.export(true)` recursively replaces `path`, `name`, and `text` fields with 8-hex sha256 prefixes and caps in-memory entries at 5,000.
+- [x] `src/utils/logger.ts` implements the core `Logger` port and forwards entries to an attached `LogBuffer`.
+- [x] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
 
 ### User Stories Covered
 - **G8 (Visible failures & redacted diagnostics):** Local ring-buffer logging with redaction and `BackupStatus` observable.
@@ -240,7 +240,7 @@ Integrate the M1 core stack (`VaultModel`, `NoteStore`, `TreeView`, `DiskBridge`
 ---
 
 ## Slice 6: M2: Core bucket sync engine (identity, outbox, uploader, verifier, poller, `SyncCore`)
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§5 Device identity](../docs/designs/serverless-sync-r1.md#L250-L259), [§7 Bucket format](../docs/designs/serverless-sync-r1.md#L274-L296), [§8 Durable layer](../docs/designs/serverless-sync-r1.md#L297-L329), [§9 Outbox](../docs/designs/serverless-sync-r1.md#L330-L333), [Detailed Plan Items 24, 26–30, 39](../docs/designs/serverless-sync-r1.md#L771-L874)
 
@@ -276,11 +276,11 @@ Build the complete Node-runnable durable bucket sync engine (`SyncCore`) with se
   - `tests/sim/bucket-sync.test.ts`: 3 `SyncCore` devices on `InMemoryObjectStore` with faults and crashes between outbox write and upload → convergence with zero data loss (CUJ 5).
 
 ### Acceptance criteria
-- [ ] `npm run test:smoke` passes with two `SyncCore` instances syncing a note edit through `InMemoryObjectStore` in plain Node.
-- [ ] `tests/core/{uploader,verifier,poller}.test.ts` and `tests/sim/bucket-sync.test.ts` (including crash-between-outbox-and-upload CUJ 5) all pass.
-- [ ] Uploader never calls `delete` on `ObjectStore`, never re-uploads remote changes, and removes outbox entries only after confirmed `PUT`.
-- [ ] Reader enters read-only mode when encountering `minReaderVersion > FORMAT_VERSION`.
-- [ ] `npm run build`, `npm run lint`, and `npm test` remain green (legacy plugin untouched).
+- [x] `npm run test:smoke` passes with two `SyncCore` instances syncing a note edit through `InMemoryObjectStore` in plain Node.
+- [x] `tests/core/{uploader,verifier,poller}.test.ts` and `tests/sim/bucket-sync.test.ts` (including crash-between-outbox-and-upload CUJ 5) all pass.
+- [x] Uploader never calls `delete` on `ObjectStore`, never re-uploads remote changes, and removes outbox entries only after confirmed `PUT`.
+- [x] Reader enters read-only mode when encountering `minReaderVersion > FORMAT_VERSION`.
+- [x] `npm run build`, `npm run lint`, and `npm test` remain green (legacy plugin untouched).
 
 ### User Stories Covered
 - **G1 (Leaderless durable backup), G2 (Cross-device sync ≤ 130 s), G5 (Nothing lost on kill), G8 (Check bucket, diagnostics, rate-limited errors)**.
@@ -293,7 +293,7 @@ Build the complete Node-runnable durable bucket sync engine (`SyncCore`) with se
 ---
 
 ## Slice 7: M2: S3 ObjectStore and LocalSecureStore adapters
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§5 Device identity](../docs/designs/serverless-sync-r1.md#L250-L259), [§7 Bucket format](../docs/designs/serverless-sync-r1.md#L274-L296), [Detailed Plan Items 25, 31, 39](../docs/designs/serverless-sync-r1.md#L778-L874)
 
@@ -312,10 +312,10 @@ Implement the two new standalone platform adapters (`S3ObjectStore` over `Obsidi
   - Verifies request shapes (`forcePathStyle`, `IfNoneMatch`, `StartAfter`, `Delimiter`), 412 → `'exists'`, 404 → `null`, `ObjectStoreError` mapping, and `getBucketMetadata()` pass/fail/unknown handling against a mocked `ObsidianHttpHandler`.
 
 ### Acceptance criteria
-- [ ] `tests/adapters/s3-object-store.test.ts` passes all S3 request-shape, status-mapping, and metadata tests.
-- [ ] `S3ObjectStore` writes no `.probe` objects and exposes no `delete` method.
-- [ ] `LocalSecureStore` stores device keys in Obsidian localStorage (never in the vault folder or `data.json`).
-- [ ] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
+- [x] `tests/adapters/s3-object-store.test.ts` passes all S3 request-shape, status-mapping, and metadata tests.
+- [x] `S3ObjectStore` writes no `.probe` objects and exposes no `delete` method.
+- [x] `LocalSecureStore` stores device keys in Obsidian localStorage (never in the vault folder or `data.json`).
+- [x] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
 
 ### User Stories Covered
 - **G1 (S3-compatible bucket backend)**, **G8 (Check bucket metadata & HTTP status reporting)**, **D3 (Device key stored outside vault folder)**.
@@ -326,7 +326,7 @@ Implement the two new standalone platform adapters (`S3ObjectStore` over `Obsidi
 ---
 
 ## Slice 8: M2: Core history service and collator on the new vault/note model
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§13 What R1 keeps](../docs/designs/serverless-sync-r1.md#L351-L359), [Detailed Plan Item 35](../docs/designs/serverless-sync-r1.md#L833-L844)
 
@@ -344,9 +344,9 @@ Build the decoupled, Node-runnable `src/core/history/` modules on top of `VaultM
   - Port and expand `tests/history-collator.test.ts`, plus unit tests for `HistoryService` (`"external edit"` commit messages and `revert(docId, frontier)` creating a new commit).
 
 ### Acceptance criteria
-- [ ] `src/core/history/**` passes `npm run lint:core` with zero forbidden imports (`obsidian`, `svelte`, `utils/logger`, `ui/**`).
-- [ ] `HistoryService` surfaces `"external edit"` commit tags and `revert(docId, frontier)` applies a new commit restoring text at `frontier`.
-- [ ] `tests/core/history-collator.test.ts` passes, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
+- [x] `src/core/history/**` passes `npm run lint:core` with zero forbidden imports (`obsidian`, `svelte`, `utils/logger`, `ui/**`).
+- [x] `HistoryService` surfaces `"external edit"` commit tags and `revert(docId, frontier)` applies a new commit restoring text at `frontier`.
+- [x] `tests/core/history-collator.test.ts` passes, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
 
 ### User Stories Covered
 - **CUJ 4 (History marks agent edits as `"external edit"`)**, **D8 (History tab)**, **G9 (Core boundary)**.
@@ -357,7 +357,7 @@ Build the decoupled, Node-runnable `src/core/history/` modules on top of `VaultM
 ---
 
 ## Slice 9: M2: Obsidian adapters, settings/QR/sidebar UI, and atomic cutover from legacy engine
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§10 Diagnostics and status](../docs/designs/serverless-sync-r1.md#L334-L340), [§13 What R1 removes, archives, or keeps](../docs/designs/serverless-sync-r1.md#L351-L359), [Detailed Plan Items 32–38](../docs/designs/serverless-sync-r1.md#L813-L864), [Removals table](../docs/designs/serverless-sync-r1.md#L901-L924)
 
@@ -385,11 +385,11 @@ Wire `SyncCore` into Obsidian via the remaining adapters, rewritten settings, li
   - Remove `mqtt`, `trystero`, `@trystero-p2p/firebase`, `ws`, `@types/ws`, `@codemirror/{state,view}` from `package.json`; remove `aliasPlugin` from `esbuild.config.mjs`; widen `.eslintrc.cjs` `no-restricted-imports` override to `src/core/**`; remove `@trystero-p2p|trystero` from `jest.config.js` `transformIgnorePatterns`.
 
 ### Acceptance criteria
-- [ ] `npm run build` (`tsc -noEmit` + esbuild production) succeeds cleanly with zero legacy P2P/MQTT/WebRTC/mailbox code compiled.
-- [ ] `npm run lint` and `npm run lint:core` report zero violations with the import ban widened to all of `src/core/**`.
-- [ ] `npm test` and `npm run test:smoke` pass with all archived files excluded from compilation and test runs.
-- [ ] Settings UI renders Bucket, This device, and Diagnostics sections; Link QR displays the plaintext warning and validates `v === 1`.
-- [ ] Status bar, commands (`Check bucket`, `Export diagnostics`, `Sync now`, `Show link QR`, `Free up space`, `Fetch current file`), and History/Sync sidebar tabs are wired to `SyncCore`.
+- [x] `npm run build` (`tsc -noEmit` + esbuild production) succeeds cleanly with zero legacy P2P/MQTT/WebRTC/mailbox code compiled.
+- [x] `npm run lint` and `npm run lint:core` report zero violations with the import ban widened to all of `src/core/**`.
+- [x] `npm test` and `npm run test:smoke` pass with all archived files excluded from compilation and test runs.
+- [x] Settings UI renders Bucket, This device, and Diagnostics sections; Link QR displays the plaintext warning and validates `v === 1`.
+- [x] Status bar, commands (`Check bucket`, `Export diagnostics`, `Sync now`, `Show link QR`, `Free up space`, `Fetch current file`), and History/Sync sidebar tabs are wired to `SyncCore`.
 
 ### User Stories Covered
 - **G8 (Status bar, notices, Check bucket, Export diagnostics)**.
@@ -402,7 +402,7 @@ Wire `SyncCore` into Obsidian via the remaining adapters, rewritten settings, li
 ---
 
 ## Slice 10: M3: Cumulative manifests, sequential compaction, and `mirror/` projection
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§7 Bucket format](../docs/designs/serverless-sync-r1.md#L274-L296), [§8 Durable layer: catch-up, compaction, mirror](../docs/designs/serverless-sync-r1.md#L307-L329), [Detailed Plan Items 40, 42](../docs/designs/serverless-sync-r1.md#L875-L900)
 
@@ -424,10 +424,10 @@ Implement cumulative manifest building/merging, fresh-device catch-up of the vau
   - `tests/core/mirror-writer.test.ts` (mirror matches view paths, placeholders never mirrored, `_index.json` lists live paths).
 
 ### Acceptance criteria
-- [ ] Compaction writes per-doc snapshots create-only, writes the cumulative manifest last, evicts each doc sequentially, and never deletes bucket objects.
-- [ ] A crash between snapshot upload and manifest write leaves readers consistent on the prior manifest.
-- [ ] `mirror/<diskPath>` and `mirror/_index.json` accurately reflect live compacted notes and never contain placeholder content.
-- [ ] `tests/core/{manifest,compactor,mirror-writer}.test.ts` pass, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
+- [x] Compaction writes per-doc snapshots create-only, writes the cumulative manifest last, evicts each doc sequentially, and never deletes bucket objects.
+- [x] A crash between snapshot upload and manifest write leaves readers consistent on the prior manifest.
+- [x] `mirror/<diskPath>` and `mirror/_index.json` accurately reflect live compacted notes and never contain placeholder content.
+- [x] `tests/core/{manifest,compactor,mirror-writer}.test.ts` pass, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
 
 ### User Stories Covered
 - **G6 (Fast catch-up from cumulative manifests)**, **G7 (Readable `mirror/` backup)**, **D11 (No stale mirror deletion; `_index.json` lists live paths)**.
@@ -438,7 +438,7 @@ Implement cumulative manifest building/merging, fresh-device catch-up of the vau
 ---
 
 ## Slice 11: M3: On-demand content fetcher, `Keep full copy`, `Free up space`, and catch-up simulation
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§6 Content on demand](../docs/designs/serverless-sync-r1.md#L260-L273), [Detailed Plan Items 41–42](../docs/designs/serverless-sync-r1.md#L886-L900)
 
@@ -458,11 +458,11 @@ Implement on-demand note and attachment fetching, the foreground `Keep full copy
   - `tests/sim/catch-up.test.ts`: 3 devices edit/compact, then a fresh 4th device links → sees full file tree with placeholders without downloading note content → opens any note (and embedded attachment) on demand → converges to identical content as the other 3 devices (CUJ 2, CUJ 6).
 
 ### Acceptance criteria
-- [ ] Fresh 4th device in `tests/sim/catch-up.test.ts` catches up to the full file tree with placeholders without downloading note snapshots/payloads, then fetches notes and blobs on demand to exact content parity (CUJ 2, CUJ 6).
-- [ ] Opening an unfetched note offline keeps the placeholder, writes nothing to the bucket, and emits `"Connect to fetch."`.
-- [ ] `Keep full copy` fetches all unfetched docs/blobs at concurrency 2 in the foreground with progress on `queue$`.
-- [ ] `Free up space` skips any file with pending outbox entries and turns safe files back into placeholders.
-- [ ] `tests/core/content-fetcher.test.ts` and `tests/sim/catch-up.test.ts` pass, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
+- [x] Fresh 4th device in `tests/sim/catch-up.test.ts` catches up to the full file tree with placeholders without downloading note snapshots/payloads, then fetches notes and blobs on demand to exact content parity (CUJ 2, CUJ 6).
+- [x] Opening an unfetched note offline keeps the placeholder, writes nothing to the bucket, and emits `"Connect to fetch."`.
+- [x] `Keep full copy` fetches all unfetched docs/blobs at concurrency 2 in the foreground with progress on `queue$`.
+- [x] `Free up space` skips any file with pending outbox entries and turns safe files back into placeholders.
+- [x] `tests/core/content-fetcher.test.ts` and `tests/sim/catch-up.test.ts` pass, and `npm run build`, `npm run lint`, `npm test`, `npm run test:smoke` are green.
 
 ### User Stories Covered
 - **G6 (Fast setup of new device, content on demand)**.
@@ -475,7 +475,7 @@ Implement on-demand note and attachment fetching, the foreground `Keep full copy
 ---
 
 ## Slice 12: R1 Exit: Documentation, directory contracts, `0.2.0` version bump, and ≥ 85% core coverage gate
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [Documentation table](../docs/designs/serverless-sync-r1.md#L925-L937), [Verification Plan](../docs/designs/serverless-sync-r1.md#L938-L945)
 
@@ -494,10 +494,10 @@ Bring all repository documentation, per-directory README contracts, version meta
   - Run `npx jest --coverage --collectCoverageFrom='src/core/**/*.ts' --collectCoverageFrom='!src/core/testing/**'` and fill any unit-test gaps to reach ≥ 85% line coverage.
 
 ### Acceptance criteria
-- [ ] All documentation and directory README updates/deletions from the [Documentation table](../docs/designs/serverless-sync-r1.md#L925-L937) are complete.
-- [ ] `manifest.json`, `versions.json`, and `package.json` are bumped to `0.2.0` with a matching `CHANGELOG.md` entry.
-- [ ] Line coverage for `src/core/**` (excluding `src/core/testing/**`) is ≥ 85%.
-- [ ] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
+- [x] All documentation and directory README updates/deletions from the [Documentation table](../docs/designs/serverless-sync-r1.md#L925-L937) are complete.
+- [x] `manifest.json`, `versions.json`, and `package.json` are bumped to `0.2.0` with a matching `CHANGELOG.md` entry.
+- [x] Line coverage for `src/core/**` (excluding `src/core/testing/**`) is ≥ 85%.
+- [x] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
 
 ### User Stories Covered
 - **G9 (Testable core & coverage gate)** and R1 documentation/release readiness.
