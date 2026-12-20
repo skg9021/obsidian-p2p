@@ -1,0 +1,168 @@
+import { App, Notice, Plugin, TAbstractFile, TFile, TFolder } from 'obsidian';
+import type { SyncCore } from '../../core/sync-core';
+
+export interface CommandDeps {
+  app: App;
+  plugin: Plugin;
+  getCore: () => SyncCore | null;
+  showLinkQr: () => void;
+}
+
+function collectPaths(target: TAbstractFile): string[] {
+  if (target instanceof TFile) {
+    return [target.path];
+  }
+  if (target instanceof TFolder) {
+    const paths: string[] = [];
+    const walk = (folder: TFolder): void => {
+      for (const child of folder.children) {
+        if (child instanceof TFile) {
+          paths.push(child.path);
+        } else if (child instanceof TFolder) {
+          walk(child);
+        }
+      }
+    };
+    walk(target);
+    return paths;
+  }
+  return [];
+}
+
+export async function exportDiagnosticsToVault(app: App, core: SyncCore): Promise<string> {
+  const payload = await core.exportDiagnostics(true);
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const filename = `p2p-diagnostics-${stamp}.json`;
+  await app.vault.adapter.write(filename, payload);
+  return filename;
+}
+
+/**
+ * Registers R1 Obsidian commands and the file-menu "Free up space" action.
+ */
+export function registerCommands(deps: CommandDeps): void {
+  const { app, plugin, getCore, showLinkQr } = deps;
+
+  const requireCore = (): SyncCore | null => {
+    const core = getCore();
+    if (!core) {
+      new Notice('Sync is not configured yet. Configure bucket settings first.');
+      return null;
+    }
+    return core;
+  };
+
+  plugin.addCommand({
+    id: 'p2p-check-bucket',
+    name: 'Check bucket',
+    callback: async () => {
+      const core = requireCore();
+      if (!core) return;
+      new Notice('Checking bucket...');
+      const res = await core.checkBucket();
+      if (res.ok) {
+        new Notice(
+          `Bucket OK (vault.json: ${res.vaultJson}, versioning: ${res.metadata.versioning}, lifecycle: ${res.metadata.lifecycle})`,
+        );
+      } else {
+        new Notice(`Bucket check failed: ${res.errors.join('; ') || 'unknown error'}`);
+      }
+    },
+  });
+
+  plugin.addCommand({
+    id: 'p2p-export-diagnostics',
+    name: 'Export diagnostics',
+    callback: async () => {
+      const core = requireCore();
+      if (!core) return;
+      try {
+        const filename = await exportDiagnosticsToVault(app, core);
+        new Notice(`Diagnostics exported to ${filename}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        new Notice(`Failed to export diagnostics: ${msg}`);
+      }
+    },
+  });
+
+  plugin.addCommand({
+    id: 'p2p-sync-now',
+    name: 'Sync now',
+    callback: async () => {
+      const core = requireCore();
+      if (!core) return;
+      try {
+        await core.flushNow();
+        await core.pollNow();
+        new Notice('Sync complete.');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        new Notice(`Sync failed: ${msg}`);
+      }
+    },
+  });
+
+  plugin.addCommand({
+    id: 'p2p-show-link-qr',
+    name: 'Show link QR',
+    callback: () => {
+      showLinkQr();
+    },
+  });
+
+  const runFreeUpSpace = async (paths: string[]): Promise<void> => {
+    const core = requireCore();
+    if (!core || paths.length === 0) return;
+    const { freed, skipped } = await core.freeUpSpace(paths);
+    if (skipped.length > 0) {
+      new Notice(
+        `Freed ${freed.length} file(s); skipped ${skipped.length} with pending uploads.`,
+      );
+    } else {
+      new Notice(`Freed space for ${freed.length} file(s).`);
+    }
+  };
+
+  plugin.addCommand({
+    id: 'p2p-free-up-space',
+    name: 'Free up space for current file/folder',
+    callback: async () => {
+      const active = app.workspace.getActiveFile();
+      if (!active) {
+        new Notice('No active file to free up space for.');
+        return;
+      }
+      await runFreeUpSpace([active.path]);
+    },
+  });
+
+  plugin.addCommand({
+    id: 'p2p-fetch-current-file',
+    name: 'Fetch current file',
+    callback: async () => {
+      const core = requireCore();
+      if (!core) return;
+      const active = app.workspace.getActiveFile();
+      if (!active) {
+        new Notice('No active file to fetch.');
+        return;
+      }
+      await core.fetch(active.path);
+    },
+  });
+
+  plugin.registerEvent(
+    app.workspace.on('file-menu', (menu, file) => {
+      menu.addItem((item) => {
+        item
+          .setTitle('Free up space')
+          .setIcon('cloud-off')
+          .onClick(() => {
+            const paths = collectPaths(file);
+            void runFreeUpSpace(paths);
+          });
+      });
+    }),
+  );
+}

@@ -1,24 +1,21 @@
 <script lang="ts">
   import SyncView from "./views/SyncView.svelte";
-  import RoomsView from "./views/RoomsView.svelte";
   import HistoryView from "./views/HistoryView.svelte";
+  import type P2PSyncPlugin from "../../main";
 
-  export let plugin: any;
+  export let plugin: P2PSyncPlugin;
   export let activeTab: string = "sync";
 
   const views = {
     sync: SyncView,
-    rooms: RoomsView,
     history: HistoryView,
   };
 
-  $: ActiveView = views[activeTab as keyof typeof views];
+  $: ActiveView = views[activeTab as keyof typeof views] ?? SyncView;
 </script>
 
 <div class="p2p-sidebar-view-content">
-  {#if ActiveView}
-    <svelte:component this={ActiveView} {plugin} />
-  {/if}
+  <svelte:component this={ActiveView} {plugin} />
 </div>
 
 <style>

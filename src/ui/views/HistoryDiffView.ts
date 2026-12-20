@@ -1,92 +1,109 @@
-import { ItemView, WorkspaceLeaf, Notice, ViewStateResult } from 'obsidian';
+import type { OpId } from 'loro-crdt';
+import { ItemView, Notice, ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import type P2PSyncPlugin from '../../main';
 import DiffView from '../components/views/DiffView.svelte';
 
 export const VIEW_TYPE_HISTORY_DIFF = 'p2p-history-diff-view';
 
+interface HistoryDiffState {
+  historicalContent?: string;
+  currentContent?: string;
+  fileName?: string;
+  filePath?: string;
+  docId?: string;
+  frontiers?: OpId[];
+  versionLabel?: string;
+}
+
 export class HistoryDiffView extends ItemView {
-    private component?: DiffView;
-    private plugin: P2PSyncPlugin;
-    private historicalContent: string = '';
-    private currentContent: string = '';
-    private fileName: string = '';
-    private versionLabel: string = '';
-    private nodeId: string = '';
+  private component?: DiffView;
+  private historicalContent = '';
+  private currentContent = '';
+  private fileName = '';
+  private filePath = '';
+  private docId = '';
+  private frontiers: OpId[] = [];
+  private versionLabel = '';
 
-    constructor(leaf: WorkspaceLeaf, plugin: P2PSyncPlugin) {
-        super(leaf);
-        this.plugin = plugin;
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly plugin: P2PSyncPlugin,
+  ) {
+    super(leaf);
+  }
+
+  getViewType(): string {
+    return VIEW_TYPE_HISTORY_DIFF;
+  }
+
+  getDisplayText(): string {
+    return `Diff: ${this.fileName}`;
+  }
+
+  getIcon(): string {
+    return 'history';
+  }
+
+  async onOpen(): Promise<void> {
+    this.render();
+  }
+
+  async onClose(): Promise<void> {
+    if (this.component) {
+      this.component.$destroy();
+      this.component = undefined;
+    }
+  }
+
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const typed = (state ?? {}) as HistoryDiffState;
+    this.historicalContent = typed.historicalContent ?? '';
+    this.currentContent = typed.currentContent ?? '';
+    this.fileName = typed.fileName ?? 'Unknown File';
+    this.filePath = typed.filePath ?? '';
+    this.docId = typed.docId ?? '';
+    this.frontiers = Array.isArray(typed.frontiers) ? typed.frontiers : [];
+    this.versionLabel = typed.versionLabel ?? 'a previous version';
+
+    if (this.component) {
+      this.component.$set({
+        historicalContent: this.historicalContent,
+        currentContent: this.currentContent,
+        fileName: this.fileName,
+        nodeId: this.docId,
+      });
     }
 
-    getViewType() {
-        return VIEW_TYPE_HISTORY_DIFF;
-    }
+    await super.setState(state, result);
+  }
 
-    getDisplayText() {
-        return `Diff: ${this.fileName}`;
-    }
+  private render(): void {
+    const container = this.contentEl;
+    container.empty();
 
-    getIcon() {
-        return 'history';
-    }
-
-    async onOpen() {
-        this.render();
-    }
-
-    async onClose() {
-        if (this.component) {
-            this.component.$destroy();
-        }
-    }
-
-    async setState(state: any, result: ViewStateResult): Promise<void> {
-        this.historicalContent = state.historicalContent || '';
-        this.currentContent = state.currentContent || '';
-        this.fileName = state.fileName || 'Unknown File';
-        this.nodeId = state.nodeId || '';
-        this.versionLabel = state.versionLabel || 'a previous version';
-        
-        if (this.component) {
-            this.component.$set({
-                historicalContent: this.historicalContent,
-                currentContent: this.currentContent,
-                fileName: this.fileName,
-                nodeId: this.nodeId
-            });
-        }
-        
-        if ((this.leaf as any).updateHeader) {
-            (this.leaf as any).updateHeader();
-        }
-    }
-
-    private render() {
-        const container = this.containerEl.children[1];
-        container.empty();
-        
-        this.component = new DiffView({
-            target: container,
-            props: {
-                historicalContent: this.historicalContent,
-                currentContent: this.currentContent,
-                fileName: this.fileName,
-                nodeId: this.nodeId,
-                onRestore: async (content: string) => {
-                    if (this.nodeId && this.plugin.loroService) {
-                        try {
-                            const message = `Restored to version from ${this.versionLabel}`;
-                            await this.plugin.loroService.setText(this.nodeId, content, message);
-                            new Notice(`Restored "${this.fileName}" successfully.`);
-                            // Close the diff view automatically
-                            this.leaf.detach();
-                        } catch (e) {
-                            console.error("Restore failed:", e);
-                            new Notice(`Failed to restore "${this.fileName}": ${e.message}`);
-                        }
-                    }
-                }
-            }
-        });
-    }
+    this.component = new DiffView({
+      target: container,
+      props: {
+        historicalContent: this.historicalContent,
+        currentContent: this.currentContent,
+        fileName: this.fileName,
+        nodeId: this.docId,
+        onRestore: async () => {
+          const core = this.plugin.getSyncCore();
+          if (!core || !this.filePath || this.frontiers.length === 0) {
+            new Notice('Cannot restore: sync engine or version frontier unavailable.');
+            return;
+          }
+          try {
+            await core.revert(this.filePath, this.frontiers);
+            new Notice(`Restored "${this.fileName}" to ${this.versionLabel}.`);
+            this.leaf.detach();
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            new Notice(`Failed to restore "${this.fileName}": ${msg}`);
+          }
+        },
+      },
+    });
+  }
 }

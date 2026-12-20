@@ -6,7 +6,7 @@ module.exports = {
         '^.+\\.(ts|js|mjs)$': 'ts-jest',
     },
     transformIgnorePatterns: [
-        'node_modules/(?!(@trystero-p2p|trystero|@noble)/)'
+        'node_modules/(?!(@noble)/)'
     ],
     testMatch: ['**/tests/**/*.test.ts'],
     testPathIgnorePatterns: ['/node_modules/', '/archive/'],

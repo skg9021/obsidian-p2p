@@ -1,6 +1,6 @@
 <script lang="ts">
   import { obsidianIcon } from "../../utils/actions";
-  import { getInitials, getColor, formatTime, getHistoryKey } from "../../../utils/history-utils";
+  import { getInitials, getColor, formatTime, getHistoryKey } from "../../../core/history/history-utils";
 
   export let session: any; // CollatedSession | HistoryItem
   export let onOpenDiff: (session: any) => void;
