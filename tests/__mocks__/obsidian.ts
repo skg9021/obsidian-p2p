@@ -15,7 +15,10 @@ export class Plugin {
 export class App {
     vault: any;
     workspace: any;
+    metadataCache: any;
+    private localStorageData: Map<string, unknown> = new Map();
     constructor() {
+        const files = new Map<string, Uint8Array | string>();
         this.vault = {
             on: () => { },
             read: () => Promise.resolve(''),
@@ -24,13 +27,93 @@ export class App {
             createFolder: () => Promise.resolve(),
             getAbstractFileByPath: (): any => null,
             getMarkdownFiles: (): any[] => [],
+            adapter: {
+                exists: async (path: string) => files.has(path),
+                read: async (path: string) => {
+                    const v = files.get(path);
+                    if (typeof v === 'string') return v;
+                    if (v instanceof Uint8Array) return new TextDecoder().decode(v);
+                    throw new Error(`File not found: ${path}`);
+                },
+                readBinary: async (path: string) => {
+                    const v = files.get(path);
+                    if (v instanceof Uint8Array) {
+                        return v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength);
+                    }
+                    if (typeof v === 'string') {
+                        return new TextEncoder().encode(v).buffer;
+                    }
+                    throw new Error(`File not found: ${path}`);
+                },
+                write: async (path: string, data: string) => { files.set(path, data); },
+                writeBinary: async (path: string, data: ArrayBuffer) => {
+                    files.set(path, new Uint8Array(data));
+                },
+                remove: async (path: string) => { files.delete(path); },
+                rename: async (from: string, to: string) => {
+                    const v = files.get(from);
+                    if (v !== undefined) {
+                        files.set(to, v);
+                        files.delete(from);
+                    }
+                },
+                mkdir: async () => { },
+                stat: async (path: string) => {
+                    const v = files.get(path);
+                    if (v === undefined) return null;
+                    const size = typeof v === 'string' ? v.length : v.byteLength;
+                    return { type: 'file', ctime: 0, mtime: Date.now(), size };
+                },
+                list: async () => ({ files: Array.from(files.keys()), folders: [] }),
+            },
         };
         this.workspace = {
             onLayoutReady: (cb: any) => cb(),
             getActiveFile: () => null,
         };
+        this.metadataCache = {
+            getFileCache: (): any => null,
+        };
+    }
+    loadLocalStorage(key: string): any | null {
+        return this.localStorageData.has(key) ? this.localStorageData.get(key) : null;
+    }
+    saveLocalStorage(key: string, data: unknown | null): void {
+        if (data === null) {
+            this.localStorageData.delete(key);
+        } else {
+            this.localStorageData.set(key, data);
+        }
     }
 }
+
+export interface RequestUrlParam {
+    url: string;
+    method?: string;
+    contentType?: string;
+    body?: string | ArrayBuffer;
+    headers?: Record<string, string>;
+    throw?: boolean;
+}
+
+export interface RequestUrlResponse {
+    status: number;
+    headers: Record<string, string>;
+    arrayBuffer: ArrayBuffer;
+    json: any;
+    text: string;
+}
+
+const defaultRequestUrl = async (_request: RequestUrlParam | string): Promise<RequestUrlResponse> => ({
+    status: 200,
+    headers: {},
+    arrayBuffer: new ArrayBuffer(0),
+    json: null,
+    text: '',
+});
+
+export const requestUrl: (request: RequestUrlParam | string) => Promise<RequestUrlResponse> =
+    typeof jest !== 'undefined' ? jest.fn(defaultRequestUrl) : defaultRequestUrl;
 export class TFile {
     path: string;
     extension: string;
