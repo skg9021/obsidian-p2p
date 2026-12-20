@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0] - 2026-12-20
+
+### Breaking Changes
+- **Serverless Sync R1 Architecture (no automatic migration from `0.1.x`):** Replaced legacy P2P/MQTT/WebRTC/LAN/mailbox sync, leader election, and `secretKey` configuration with leaderless S3-compatible bucket sync (`settingsVersion: 1`, IndexedDB `p2p-sync-<vaultId>` v1). Existing `0.1.x` users must configure bucket settings fresh and link devices via Link QR.
+
+### Added
+- **Node-Runnable Core (`src/core/`):** Decoupled CRDT vault/note model (`model/`), 3-way merge disk bridge with read-only placeholders and exact-hash rename detection (`bridge/`), durable bucket sync engine (`sync/`), history service (`history/`), and in-memory test doubles (`testing/`), verified by ESLint import boundaries and a plain-Node smoke test.
+- **Create-Only Bucket Sync & Compaction:** Signed `OP2P` envelopes with self-proving Ed25519 device IDs stored in `app.saveLocalStorage`, crash-safe outbox, lazy `If-None-Match` fallback, cumulative manifests, sequential compaction, and plain-markdown `mirror/` projection. Nothing in R1 deletes bucket objects.
+- **Content on Demand:** Fast placeholder catch-up on new devices, on-demand note and embedded-attachment fetching, background **Keep full copy** queue, and outbox-guarded **Free up space**.
+- **Diagnostics & UI:** Status bar indicator, Sync sidebar (`BackupStatus`, `DownloadQueue`), History sidebar with `"external edit"` tagging and non-destructive `core.revert`, 3-section settings UI (**Bucket**, **This device**, **Diagnostics**), `ShowLinkQrModal` / `ScanLinkQrModal`, and redacted diagnostics export (`p2p-diagnostics-*.json`).
+
+### Removed / Archived
+- Archived legacy live-layer P2P/MQTT/WebRTC/LAN transport and cursor code under `archive/live-layer/` (excluded from compilation, linting, and tests; retained as R3 reference).
+- Removed legacy leader election, conflict-file resolver, Firebase/Upstash mailbox backends, `secretKey` security module, and obsolete dependencies (`mqtt`, `trystero`, `@trystero-p2p/firebase`, `ws`, `@codemirror/{state,view}`).
+
 ## [Unreleased] - 2026-04-04
 
 ### Added

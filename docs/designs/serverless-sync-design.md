@@ -1,5 +1,7 @@
 > [!IMPORTANT]
 > **Status: Frozen (2026-12-15).** High-level design for the serverless sync redesign. Read it together with [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md). **Where the two differ, the brief's "Key Decisions" section wins** (for example identity, attachments, deletion and the build plan).
+>
+> **Release R1 implementation design:** See [serverless-sync-r1.md](serverless-sync-r1.md) for the concrete R1 bucket-sync architecture, envelope format, and implementation plan.
 
 # Obsidian Sync: Working Back From the Goals
 
