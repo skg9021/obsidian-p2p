@@ -1,9 +1,21 @@
+import { ed25519 } from '@noble/curves/ed25519';
 import { DiskBridge, DiskBridgeNotice, sha256Hex } from '../../src/core/bridge/disk-bridge';
 import { NoteStore } from '../../src/core/model/note-store';
 import { ComputedView, ViewNotice, computeView } from '../../src/core/model/tree-view';
 import { VaultModel } from '../../src/core/model/vault-model';
-import { Clock, EditorPort, Random } from '../../src/core/ports';
+import { Clock, EditorPort, ObjectStoreError, Random } from '../../src/core/ports';
+import {
+  FORMAT_VERSION,
+  MIN_READER_VERSION,
+  VAULT_DOC_ID,
+  decodeEnvelope,
+  deriveDeviceId,
+  encodeEnvelope,
+  updateKey,
+  verifyEnvelope,
+} from '../../src/core/sync/envelope';
 import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
+import { InMemoryObjectStore } from '../../src/core/testing/in-memory-object-store';
 import { MemoryDisk } from '../../src/core/testing/memory-disk';
 
 const encoder = new TextEncoder();
@@ -283,5 +295,182 @@ export class SimDevice {
   async close(): Promise<void> {
     this.unsubVault();
     await this.noteStore.close();
+  }
+}
+
+export interface EnvelopeSimDeviceOptions {
+  vaultId: string;
+  seed: number;
+  store: InMemoryObjectStore;
+  clock: Clock;
+}
+
+/**
+ * M0 simulated device that writes and reads signed envelope batches through a
+ * shared `InMemoryObjectStore` while maintaining its own `InMemoryLocalStore`
+ * (including a fault-tolerant outbox) and `MemoryDisk`.
+ */
+export class EnvelopeSimDevice {
+  public readonly vaultId: string;
+  public readonly deviceId: string;
+  public readonly publicKey: Uint8Array;
+  public readonly localStore: InMemoryLocalStore;
+  public readonly disk: MemoryDisk;
+  public readonly rejectedKeys = new Set<string>();
+
+  private readonly privateKey: Uint8Array;
+  private readonly store: InMemoryObjectStore;
+  private readonly clock: Clock;
+  private readonly verifiedBatches = new Map<string, string>();
+  private nextSeq = 0;
+
+  constructor(opts: EnvelopeSimDeviceOptions) {
+    this.vaultId = opts.vaultId;
+    this.store = opts.store;
+    this.clock = opts.clock;
+    this.localStore = new InMemoryLocalStore();
+    this.disk = new MemoryDisk(this.clock);
+
+    const rng = new SimRandom(opts.seed);
+    this.privateKey = rng.bytes(32);
+    this.publicKey = ed25519.getPublicKey(this.privateKey);
+    this.deviceId = deriveDeviceId(this.publicKey);
+  }
+
+  /**
+   * Signs a new batch envelope, persists it to local outbox, records it as
+   * locally verified, and attempts an immediate upload to the shared bucket.
+   */
+  async writeBatch(payload: Uint8Array): Promise<{ key: string; payloadHash: string }> {
+    this.nextSeq += 1;
+    const seq = this.nextSeq;
+    const key = updateKey(this.vaultId, this.deviceId, seq);
+
+    const wire = encodeEnvelope(
+      {
+        kind: 'batch',
+        formatVersion: FORMAT_VERSION,
+        minReaderVersion: MIN_READER_VERSION,
+        pluginVersion: '0.2.0',
+        loroVersion: '1.21.1',
+        encrypted: false,
+        vaultId: this.vaultId,
+        deviceId: this.deviceId,
+        publicKey: this.publicKey,
+        seq,
+        createdAt: this.clock.now(),
+        parts: [{ docId: VAULT_DOC_ID, offset: 0, length: payload.byteLength }],
+      },
+      payload,
+      (bytes) => ed25519.sign(bytes, this.privateKey),
+    );
+
+    const payloadHash = sha256Hex(payload);
+    await this.localStore.put<Uint8Array>('outbox', key, wire);
+    await this.localStore.put<Uint8Array>('notes', key, payload);
+    this.verifiedBatches.set(key, payloadHash);
+
+    await this.flushOutbox();
+    return { key, payloadHash };
+  }
+
+  /**
+   * Retries uploading any pending signed batches in `localStore('outbox')`.
+   * Returns `true` if at least one pending batch was uploaded.
+   */
+  async flushOutbox(): Promise<boolean> {
+    const pending = await this.localStore.entries<Uint8Array>('outbox');
+    let uploaded = false;
+
+    for (const [key, wire] of pending) {
+      try {
+        await this.store.put(key, wire, { ifNoneMatch: true });
+        await this.localStore.delete('outbox', key);
+        uploaded = true;
+      } catch (err) {
+        if (err instanceof ObjectStoreError) {
+          // Transient injected fault: keep in outbox for retry
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return uploaded;
+  }
+
+  async pendingOutboxCount(): Promise<number> {
+    const keys = await this.localStore.keys('outbox');
+    return keys.length;
+  }
+
+  /**
+   * Lists the vault's `updates/` prefix, downloads unseen batches, verifies
+   * their Ed25519 signature and self-proving `deviceId`, and stores verified
+   * payloads. Returns `true` if any new verified batch was added.
+   */
+  async poll(): Promise<boolean> {
+    const prefix = `${this.vaultId}/updates/`;
+    let listedKeys: string[];
+    try {
+      const res = await this.store.list(prefix);
+      listedKeys = res.keys;
+    } catch (err) {
+      if (err instanceof ObjectStoreError) {
+        return false;
+      }
+      throw err;
+    }
+
+    let changed = false;
+    const seenInThisPoll = new Set<string>();
+
+    for (const key of listedKeys) {
+      if (seenInThisPoll.has(key) || this.verifiedBatches.has(key) || this.rejectedKeys.has(key)) {
+        continue;
+      }
+      seenInThisPoll.add(key);
+
+      let wire: Uint8Array | null;
+      try {
+        wire = await this.store.get(key);
+      } catch (err) {
+        if (err instanceof ObjectStoreError) {
+          continue;
+        }
+        throw err;
+      }
+
+      if (wire === null) {
+        continue;
+      }
+
+      try {
+        const decoded = decodeEnvelope(wire);
+        const verdict = verifyEnvelope(decoded);
+        if (verdict !== 'ok' || decoded.header.vaultId !== this.vaultId) {
+          this.rejectedKeys.add(key);
+          continue;
+        }
+        const payloadHash = sha256Hex(decoded.payload);
+        await this.localStore.put<Uint8Array>('notes', key, decoded.payload);
+        this.verifiedBatches.set(key, payloadHash);
+        changed = true;
+      } catch {
+        this.rejectedKeys.add(key);
+      }
+    }
+
+    return changed;
+  }
+
+  /**
+   * Returns a sorted array of `[key, payloadSha256Hex]` entries for all
+   * verified batches held by this device.
+   */
+  verifiedBatchSnapshot(): Array<[string, string]> {
+    return Array.from(this.verifiedBatches.entries()).sort(([a], [b]) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
   }
 }
