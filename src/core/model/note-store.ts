@@ -182,6 +182,24 @@ export class NoteStore {
   }
 
   /**
+   * Imports ops produced on a local `forkAt(base.frontier)` into `docId` and
+   * forwards them to `onLocalUpdate` so 3-way merged disk edits are queued
+   * for upload.
+   */
+  async importLocalFork(docId: string, forkBytes: Uint8Array): Promise<LoroDoc> {
+    const doc = await this.get(docId);
+    const entry = this.cache.get(docId);
+    if (forkBytes.length > 0) {
+      doc.import(forkBytes);
+      if (entry) {
+        this.scheduleSave(docId, entry);
+      }
+      this.onLocalUpdate?.({ docId, bytes: forkBytes });
+    }
+    return doc;
+  }
+
+  /**
    * Imports remote updates into `docId` and schedules persistence without
    * emitting to `onLocalUpdate`.
    */
