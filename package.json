@@ -10,6 +10,7 @@
     "lint:core": "eslint src/core --max-warnings 0",
     "version": "node version-bump.mjs && git add manifest.json versions.json",
     "test": "jest --forceExit --detectOpenHandles --runInBand",
+    "test:r1": "jest --forceExit --detectOpenHandles --runInBand --passWithNoTests tests/core tests/sim tests/utils tests/adapters",
     "test:smoke": "node scripts/core-smoke.mjs"
   },
   "keywords": [],
