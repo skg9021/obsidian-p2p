@@ -21,7 +21,13 @@ try {
     logLevel: 'info',
   });
 
-  execFileSync(process.execPath, [outfile], { stdio: 'inherit' });
+  execFileSync(process.execPath, [outfile], {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      NODE_PATH: path.resolve('node_modules'),
+    },
+  });
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
