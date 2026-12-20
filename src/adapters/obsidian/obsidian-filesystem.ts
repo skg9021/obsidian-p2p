@@ -1,129 +1,141 @@
-import { App, TFile, TFolder, TAbstractFile } from 'obsidian';
-import { IFileSystem } from '../../core/interfaces';
+import { App, MarkdownView, TFile } from 'obsidian';
+import type { DiskPort } from '../../core/ports';
+
+const textDecoder = new TextDecoder();
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(copy).set(bytes);
+  return copy;
+}
+
+function parentFolderOf(path: string): string {
+  const idx = path.lastIndexOf('/');
+  return idx === -1 ? '' : path.slice(0, idx);
+}
 
 /**
- * ObsidianFileSystem: IFileSystem implementation for the Obsidian desktop/mobile app.
- * Uses the Obsidian Vault API and ensures atomic writes via vault.process().
+ * Obsidian `DiskPort` backed by `app.vault.adapter`, preserving `vault.process`
+ * for open markdown files so active editor cursor/scroll state is not reset.
  */
-export class ObsidianFileSystem implements IFileSystem {
-    constructor(
-        private app: App
-    ) {}
+export class ObsidianFileSystem implements DiskPort {
+  constructor(private readonly app: App) {}
 
-    public async read(path: string): Promise<string> {
-        const file = this.getFile(path);
-        return this.app.vault.read(file);
+  async read(path: string): Promise<Uint8Array | null> {
+    const exists = await this.app.vault.adapter.exists(path);
+    if (!exists) {
+      return null;
+    }
+    try {
+      const buffer = await this.app.vault.adapter.readBinary(path);
+      return new Uint8Array(buffer);
+    } catch {
+      return null;
+    }
+  }
+
+  async write(path: string, bytes: Uint8Array): Promise<void> {
+    const parent = parentFolderOf(path);
+    if (parent.length > 0) {
+      await this.mkdir(parent);
     }
 
-    public async readBinary(path: string): Promise<Uint8Array> {
-        const file = this.getFile(path);
-        const buffer = await this.app.vault.readBinary(file);
-        return new Uint8Array(buffer);
+    if (path.endsWith('.md')) {
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing instanceof TFile && this.isMarkdownOpen(path)) {
+        const text = textDecoder.decode(bytes);
+        await this.app.vault.process(existing, () => text);
+        return;
+      }
     }
 
-    public async write(path: string, content: string): Promise<void> {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file instanceof TFile) {
-            // Safe, atomic write via process()
-            await this.app.vault.process(file, () => content);
-        } else {
-            await this.app.vault.create(path, content);
+    await this.app.vault.adapter.writeBinary(path, toArrayBuffer(bytes));
+  }
+
+  async remove(path: string): Promise<void> {
+    const exists = await this.app.vault.adapter.exists(path);
+    if (!exists) {
+      return;
+    }
+    await this.app.vault.adapter.remove(path);
+  }
+
+  async rename(from: string, to: string): Promise<void> {
+    const parent = parentFolderOf(to);
+    if (parent.length > 0) {
+      await this.mkdir(parent);
+    }
+    const exists = await this.app.vault.adapter.exists(from);
+    if (!exists) {
+      return;
+    }
+    await this.app.vault.adapter.rename(from, to);
+  }
+
+  async mkdir(path: string): Promise<void> {
+    if (!path || path === '/') {
+      return;
+    }
+    const exists = await this.app.vault.adapter.exists(path);
+    if (!exists) {
+      await this.app.vault.adapter.mkdir(path);
+    }
+  }
+
+  async stat(path: string): Promise<{ mtime: number; size: number } | null> {
+    const info = await this.app.vault.adapter.stat(path);
+    if (!info || info.type !== 'file') {
+      return null;
+    }
+    return { mtime: info.mtime, size: info.size };
+  }
+
+  async list(): Promise<Array<{ path: string; mtime: number; size: number }>> {
+    const results: Array<{ path: string; mtime: number; size: number }> = [];
+    const queue: string[] = [''];
+
+    while (queue.length > 0) {
+      const dir = queue.shift() as string;
+      let listed: { files: string[]; folders: string[] };
+      try {
+        listed = await this.app.vault.adapter.list(dir);
+      } catch {
+        continue;
+      }
+
+      for (const filePath of listed.files) {
+        const info = await this.app.vault.adapter.stat(filePath);
+        if (info && info.type === 'file') {
+          results.push({ path: filePath, mtime: info.mtime, size: info.size });
         }
-    }
+      }
 
-    public async writeBinary(path: string, content: Uint8Array): Promise<void> {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file instanceof TFile) {
-            await this.app.vault.modifyBinary(file, content.buffer as ArrayBuffer);
-        } else {
-            await this.app.vault.createBinary(path, content.buffer as ArrayBuffer);
+      for (const folderPath of listed.folders) {
+        if (
+          folderPath === '.obsidian' ||
+          folderPath.startsWith('.obsidian/') ||
+          folderPath === '.git' ||
+          folderPath.startsWith('.git/') ||
+          folderPath === '.trash' ||
+          folderPath.startsWith('.trash/')
+        ) {
+          continue;
         }
+        queue.push(folderPath);
+      }
     }
 
-    public async delete(path: string): Promise<void> {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file) {
-            // Dynamically detect Obsidian's trash setting (system vs local .trash)
-            // Note: app.vault.config is an internal property, using cast to access
-            const useSystemTrash = (this.app.vault as any).config?.trashOption === 'system';
-            await this.app.vault.trash(file, useSystemTrash);
-        }
+    return results;
+  }
+
+  private isMarkdownOpen(path: string): boolean {
+    const leaves = this.app.workspace.getLeavesOfType('markdown');
+    for (const leaf of leaves) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView && view.file?.path === path) {
+        return true;
+      }
     }
-
-    public async rename(oldPath: string, newPath: string): Promise<void> {
-        const file = this.app.vault.getAbstractFileByPath(oldPath);
-        if (file) {
-            await this.app.vault.rename(file, newPath);
-        }
-    }
-
-    public async exists(path: string): Promise<boolean> {
-        return !!this.app.vault.getAbstractFileByPath(path);
-    }
-
-    public async mkdir(path: string): Promise<void> {
-        if (!(await this.exists(path))) {
-            await this.app.vault.createFolder(path);
-        }
-    }
-
-    public async listRecursive(path: string): Promise<{ path: string, isFolder: boolean, mtime: number, size: number }[]> {
-        const folder = path === '' || path === '/' ? this.app.vault.getRoot() : this.getFileOrFolder(path);
-        if (!(folder instanceof TFolder)) return [];
-
-        const results: { path: string, isFolder: boolean, mtime: number, size: number }[] = [];
-        
-        const walk = (item: TFolder) => {
-            for (const child of item.children) {
-                if (child instanceof TFile) {
-                    results.push({
-                        path: child.path,
-                        isFolder: false,
-                        mtime: child.stat.mtime,
-                        size: child.stat.size
-                    });
-                } else if (child instanceof TFolder) {
-                    results.push({
-                        path: child.path,
-                        isFolder: true,
-                        mtime: 0,
-                        size: 0
-                    });
-                    walk(child);
-                }
-            }
-        };
-
-        walk(folder);
-        return results;
-    }
-
-    public async stat(path: string): Promise<{ mtime: number, size: number } | undefined> {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file instanceof TFile) {
-            return { mtime: file.stat.mtime, size: file.stat.size };
-        }
-        return undefined;
-    }
-
-    public async hash(path: string): Promise<string> {
-        const data = await this.readBinary(path);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', data as any);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    // --- Helpers ---
-
-    private getFile(path: string): TFile {
-        const file = this.app.vault.getAbstractFileByPath(path);
-        if (file instanceof TFile) return file;
-        throw new Error(`Path is not a file: ${path}`);
-    }
-
-    private getFileOrFolder(path: string): TAbstractFile {
-        const item = this.app.vault.getAbstractFileByPath(path);
-        if (item) return item;
-        throw new Error(`Path not found: ${path}`);
-    }
+    return false;
+  }
 }

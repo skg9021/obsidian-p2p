@@ -1,86 +1,132 @@
-import { App, TAbstractFile, TFile, TFolder } from 'obsidian';
-import { IVaultWatcher, VaultEvent } from '../../core/interfaces';
+import { App, EventRef, MarkdownView, TAbstractFile, TFolder } from 'obsidian';
+import type { DiskEvent } from '../../core/bridge/disk-bridge';
+import type { EditorPort } from '../../core/ports';
+
+const DEFAULT_DEBOUNCE_MS = 300;
 
 /**
- * ObsidianVaultWatcher: IVaultWatcher implementation using Obsidian's workspace/vault events.
- * Implements echo suppression to prevent infinite sync loops.
+ * Watches Obsidian vault events, coalesces them into 300 ms debounced batches
+ * for `DiskBridge.onDiskBatch`, and implements `EditorPort` (`ignoreNext` and
+ * `isEditorOpen`).
  */
-export class ObsidianVaultWatcher implements IVaultWatcher {
-    private callback: ((event: VaultEvent) => void) | null = null;
-    private ignoreSet: Set<string> = new Set();
+export class ObsidianVaultWatcher implements EditorPort {
+  private readonly ignoreSet = new Set<string>();
+  private readonly pendingEvents: DiskEvent[] = [];
+  private readonly eventRefs: EventRef[] = [];
+  private batchCallback: ((events: DiskEvent[]) => void | Promise<void>) | null = null;
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-    constructor(private app: App) {}
+  constructor(
+    private readonly app: App,
+    private readonly debounceMs: number = DEFAULT_DEBOUNCE_MS,
+  ) {}
 
-    public onEvent(cb: (event: VaultEvent) => void): void {
-        this.callback = cb;
+  onBatch(cb: (events: DiskEvent[]) => void | Promise<void>): void {
+    this.batchCallback = cb;
+  }
+
+  ignoreNext(path: string): void {
+    this.ignoreSet.add(path);
+  }
+
+  isEditorOpen(path: string): boolean {
+    const leaves = this.app.workspace.getLeavesOfType('markdown');
+    for (const leaf of leaves) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView && view.file?.path === path) {
+        return true;
+      }
     }
+    return false;
+  }
 
-    public ignoreNext(path: string): void {
-        this.ignoreSet.add(path);
+  start(): void {
+    if (this.eventRefs.length > 0) {
+      return;
     }
+    this.eventRefs.push(
+      this.app.vault.on('create', this.handleCreate),
+      this.app.vault.on('modify', this.handleModify),
+      this.app.vault.on('delete', this.handleDelete),
+      this.app.vault.on('rename', this.handleRename),
+    );
+  }
 
-    public start(): void {
-        this.app.vault.on('create', this.handleCreate);
-        this.app.vault.on('modify', this.handleModify);
-        this.app.vault.on('delete', this.handleDelete);
-        this.app.vault.on('rename', this.handleRename);
+  stop(): void {
+    for (const ref of this.eventRefs) {
+      this.app.vault.offref(ref);
     }
-
-    public stop(): void {
-        this.app.vault.off('create', this.handleCreate);
-        this.app.vault.off('modify', this.handleModify);
-        this.app.vault.off('delete', this.handleDelete);
-        this.app.vault.off('rename', this.handleRename);
+    this.eventRefs.length = 0;
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
     }
+    this.pendingEvents.length = 0;
+  }
 
-    public destroy(): void {
-        this.stop();
-        this.callback = null;
+  destroy(): void {
+    this.stop();
+    this.batchCallback = null;
+    this.ignoreSet.clear();
+  }
+
+  private handleCreate = (file: TAbstractFile): void => {
+    if (file instanceof TFolder || this.shouldIgnore(file.path)) {
+      return;
     }
+    this.enqueue({ type: 'create', path: file.path });
+  };
 
-    private handleCreate = (file: TAbstractFile) => {
-        if (this.shouldIgnore(file.path)) return;
-        this.callback?.({
-            type: 'create',
-            path: file.path,
-            isFolder: file instanceof TFolder
-        });
-    };
-
-    private handleModify = (file: TAbstractFile) => {
-        if (this.shouldIgnore(file.path)) return;
-        this.callback?.({
-            type: 'modify',
-            path: file.path,
-            isFolder: file instanceof TFolder
-        });
-    };
-
-    private handleDelete = (file: TAbstractFile) => {
-        if (this.shouldIgnore(file.path)) return;
-        this.callback?.({
-            type: 'delete',
-            path: file.path,
-            isFolder: file instanceof TFolder
-        });
-    };
-
-    private handleRename = (file: TAbstractFile, oldPath: string) => {
-        // Renames are special: we might need to ignore the old path OR the new path
-        if (this.shouldIgnore(file.path) || this.shouldIgnore(oldPath)) return;
-        this.callback?.({
-            type: 'rename',
-            path: file.path,
-            oldPath: oldPath,
-            isFolder: file instanceof TFolder
-        });
-    };
-
-    private shouldIgnore(path: string): boolean {
-        if (this.ignoreSet.has(path)) {
-            this.ignoreSet.delete(path);
-            return true;
-        }
-        return false;
+  private handleModify = (file: TAbstractFile): void => {
+    if (file instanceof TFolder || this.shouldIgnore(file.path)) {
+      return;
     }
+    this.enqueue({ type: 'modify', path: file.path });
+  };
+
+  private handleDelete = (file: TAbstractFile): void => {
+    if (file instanceof TFolder || this.shouldIgnore(file.path)) {
+      return;
+    }
+    this.enqueue({ type: 'delete', path: file.path });
+  };
+
+  private handleRename = (file: TAbstractFile, oldPath: string): void => {
+    if (file instanceof TFolder) {
+      return;
+    }
+    if (this.shouldIgnore(file.path) || this.shouldIgnore(oldPath)) {
+      return;
+    }
+    this.enqueue({ type: 'rename', path: file.path, oldPath });
+  };
+
+  private shouldIgnore(path: string): boolean {
+    if (this.ignoreSet.has(path)) {
+      this.ignoreSet.delete(path);
+      return true;
+    }
+    return false;
+  }
+
+  private enqueue(event: DiskEvent): void {
+    this.pendingEvents.push(event);
+    if (this.flushTimer !== null) {
+      clearTimeout(this.flushTimer);
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushNow();
+    }, this.debounceMs);
+  }
+
+  private flushNow(): void {
+    if (this.pendingEvents.length === 0) {
+      return;
+    }
+    const batch = this.pendingEvents.splice(0, this.pendingEvents.length);
+    if (this.batchCallback) {
+      void this.batchCallback(batch);
+    }
+  }
 }

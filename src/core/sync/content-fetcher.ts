@@ -1,0 +1,627 @@
+import { NoteStore } from '../model/note-store';
+import { computeView } from '../model/tree-view';
+import { VaultModel } from '../model/vault-model';
+import { LocalStore, Logger, ObjectStore, PlatformEnv } from '../ports';
+import { loadMergedManifest } from './compactor';
+import {
+  DecodedEnvelope,
+  blobKey,
+  decodeEnvelope,
+  snapshotKey,
+  updateKey,
+  verifyEnvelope,
+} from './envelope';
+import { Outbox } from './outbox';
+import {
+  DOC_BATCHES_META_KEY,
+  DocBatchesIndex,
+  POLLER_DEVICES_META_KEY,
+  pollerCursorMetaKey,
+} from './poller';
+import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
+
+export const OFFLINE_FETCH_NOTICE = 'Connect to fetch.';
+export const FULL_COPY_CONCURRENCY = 2;
+
+export interface DownloadQueueState {
+  active: number;
+  total: number;
+  completed: number;
+  running: boolean;
+}
+
+export interface FreeUpSpaceResult {
+  freed: string[];
+  skipped: string[];
+}
+
+export interface ContentFetcherNotice {
+  kind: 'offline-fetch' | 'fetch-error';
+  message: string;
+  docId?: string;
+  path?: string;
+}
+
+export interface ContentFetcherOptions {
+  vaultId: string;
+  vault: VaultModel;
+  noteStore: NoteStore;
+  outbox: Outbox;
+  objectStore: ObjectStore;
+  localStore: LocalStore;
+  platform: PlatformEnv;
+  logger: Logger;
+  verifier: BatchVerifier;
+  getFetchedDocs: () => ReadonlySet<string>;
+  markFetched: (docId: string) => void;
+  unmarkFetched: (docId: string) => void;
+  onViewInvalidated: () => Promise<void>;
+  onQueueChange?: (state: DownloadQueueState) => void;
+  onNotice?: (notice: ContentFetcherNotice) => void;
+  concurrency?: number;
+}
+
+function compareLex(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+async function listAllPrefixes(
+  objectStore: ObjectStore,
+  prefix: string,
+): Promise<string[]> {
+  const prefixes = new Set<string>();
+  let startAfter: string | undefined;
+
+  for (;;) {
+    const page = await objectStore.list(prefix, { delimiter: '/', startAfter });
+    let lastItem: string | undefined;
+    for (const p of page.prefixes) {
+      prefixes.add(p);
+      if (!lastItem || p > lastItem) lastItem = p;
+    }
+    for (const k of page.keys) {
+      if (!lastItem || k > lastItem) lastItem = k;
+    }
+    if (!page.truncated || !lastItem || lastItem === startAfter) {
+      break;
+    }
+    startAfter = lastItem;
+  }
+
+  return Array.from(prefixes).sort(compareLex);
+}
+
+async function listAllKeys(
+  objectStore: ObjectStore,
+  prefix: string,
+  initialStartAfter?: string,
+): Promise<string[]> {
+  const keySet = new Set<string>();
+  let startAfter = initialStartAfter;
+
+  for (;;) {
+    const page = await objectStore.list(prefix, { startAfter });
+    let maxKey: string | undefined;
+    for (const key of page.keys) {
+      if (initialStartAfter !== undefined && key <= initialStartAfter) {
+        continue;
+      }
+      keySet.add(key);
+      if (!maxKey || key > maxKey) maxKey = key;
+    }
+    if (!page.truncated || !maxKey || maxKey === startAfter) {
+      break;
+    }
+    startAfter = maxKey;
+  }
+
+  return Array.from(keySet).sort(compareLex);
+}
+
+function extractDeviceId(updatesBase: string, fullPrefix: string): string | null {
+  if (!fullPrefix.startsWith(updatesBase)) return null;
+  const rest = fullPrefix.slice(updatesBase.length).replace(/\/+$/, '');
+  if (rest.length === 0 || rest.includes('/')) return null;
+  return rest;
+}
+
+/**
+ * On-demand content fetcher, `Keep full copy` background queue, and
+ * outbox-guarded `Free up space` (Item 41 / §6 / D2, D4, D5, D6, D7).
+ */
+export class ContentFetcher {
+  private readonly vaultId: string;
+  private readonly vault: VaultModel;
+  private readonly noteStore: NoteStore;
+  private readonly outbox: Outbox;
+  private readonly objectStore: ObjectStore;
+  private readonly localStore: LocalStore;
+  private readonly platform: PlatformEnv;
+  private readonly logger: Logger;
+  private readonly verifier: BatchVerifier;
+  private readonly getFetchedDocs: () => ReadonlySet<string>;
+  private readonly markFetched: (docId: string) => void;
+  private readonly unmarkFetched: (docId: string) => void;
+  private readonly onViewInvalidated: () => Promise<void>;
+  private readonly onQueueChange?: (state: DownloadQueueState) => void;
+  private readonly onNotice?: (notice: ContentFetcherNotice) => void;
+  private readonly concurrency: number;
+
+  private readonly inFlightDocs = new Map<string, Promise<boolean>>();
+  private readonly inFlightBlobs = new Map<string, Promise<Uint8Array | null>>();
+  private readonly blobCache = new Map<string, Uint8Array>();
+
+  private keepFullCopy = false;
+  private foreground = true;
+  private readonly pendingQueue: string[] = [];
+  private readonly queuedSet = new Set<string>();
+  private activeWorkers = 0;
+  private queueTotal = 0;
+  private queueCompleted = 0;
+
+  constructor(opts: ContentFetcherOptions) {
+    this.vaultId = opts.vaultId;
+    this.vault = opts.vault;
+    this.noteStore = opts.noteStore;
+    this.outbox = opts.outbox;
+    this.objectStore = opts.objectStore;
+    this.localStore = opts.localStore;
+    this.platform = opts.platform;
+    this.logger = opts.logger;
+    this.verifier = opts.verifier;
+    this.getFetchedDocs = opts.getFetchedDocs;
+    this.markFetched = opts.markFetched;
+    this.unmarkFetched = opts.unmarkFetched;
+    this.onViewInvalidated = opts.onViewInvalidated;
+    this.onQueueChange = opts.onQueueChange;
+    this.onNotice = opts.onNotice;
+    this.concurrency = Math.max(1, opts.concurrency ?? FULL_COPY_CONCURRENCY);
+  }
+
+  getQueueState(): DownloadQueueState {
+    return {
+      active: this.activeWorkers,
+      total: this.queueTotal,
+      completed: this.queueCompleted,
+      running: this.activeWorkers > 0 || (this.keepFullCopy && this.foreground && this.pendingQueue.length > 0),
+    };
+  }
+
+  private emitQueueState(): void {
+    this.onQueueChange?.(this.getQueueState());
+  }
+
+  /**
+   * Returns a previously fetched blob from memory, or null if not cached.
+   */
+  getCachedBlob(hash: string): Uint8Array | null {
+    const cached = this.blobCache.get(hash);
+    return cached ? new Uint8Array(cached) : null;
+  }
+
+  /**
+   * Downloads `blobs/<hash>` (single-flight per hash).
+   */
+  async fetchBlob(hash: string): Promise<Uint8Array | null> {
+    const cached = this.blobCache.get(hash);
+    if (cached) {
+      return new Uint8Array(cached);
+    }
+
+    const existing = this.inFlightBlobs.get(hash);
+    if (existing) {
+      return existing;
+    }
+
+    if (!this.platform.isOnline()) {
+      this.onNotice?.({
+        kind: 'offline-fetch',
+        message: OFFLINE_FETCH_NOTICE,
+      });
+      return null;
+    }
+
+    const task = (async (): Promise<Uint8Array | null> => {
+      const bytes = await this.objectStore.get(blobKey(this.vaultId, hash));
+      if (bytes !== null) {
+        this.blobCache.set(hash, new Uint8Array(bytes));
+      }
+      return bytes;
+    })();
+
+    this.inFlightBlobs.set(hash, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlightBlobs.get(hash) === task) {
+        this.inFlightBlobs.delete(hash);
+      }
+    }
+  }
+
+  /**
+   * Fetches a single doc (markdown note or binary attachment) on demand.
+   * Single-flight per `docId`.
+   */
+  async fetch(docId: string): Promise<boolean> {
+    if (this.getFetchedDocs().has(docId)) {
+      return true;
+    }
+
+    const existing = this.inFlightDocs.get(docId);
+    if (existing) {
+      return existing;
+    }
+
+    if (!this.platform.isOnline()) {
+      this.onNotice?.({
+        kind: 'offline-fetch',
+        docId,
+        message: OFFLINE_FETCH_NOTICE,
+      });
+      return false;
+    }
+
+    if (this.verifier.isReadOnly()) {
+      return false;
+    }
+
+    const task = this.executeFetch(docId);
+    this.inFlightDocs.set(docId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.inFlightDocs.get(docId) === task) {
+        this.inFlightDocs.delete(docId);
+      }
+    }
+  }
+
+  private async executeFetch(docId: string): Promise<boolean> {
+    try {
+      const reg = this.vault.getRegistryEntry(docId);
+
+      // Binary attachment fetch
+      if (reg && reg.kind === 'binary') {
+        if (!reg.blobHash) {
+          this.markFetched(docId);
+          await this.onViewInvalidated();
+          return true;
+        }
+        const blob = await this.fetchBlob(reg.blobHash);
+        if (blob === null) {
+          return false;
+        }
+        this.markFetched(docId);
+        await this.onViewInvalidated();
+        return true;
+      }
+
+      // Markdown note fetch:
+      // 1. Load merged manifest to locate snapshot(s) and `covered` vector
+      const merged = await loadMergedManifest({
+        vaultId: this.vaultId,
+        objectStore: this.objectStore,
+        verifier: this.verifier,
+        logger: this.logger,
+      });
+      if (this.verifier.isReadOnly()) {
+        return false;
+      }
+
+      const docManifest = merged.get(docId);
+      const covered: Record<string, number> = docManifest?.covered ?? {};
+      const snapshotsToImport: Uint8Array[] = [];
+
+      if (docManifest) {
+        for (const entry of docManifest.entries) {
+          const snapKey = snapshotKey(this.vaultId, docId, entry.snapshot);
+          const wire = await this.objectStore.get(snapKey);
+          if (wire === null) {
+            this.logger.warn('Note snapshot referenced by manifest missing', { docId, snapKey });
+            continue;
+          }
+          let decoded: DecodedEnvelope;
+          try {
+            decoded = decodeEnvelope(wire);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.verifier.reportInvalidBatch(snapKey, `snapshot decode failed: ${msg}`);
+            continue;
+          }
+          const vRes = verifyEnvelope(decoded);
+          if (vRes === 'unsupported') {
+            this.verifier.enterReadOnly(READ_ONLY_UPDATE_NOTICE);
+            return false;
+          }
+          if (vRes !== 'ok') {
+            this.verifier.reportInvalidBatch(snapKey, vRes.invalid);
+            continue;
+          }
+          if (decoded.header.kind !== 'snapshot' || decoded.header.vaultId !== this.vaultId) {
+            this.verifier.reportInvalidBatch(snapKey, 'snapshot header mismatch');
+            continue;
+          }
+          snapshotsToImport.push(decoded.payload);
+        }
+      }
+
+      // 2. Collect tail batches using `docBatches` inverted index for polled
+      //    devices, falling back to `covered[deviceId] ?? 0` for unindexed devices.
+      const docBatches =
+        (await this.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
+      const indexedRefs = docBatches[docId] ?? [];
+      const polledDevices = new Set<string>(
+        (await this.localStore.get<string[]>('meta', POLLER_DEVICES_META_KEY)) ?? [],
+      );
+
+      const updatesBase = `${this.vaultId}/updates/`;
+      const updatePrefixes = await listAllPrefixes(this.objectStore, updatesBase);
+      const allDeviceIds = new Set<string>();
+      for (const prefix of updatePrefixes) {
+        const devId = extractDeviceId(updatesBase, prefix);
+        if (devId) allDeviceIds.add(devId);
+      }
+      for (const ref of indexedRefs) {
+        allDeviceIds.add(ref.deviceId);
+      }
+
+      const keysToDownload: Array<{ devId: string; key: string }> = [];
+
+      for (const devId of Array.from(allDeviceIds).sort(compareLex)) {
+        const coveredSeq = covered[devId] ?? 0;
+        const hasPollerCursor =
+          polledDevices.has(devId) &&
+          (await this.localStore.get<string>('meta', pollerCursorMetaKey(devId))) !== undefined;
+
+        if (hasPollerCursor) {
+          // Use inverted batch index: download ONLY batches that touched docId after coveredSeq
+          const matchingSeqs = indexedRefs
+            .filter((r) => r.deviceId === devId && r.seq > coveredSeq)
+            .map((r) => r.seq)
+            .sort((a, b) => a - b);
+          const uniqueSeqs = Array.from(new Set(matchingSeqs));
+          for (const seq of uniqueSeqs) {
+            keysToDownload.push({ devId, key: updateKey(this.vaultId, devId, seq) });
+          }
+        } else {
+          // Fallback for unindexed/new device: list batches after covered[devId] ?? 0
+          const startAfter =
+            coveredSeq > 0 ? updateKey(this.vaultId, devId, coveredSeq) : undefined;
+          const devKeys = await listAllKeys(
+            this.objectStore,
+            `${this.vaultId}/updates/${devId}/`,
+            startAfter,
+          );
+          for (const key of devKeys) {
+            keysToDownload.push({ devId, key });
+          }
+        }
+      }
+
+      const tailPartsToImport: Uint8Array[] = [];
+      for (const { devId, key } of keysToDownload) {
+        if (this.verifier.isReadOnly()) {
+          return false;
+        }
+        const wire = await this.objectStore.get(key);
+        if (wire === null) continue;
+
+        let decoded: DecodedEnvelope;
+        try {
+          decoded = decodeEnvelope(wire);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          this.verifier.reportInvalidBatch(key, `envelope decode failed: ${msg}`);
+          continue;
+        }
+
+        const vRes = this.verifier.verify(decoded, key, {
+          expectedVaultId: this.vaultId,
+          expectedDeviceId: devId,
+        });
+        if (vRes === 'unsupported') {
+          return false;
+        }
+        if (vRes !== 'ok') {
+          continue;
+        }
+
+        for (const part of decoded.header.parts ?? []) {
+          if (part.docId === docId && part.length > 0) {
+            tailPartsToImport.push(
+              decoded.payload.subarray(part.offset, part.offset + part.length),
+            );
+          }
+        }
+      }
+
+      // 3. Prune covered `docBatches` entries as manifests advance
+      if (indexedRefs.length > 0 && Object.keys(covered).length > 0) {
+        const remaining = indexedRefs.filter((r) => r.seq > (covered[r.deviceId] ?? 0));
+        if (remaining.length !== indexedRefs.length) {
+          if (remaining.length === 0) {
+            delete docBatches[docId];
+          } else {
+            docBatches[docId] = remaining;
+          }
+          await this.localStore.put('meta', DOC_BATCHES_META_KEY, docBatches);
+        }
+      }
+
+      // 4. Import snapshots + tail parts into NoteStore and flush
+      const allBatches = [...snapshotsToImport, ...tailPartsToImport];
+      if (allBatches.length > 0) {
+        await this.noteStore.importBatch(docId, allBatches);
+      } else {
+        await this.noteStore.get(docId);
+      }
+      await this.noteStore.flush();
+
+      // 5. Mark fetched and let DiskBridge replace the placeholder safely
+      this.markFetched(docId);
+      await this.onViewInvalidated();
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.logger.error('Failed to fetch doc', { docId, error: msg });
+      this.onNotice?.({
+        kind: 'fetch-error',
+        docId,
+        message: `Failed to fetch note: ${msg}`,
+      });
+      return false;
+    }
+  }
+
+  /**
+   * Enables or disables `Keep full copy` background fetching (D5).
+   */
+  setKeepFullCopy(enabled: boolean): void {
+    this.keepFullCopy = enabled;
+    if (enabled) {
+      this.enqueueUnfetched();
+    } else {
+      this.pendingQueue.length = 0;
+      this.queuedSet.clear();
+      if (this.activeWorkers === 0) {
+        this.queueTotal = 0;
+        this.queueCompleted = 0;
+      }
+      this.emitQueueState();
+    }
+  }
+
+  onAppForeground(): void {
+    this.foreground = true;
+    if (this.keepFullCopy) {
+      this.enqueueUnfetched();
+    }
+  }
+
+  onAppBackground(): void {
+    this.foreground = false;
+    this.emitQueueState();
+  }
+
+  /**
+   * Scans the current view for unfetched docs and enqueues them when
+   * `Keep full copy` is active in the foreground.
+   */
+  enqueueUnfetched(): void {
+    if (!this.keepFullCopy) {
+      return;
+    }
+
+    const view = computeView(this.vault, this.getFetchedDocs());
+    let added = 0;
+    for (const entry of view.entries.values()) {
+      if (entry.fetched) continue;
+      if (this.queuedSet.has(entry.docId) || this.inFlightDocs.has(entry.docId)) {
+        continue;
+      }
+      this.queuedSet.add(entry.docId);
+      this.pendingQueue.push(entry.docId);
+      added += 1;
+    }
+
+    if (added > 0) {
+      if (this.activeWorkers === 0 && this.queueCompleted === this.queueTotal) {
+        this.queueTotal = added;
+        this.queueCompleted = 0;
+      } else {
+        this.queueTotal += added;
+      }
+    }
+
+    this.pumpQueue();
+  }
+
+  /**
+   * Waits for the currently queued `Keep full copy` downloads to finish.
+   */
+  async waitForQueueIdle(): Promise<void> {
+    while (
+      this.activeWorkers > 0 ||
+      (this.keepFullCopy &&
+        this.foreground &&
+        this.platform.isOnline() &&
+        !this.verifier.isReadOnly() &&
+        this.pendingQueue.length > 0)
+    ) {
+      const active = Array.from(this.inFlightDocs.values());
+      if (active.length > 0) {
+        await Promise.allSettled(active);
+      } else {
+        await Promise.resolve();
+      }
+    }
+  }
+
+  private pumpQueue(): void {
+    if (
+      !this.keepFullCopy ||
+      !this.foreground ||
+      !this.platform.isOnline() ||
+      this.verifier.isReadOnly()
+    ) {
+      this.emitQueueState();
+      return;
+    }
+
+    while (this.activeWorkers < this.concurrency && this.pendingQueue.length > 0) {
+      const docId = this.pendingQueue.shift()!;
+      this.queuedSet.delete(docId);
+
+      if (this.getFetchedDocs().has(docId)) {
+        this.queueCompleted += 1;
+        continue;
+      }
+
+      this.activeWorkers += 1;
+      this.emitQueueState();
+
+      void this.fetch(docId)
+        .catch(() => false)
+        .finally(() => {
+          this.activeWorkers -= 1;
+          this.queueCompleted += 1;
+          this.emitQueueState();
+          this.pumpQueue();
+        });
+    }
+
+    this.emitQueueState();
+  }
+
+  /**
+   * Outbox-guarded `Free up space` (D6):
+   * For each `docId`, checks `!outbox.hasPending(docId)`. Pending docs are
+   * skipped and listed; safe docs are dropped from `LocalStore('notes')` and
+   * replaced with deterministic placeholders via `DiskBridge`.
+   */
+  async freeUpSpace(docIds: readonly string[]): Promise<FreeUpSpaceResult> {
+    await this.outbox.drain();
+
+    const freed: string[] = [];
+    const skipped: string[] = [];
+
+    for (const docId of docIds) {
+      if (await this.outbox.hasPending(docId)) {
+        skipped.push(docId);
+        continue;
+      }
+      await this.noteStore.drop(docId);
+      this.unmarkFetched(docId);
+      freed.push(docId);
+    }
+
+    if (freed.length > 0) {
+      await this.onViewInvalidated();
+    }
+
+    return { freed, skipped };
+  }
+}
