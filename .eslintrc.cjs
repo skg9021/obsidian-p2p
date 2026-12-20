@@ -17,10 +17,6 @@ module.exports = {
     'archive/**',
     'main.js',
     'styles.css',
-    // Ignored during M0-M1; removed in M2 (Slice 9) when legacy core is deleted
-    'src/core/engine/**',
-    'src/core/interfaces/**',
-    'src/core/reconciler/**',
   ],
   // Downgrade pre-existing legacy violations outside src/core to warnings during M0-M1
   // so `npm run lint` stays green before Slice 9 removes legacy adapters/UI.
@@ -38,16 +34,7 @@ module.exports = {
   },
   overrides: [
     {
-      files: [
-        'src/core/ports.ts',
-        'src/core/index.ts',
-        'src/core/sync-core.ts',
-        'src/core/model/**/*.ts',
-        'src/core/bridge/**/*.ts',
-        'src/core/sync/**/*.ts',
-        'src/core/history/**/*.ts',
-        'src/core/testing/**/*.ts',
-      ],
+      files: ['src/core/**/*.ts'],
       rules: {
         'no-empty': 'error',
         'no-useless-escape': 'error',

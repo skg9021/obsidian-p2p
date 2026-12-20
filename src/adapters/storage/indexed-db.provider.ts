@@ -1,321 +1,161 @@
+import type { LocalStore, StoreName } from '../../core/ports';
 import { logger } from '../../utils/logger';
-import { IDocStorage, IMetadataStorage, IMappingStorage, NoteLocalMeta } from '../../core/interfaces/storage';
+
+const STORE_NAMES: readonly StoreName[] = ['notes', 'bases', 'outbox', 'meta', 'logs'];
+const DB_VERSION = 1;
 
 /**
- * Concrete implementation of IDocStorage, IMetadataStorage, and IMappingStorage
- * using the browser's IndexedDB.
+ * IndexedDB-backed `LocalStore` for R1 (`p2p-sync-<vaultId>`, v1).
+ * Owns the 5 stores: `notes`, `bases`, `outbox`, `meta`, `logs`.
  */
-export class IndexedDBStorageProvider implements IDocStorage, IMetadataStorage, IMappingStorage {
-    /** The underlying IndexedDB database instance. */
-    private db: IDBDatabase | null = null;
-    /** Underlying initialization promise to prevent race conditions. */
-    private initPromise: Promise<void> | null = null;
-    /** Flag indicating if the storage has been initialized. */
-    private initialized: boolean = false;
-    /** Store name for note snapshots. */
-    private snapshotStoreName: string = 'snapshots';
-    /** Store name for note metadata. */
-    private metaStoreName: string = 'metadata';
-    /** Store name for reconciliation mappings. */
-    private mappingStoreName: string = 'mappings';
+export class IndexedDBLocalStore implements LocalStore {
+  private db: IDBDatabase | null = null;
+  private initPromise: Promise<IDBDatabase> | null = null;
+  public readonly dbName: string;
 
-    /**
-     * Initializes a new instance of the IndexedDBStorageProvider.
-     * 
-     * @param dbName The name of the IndexedDB database to use.
-     */
-    constructor(private dbName: string = 'p2p-note-blobs') { }
+  constructor(vaultId: string) {
+    const scope = vaultId && vaultId.length > 0 ? vaultId : 'default';
+    this.dbName = `p2p-sync-${scope}`;
+  }
 
-    /**
-     * Bootstraps the IndexedDB database and ensures the required object stores are created.
-     * 
-     * @returns A promise that resolves when the database is successfully initialized.
-     * @throws {Event} Rejects if database opening fails.
-     */
-    async initialize(): Promise<void> {
-        if (this.initialized) return;
-        if (this.initPromise) return this.initPromise;
+  async initialize(): Promise<void> {
+    await this.ensureReady();
+  }
 
-        this.initPromise = new Promise<void>((resolve, reject) => {
-            // Version bumped to 4 to support reconciliation-mapping store consistently
-            const request = indexedDB.open(this.dbName, 4);
-
-            request.onupgradeneeded = (e: any) => {
-                const db = e.target.result;
-                // Store 1: Note snapshots (binary)
-                if (!db.objectStoreNames.contains(this.snapshotStoreName)) {
-                    db.createObjectStore(this.snapshotStoreName);
-                    logger.info(`[Storage:IDB] Created store: ${this.snapshotStoreName}`);
-                }
-                // Store 2: Note metadata (hash, frontiers, lastModified, versionVector)
-                if (!db.objectStoreNames.contains(this.metaStoreName)) {
-                    db.createObjectStore(this.metaStoreName);
-                    logger.info(`[Storage:IDB] Created store: ${this.metaStoreName}`);
-                }
-                // Store 3: Reconciliation mappings (path <-> nodeId)
-                if (!db.objectStoreNames.contains(this.mappingStoreName)) {
-                    db.createObjectStore(this.mappingStoreName);
-                    logger.info(`[Storage:IDB] Created store: ${this.mappingStoreName}`);
-                }
-            };
-
-            request.onsuccess = (e: any) => {
-                this.db = e.target.result;
-                this.initialized = true;
-                logger.info(`[Storage:IDB] ${this.dbName} initialized (v4)`);
-                resolve();
-            };
-
-            request.onerror = (e) => {
-                logger.error('[Storage:IDB] Failed to init IndexedDB', e);
-                this.initPromise = null;
-                reject(e);
-            };
-        });
-
-        return this.initPromise;
+  private ensureReady(): Promise<IDBDatabase> {
+    if (this.db) {
+      return Promise.resolve(this.db);
+    }
+    if (this.initPromise) {
+      return this.initPromise;
     }
 
-    /**
-     * Internal helper to ensure database is ready before any CRUD operation.
-     */
-    private async ensureReady(): Promise<IDBDatabase> {
-        if (this.db) return this.db;
-        if (this.initPromise) {
-            await this.initPromise;
-            if (this.db) return this.db;
+    this.initPromise = new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(this.dbName, DB_VERSION);
+
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        for (const name of STORE_NAMES) {
+          if (!db.objectStoreNames.contains(name)) {
+            db.createObjectStore(name);
+            logger.debug('[Storage:IDB] Created store', { dbName: this.dbName, store: name });
+          }
         }
-        throw new Error('Storage not initialized');
+      };
+
+      request.onsuccess = () => {
+        this.db = request.result;
+        logger.info('[Storage:IDB] Opened database', { dbName: this.dbName, version: DB_VERSION });
+        resolve(this.db);
+      };
+
+      request.onerror = () => {
+        const err = request.error ?? new Error(`Failed to open IndexedDB ${this.dbName}`);
+        logger.error('[Storage:IDB] Failed to open IndexedDB', { error: err.message });
+        this.initPromise = null;
+        reject(err);
+      };
+    });
+
+    return this.initPromise;
+  }
+
+  async get<T>(store: StoreName, key: string): Promise<T | undefined> {
+    const db = await this.ensureReady();
+    return new Promise<T | undefined>((resolve, reject) => {
+      const tx = db.transaction(store, 'readonly');
+      const req = tx.objectStore(store).get(key);
+      req.onsuccess = () => resolve(req.result as T | undefined);
+      req.onerror = () => reject(req.error ?? new Error(`IDB get failed on ${store}/${key}`));
+    });
+  }
+
+  async put<T>(store: StoreName, key: string, value: T): Promise<void> {
+    const db = await this.ensureReady();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).put(value, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB put failed on ${store}/${key}`));
+    });
+  }
+
+  async delete(store: StoreName, key: string): Promise<void> {
+    const db = await this.ensureReady();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB delete failed on ${store}/${key}`));
+    });
+  }
+
+  async deleteMany(store: StoreName, keys: string[]): Promise<void> {
+    if (keys.length === 0) {
+      return;
     }
+    const db = await this.ensureReady();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(store, 'readwrite');
+      const os = tx.objectStore(store);
+      for (const key of keys) {
+        os.delete(key);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB deleteMany failed on ${store}`));
+    });
+  }
 
-    // --- IDocStorage snapshot methods ---
+  async keys(store: StoreName): Promise<string[]> {
+    const db = await this.ensureReady();
+    return new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(store, 'readonly');
+      const req = tx.objectStore(store).getAllKeys();
+      req.onsuccess = () => {
+        const result = (req.result ?? []).map((k) => String(k));
+        resolve(result);
+      };
+      req.onerror = () => reject(req.error ?? new Error(`IDB keys failed on ${store}`));
+    });
+  }
 
-    /**
-     * Retrieves a binary blob from the storage by its unique ID.
-     */
-    async load(docId: string): Promise<Uint8Array | undefined> {
-        const db = await this.ensureReady();
+  async entries<T>(store: StoreName): Promise<Array<[string, T]>> {
+    const db = await this.ensureReady();
+    return new Promise<Array<[string, T]>>((resolve, reject) => {
+      const tx = db.transaction(store, 'readonly');
+      const req = tx.objectStore(store).openCursor();
+      const results: Array<[string, T]> = [];
 
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.snapshotStoreName, 'readonly');
-            const store = tx.objectStore(this.snapshotStoreName);
-            const req = store.get(docId);
-
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Stores a binary blob in the storage under a specific ID.
-     */
-    async save(docId: string, data: Uint8Array): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.snapshotStoreName, 'readwrite');
-            const store = tx.objectStore(this.snapshotStoreName);
-            store.put(data, docId);
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Removes a document snapshot from the storage.
-     */
-    async remove(docId: string): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.snapshotStoreName, 'readwrite');
-            const store = tx.objectStore(this.snapshotStoreName);
-            store.delete(docId);
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Placeholder for sub-document loading. 
-     * To be implemented in future phases.
-     */
-    async loadSubdocs(_parentDocId: string): Promise<string[]> {
-        return [];
-    }
-
-    /**
-     * Clears all blobs from all object stores.
-     */
-    async clear(): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction([this.snapshotStoreName, this.metaStoreName, this.mappingStoreName], 'readwrite');
-            tx.objectStore(this.snapshotStoreName).clear();
-            tx.objectStore(this.metaStoreName).clear();
-            tx.objectStore(this.mappingStoreName).clear();
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Gracefully closes the connection to the IndexedDB database.
-     */
-    async destroy(): Promise<void> {
-        if (this.db) {
-            this.db.close();
-            this.db = null;
-            this.initialized = false;
-            this.initPromise = null;
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          results.push([String(cursor.key), cursor.value as T]);
+          cursor.continue();
+        } else {
+          resolve(results);
         }
+      };
+      req.onerror = () => reject(req.error ?? new Error(`IDB entries failed on ${store}`));
+    });
+  }
+
+  async clear(): Promise<void> {
+    const db = await this.ensureReady();
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([...STORE_NAMES], 'readwrite');
+      for (const name of STORE_NAMES) {
+        tx.objectStore(name).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error('IDB clear failed'));
+    });
+  }
+
+  destroy(): void {
+    if (this.db) {
+      this.db.close();
+      this.db = null;
+      this.initPromise = null;
     }
-
-    // --- IMetadataStorage metadata methods ---
-
-    /**
-     * Retrieves local metadata for a note.
-     */
-    async getNoteMeta(nodeId: string): Promise<NoteLocalMeta | undefined> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.metaStoreName, 'readonly');
-            const store = tx.objectStore(this.metaStoreName);
-            const req = store.get(nodeId);
-
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Stores or updates local metadata for a note.
-     */
-    async putNoteMeta(nodeId: string, meta: NoteLocalMeta): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.metaStoreName, 'readwrite');
-            const store = tx.objectStore(this.metaStoreName);
-            store.put(meta, nodeId);
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Retrieves all note metadata entries.
-     */
-    async getAllNoteMeta(): Promise<Map<string, NoteLocalMeta>> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.metaStoreName, 'readonly');
-            const store = tx.objectStore(this.metaStoreName);
-            const req = store.openCursor();
-            
-            const results = new Map<string, NoteLocalMeta>();
-
-            req.onsuccess = (e: any) => {
-                const cursor = e.target.result;
-                if (cursor) {
-                    results.set(cursor.key as string, cursor.value);
-                    cursor.continue();
-                } else {
-                    resolve(results);
-                }
-            };
-
-            req.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Deletes note metadata for a specific node.
-     */
-    async deleteNoteMeta(nodeId: string): Promise<void> {
-        const db = await this.ensureReady();
-
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.metaStoreName, 'readwrite');
-            const store = tx.objectStore(this.metaStoreName);
-            store.delete(nodeId);
-
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    // --- IMappingStorage Methods ---
-
-    /**
-     * Retrieves the NodeID associated with a specific file system path.
-     */
-    async getMapping(path: string): Promise<string | undefined> {
-        const db = await this.ensureReady();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.mappingStoreName, 'readonly');
-            const store = tx.objectStore(this.mappingStoreName);
-            const req = store.get(path);
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Stores a mapping between a file system path and a NodeID.
-     */
-    async putMapping(path: string, nodeId: string): Promise<void> {
-        const db = await this.ensureReady();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.mappingStoreName, 'readwrite');
-            const store = tx.objectStore(this.mappingStoreName);
-            store.put(nodeId, path);
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Deletes a mapping for a specific path.
-     */
-    async deleteMapping(path: string): Promise<void> {
-        const db = await this.ensureReady();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.mappingStoreName, 'readwrite');
-            const store = tx.objectStore(this.mappingStoreName);
-            store.delete(path);
-            tx.oncomplete = () => resolve();
-            tx.onerror = (e) => reject(e);
-        });
-    }
-
-    /**
-     * Retrieves all path-to-NodeID mappings from storage.
-     */
-    async getAllMappings(): Promise<Map<string, string>> {
-        const db = await this.ensureReady();
-        return new Promise((resolve, reject) => {
-            const tx = db.transaction(this.mappingStoreName, 'readonly');
-            const store = tx.objectStore(this.mappingStoreName);
-            const req = store.openCursor();
-            const results = new Map<string, string>();
-            req.onsuccess = (e: any) => {
-                const cursor = e.target.result;
-                if (cursor) {
-                    results.set(cursor.key as string, cursor.value as string);
-                    cursor.continue();
-                } else {
-                    resolve(results);
-                }
-            };
-            req.onerror = (e) => reject(e);
-        });
-    }
+  }
 }

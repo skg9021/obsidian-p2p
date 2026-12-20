@@ -4,60 +4,45 @@
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
   import { logger } from "../../../utils/logger";
   import { VIEW_TYPE_HISTORY_DIFF } from "../../views/HistoryDiffView";
+  import type P2PSyncPlugin from "../../../main";
 
-  // Svelte 4 state
-  export let plugin: any;
+  export let plugin: P2PSyncPlugin;
   let useAvatarStyle = true;
 
-  // Real data from store
   $: historyData = $loroState.history;
   $: historyTitle = $loroState.historyTitle;
-  $: currentDoc = $loroState.currentDoc;
-  $: currentNodeId = $loroState.currentNodeId;
+  $: currentPath = $loroState.currentPath;
+  $: currentDocId = $loroState.currentDocId;
 
-  async function handleOpenDiff(session: any) {
-    if (!currentDoc || !currentNodeId || !plugin) {
-      logger.warn("No active document, node ID, or plugin found for diff");
+  async function handleOpenDiff(session: {
+    timestamp: number;
+    frontiers?: unknown[];
+    nestedEdits?: Array<{ frontiers?: unknown[] }>;
+  }) {
+    const historyService = plugin.getHistoryService();
+    const core = plugin.getSyncCore();
+    if (!historyService || !core || !currentDocId || !currentPath) {
+      logger.warn("No active note history available for diff");
       return;
     }
 
     const frontiers = session.nestedEdits?.[0]?.frontiers || session.frontiers;
-    if (!frontiers) {
-      logger.warn("No frontiers found for session", session);
+    if (!frontiers || frontiers.length === 0) {
+      logger.warn("No frontiers found for session");
       return;
     }
 
     try {
-      const historicalContent = plugin.loroService.getContentAt(
-        currentNodeId,
-        frontiers,
-        currentDoc
+      const historicalContent = await historyService.textAt(
+        currentDocId,
+        frontiers as Parameters<typeof historyService.textAt>[1],
       );
-      
-      // Try 'text' container first (new system), then fall back to nodeId (old system)
-      let currentContent = "";
-      if (currentDoc) {
-        // We use a fork to get the latest content without affecting the main doc's view
-        const currentFork = currentDoc.fork();
-        currentFork.checkoutToLatest();
-        
-        const textContainer = currentFork.getText('text');
-        const textContent = textContainer ? textContainer.toString() : '';
-        
-        if (textContent.length > 0) {
-          currentContent = textContent;
-        } else {
-          currentContent = currentFork.getText(currentNodeId).toString();
-        }
-        
-        logger.debug(`[HistoryView] currentContent length: ${currentContent.length} for ${currentNodeId}`);
-      }
-
-      const fileName = plugin.app.workspace.getActiveFile()?.name || "Note";
+      const doc = await core.noteStore.get(currentDocId);
+      const currentContent = doc.getText("text").toString();
+      const fileName = plugin.app.workspace.getActiveFile()?.name || currentPath;
 
       const { workspace } = plugin.app;
       let leaf = workspace.getLeavesOfType(VIEW_TYPE_HISTORY_DIFF)[0];
-
       if (!leaf) {
         leaf = workspace.getLeaf("tab");
       }
@@ -71,14 +56,18 @@
           historicalContent,
           currentContent,
           fileName,
-          nodeId: currentNodeId,
+          filePath: currentPath,
+          docId: currentDocId,
+          frontiers,
           versionLabel,
         },
       });
 
       workspace.revealLeaf(leaf);
     } catch (e) {
-      logger.error("Failed to open history diff view", e);
+      logger.error("Failed to open history diff view", {
+        error: e instanceof Error ? e.message : String(e),
+      });
     }
   }
 </script>
@@ -92,21 +81,21 @@
   </div>
 
   <div class="nav-folder-children">
-    {#each historyData as sessionData (sessionData.id)}
-      {#if useAvatarStyle}
-        <!-- Pass the callback function directly as a prop -->
-        <HistoryViewAvatar session={sessionData} onOpenDiff={handleOpenDiff} />
-      {:else}
-        <HistoryViewTwoLine session={sessionData} onOpenDiff={handleOpenDiff} />
-      {/if}
-    {/each}
+    {#if historyData.length === 0}
+      <p class="p2p-history-empty">No history entries for this view yet.</p>
+    {:else}
+      {#each historyData as sessionData (sessionData.id)}
+        {#if useAvatarStyle}
+          <HistoryViewAvatar session={sessionData} onOpenDiff={handleOpenDiff} />
+        {:else}
+          <HistoryViewTwoLine session={sessionData} onOpenDiff={handleOpenDiff} />
+        {/if}
+      {/each}
+    {/if}
   </div>
 </div>
 
 <style>
-  .history-panel-container {
-    /* padding: 16px; */
-  }
   .header-actions {
     margin-bottom: 16px;
     display: flex;
@@ -118,5 +107,10 @@
     margin: 0;
     font-size: var(--font-ui-medium);
     color: var(--text-normal);
+  }
+  .p2p-history-empty {
+    padding: 0 12px;
+    color: var(--text-muted);
+    font-size: var(--font-ui-small);
   }
 </style>

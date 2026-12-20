@@ -10,17 +10,8 @@
 
   const dmp = new diff_match_patch();
 
-  $: {
-    console.log("[DiffView] historicalContent length:", historicalContent?.length);
-    console.log("[DiffView] currentContent length:", currentContent?.length);
-    console.log("[DiffView] nodeId:", nodeId);
-  }
-
   $: diffs = dmp.diff_main(historicalContent || "", currentContent || "");
-  $: {
-    dmp.diff_cleanupSemantic(diffs);
-    console.log("[DiffView] diffs count:", diffs.length);
-  }
+  $: dmp.diff_cleanupSemantic(diffs);
 
   function handleCopyHistorical() {
     navigator.clipboard.writeText(historicalContent);

@@ -39,8 +39,7 @@ jobs:
           npm run lint
           npm run lint:core
           npm run build
-          # Run R1 suites during M0-M2; restore full `npm test` in Slice 9 when legacy tests are deleted/archived.
-          npm run test:r1
+          npm test
           npm run test:smoke
 
       - name: Verify Cache Contents

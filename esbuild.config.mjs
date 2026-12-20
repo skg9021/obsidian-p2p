@@ -193,33 +193,6 @@ const svelteModulePlugin = {
   },
 };
 
-const aliasPlugin = {
-  name: "aliases",
-  setup(build) {
-    const aliases = {
-      // ws ships a browser build that pulls in Node internals esbuild chokes on.
-      // Point directly at the Node entry to avoid that.
-      "^ws$": path.resolve("node_modules/ws/index.js"),
-      // Trystero's mqtt strategy uses a default export that conflicts with the
-      // rest of trystero's tree — patched version lives in src/
-      "^trystero/mqtt$": path.resolve("src/mqtt-patched.ts"),
-      // Trystero uses explicit .js extensions in its own imports, which esbuild
-      // won't resolve automatically in ESM mode
-      "^trystero/src/strategy\\.js$": path.resolve(
-        "node_modules/trystero/src/strategy.js",
-      ),
-      "^trystero/src/utils\\.js$": path.resolve(
-        "node_modules/trystero/src/utils.js",
-      ),
-    };
-    for (const [filter, resolvedPath] of Object.entries(aliases)) {
-      build.onResolve({ filter: new RegExp(filter) }, () => ({
-        path: resolvedPath,
-      }));
-    }
-  },
-};
-
 const svelteSideEffectsPlugin = {
   name: "svelte-side-effects",
   setup(build) {
@@ -289,7 +262,6 @@ const context = await esbuild.context({
       },
     }),
     loroOptimizedBase64Plugin,
-    aliasPlugin,
     copyStylesPlugin,
   ],
 });

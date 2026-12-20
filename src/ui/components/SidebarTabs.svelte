@@ -19,17 +19,8 @@
       use:obsidianIcon={"activity"}
       class="clickable-icon nav-action-button"
       class:is-active={activeTab === "sync"}
-      aria-label="Activity"
+      aria-label="Sync"
       on:click={() => setTab("sync")}
-    ></button>
-    <button
-      type="button"
-      id="rooms-btn"
-      use:obsidianIcon={"user-round"}
-      class="clickable-icon nav-action-button"
-      class:is-active={activeTab === "rooms"}
-      aria-label="Rooms"
-      on:click={() => setTab("rooms")}
     ></button>
     <button
       type="button"
