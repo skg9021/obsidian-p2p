@@ -12,7 +12,7 @@
 | Slice | Milestone | Status | Title | Type | Blocked By |
 |---|---|---|---|---|---|
 | [Slice 1](#slice-1-m0-upgrade-tooling-enforce-core-boundary-and-pass-node-envelope-smoke-test) | M0 | Done | Upgrade tooling, enforce core boundary, and pass Node envelope smoke test | AFK | None |
-| [Slice 2](#slice-2-m0-simulation-harness-with-fault-injection-and-redacted-diagnostics-log-buffer) | M0 | Todo | Simulation harness with fault injection and redacted diagnostics log buffer | AFK | Slice 1 |
+| [Slice 2](#slice-2-m0-simulation-harness-with-fault-injection-and-redacted-diagnostics-log-buffer) | M0 | Done | Simulation harness with fault injection and redacted diagnostics log buffer | AFK | Slice 1 |
 | [Slice 3](#slice-3-m1-deterministic-doc-ids-genesis-content-vault-model-note-store-and-pure-tree-view) | M1 | Done | Deterministic doc IDs, genesis content, vault model, note store, and pure tree view | AFK | Slice 1 |
 | [Slice 4](#slice-4-m1-disk-bridge-with-3-way-merge-read-only-placeholders-and-exact-hash-rename-detection) | M1 | Done | Disk bridge with 3-way merge, read-only placeholders, and exact-hash rename detection | AFK | Slice 3 |
 | [Slice 5](#slice-5-m1-multi-device-merge-property-tests-in-simulation-harness) | M1 | Done | Multi-device merge property tests in simulation harness | AFK | Slice 2, Slice 4 |
@@ -83,7 +83,7 @@ Stand up the Node-runnable core foundation, upgrade dependencies/lint/CI, define
 ---
 
 ## Slice 2: M0: Simulation harness with fault injection and redacted diagnostics log buffer
-Status: Todo
+Status: Done
 Type: AFK
 Design backlinks: [§10 Diagnostics and status](../docs/designs/serverless-sync-r1.md#L334-L340), [§12 Simulation harness](../docs/designs/serverless-sync-r1.md#L347-L350), [Detailed Plan Items 8, 10–13](../docs/designs/serverless-sync-r1.md#L673-L708)
 
@@ -107,10 +107,10 @@ Build the remaining in-memory test doubles, the core diagnostics log buffer & ba
   - Unit tests for `LogBuffer` ring eviction and recursive redaction of `path`/`name`/`text`.
 
 ### Acceptance criteria
-- [ ] `tests/sim/harness.test.ts` passes: 3 simulated devices converge on identical verified batch sets under dropped, reordered, duplicated, and delayed `InMemoryObjectStore` faults.
-- [ ] `LogBuffer.export(true)` recursively replaces `path`, `name`, and `text` fields with 8-hex sha256 prefixes and caps in-memory entries at 5,000.
-- [ ] `src/utils/logger.ts` implements the core `Logger` port and forwards entries to an attached `LogBuffer`.
-- [ ] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
+- [x] `tests/sim/harness.test.ts` passes: 3 simulated devices converge on identical verified batch sets under dropped, reordered, duplicated, and delayed `InMemoryObjectStore` faults.
+- [x] `LogBuffer.export(true)` recursively replaces `path`, `name`, and `text` fields with 8-hex sha256 prefixes and caps in-memory entries at 5,000.
+- [x] `src/utils/logger.ts` implements the core `Logger` port and forwards entries to an attached `LogBuffer`.
+- [x] `npm run build`, `npm run lint`, `npm test`, and `npm run test:smoke` all pass.
 
 ### User Stories Covered
 - **G8 (Visible failures & redacted diagnostics):** Local ring-buffer logging with redaction and `BackupStatus` observable.
