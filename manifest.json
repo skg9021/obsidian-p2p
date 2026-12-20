@@ -1,7 +1,7 @@
 {
 	"id": "obsidian-plugin-p2p",
 	"name": "Obsidian Plugin P2P",
-	"version": "0.1.9",
+	"version": "0.2.1",
 	"minAppVersion": "0.0.0",
 	"description": "This is a sample plugin for Obsidian",
 	"author": "Your Name",
