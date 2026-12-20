@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519';
 import {
+  Clock,
+  EditorPort,
   FORMAT_VERSION,
+  InMemoryLocalStore,
   InMemoryObjectStore,
+  Logger,
   MIN_READER_VERSION,
+  MemoryDisk,
+  PlatformEnv,
+  Random,
+  SecureStore,
   VAULT_DOC_ID,
+  createSyncCore,
   decodeEnvelope,
   deriveDeviceId,
   encodeEnvelope,
@@ -12,7 +21,62 @@ import {
   verifyEnvelope,
 } from '../../src/core/index';
 
-async function main(): Promise<void> {
+function makeSecureStore(): SecureStore {
+  const map = new Map<string, string>();
+  return {
+    get: (k) => map.get(k) ?? null,
+    set: (k, v) => {
+      map.set(k, v);
+    },
+  };
+}
+
+function makeRandom(seed: number): Random {
+  let state = seed >>> 0;
+  return {
+    bytes(n: number): Uint8Array {
+      const out = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        out[i] = (state >>> 24) & 0xff;
+      }
+      return out;
+    },
+  };
+}
+
+function makeNoopLogger(): Logger {
+  return {
+    debug: () => undefined,
+    info: () => undefined,
+    warn: () => undefined,
+    error: () => undefined,
+  };
+}
+
+function makeClock(): Clock {
+  return {
+    now: () => Date.now(),
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  };
+}
+
+function makeEditor(): EditorPort {
+  return {
+    ignoreNext: () => undefined,
+    isEditorOpen: () => true,
+  };
+}
+
+function makePlatform(): PlatformEnv {
+  return {
+    isOnline: () => true,
+    isWifiOrDesktop: () => true,
+  };
+}
+
+async function testEnvelopeRoundTrip(): Promise<void> {
   const store = new InMemoryObjectStore();
 
   const privateKey = new Uint8Array(32).fill(42);
@@ -63,8 +127,77 @@ async function main(): Promise<void> {
     sign,
   );
   assert.equal(verifyEnvelope(decodeEnvelope(futureWire)), 'unsupported');
+}
 
-  console.log('core-smoke: PASS (encoded, stored, decoded, and verified signed envelope in plain Node)');
+async function testTwoSyncCoresExchangeEdit(): Promise<void> {
+  const bucket = new InMemoryObjectStore();
+  const vaultId = 'smokevaultsync01';
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  const diskA = new MemoryDisk();
+  const diskB = new MemoryDisk();
+
+  const coreA = createSyncCore({
+    vaultId,
+    ports: {
+      objectStore: bucket,
+      localStore: new InMemoryLocalStore(),
+      disk: diskA,
+      secureStore: makeSecureStore(),
+      platform: makePlatform(),
+      editor: makeEditor(),
+      clock: makeClock(),
+      random: makeRandom(101),
+      logger: makeNoopLogger(),
+    },
+  });
+
+  const coreB = createSyncCore({
+    vaultId,
+    ports: {
+      objectStore: bucket,
+      localStore: new InMemoryLocalStore(),
+      disk: diskB,
+      secureStore: makeSecureStore(),
+      platform: makePlatform(),
+      editor: makeEditor(),
+      clock: makeClock(),
+      random: makeRandom(202),
+      logger: makeNoopLogger(),
+    },
+  });
+
+  await coreA.start();
+  await coreB.start();
+
+  // Create and edit a note on device A
+  await diskA.write('Notes/hello.md', encoder.encode('# Hello\nFirst line\n'));
+  await coreA.onDiskChange('Notes/hello.md');
+  await diskA.write('Notes/hello.md', encoder.encode('# Hello\nFirst line\nEdited on A\n'));
+  await coreA.onDiskChange('Notes/hello.md');
+
+  // Flush A to bucket and poll on B
+  const uploadRes = await coreA.flushNow();
+  assert.equal(uploadRes.uploaded, true, 'expected device A upload to succeed');
+
+  const pollRes = await coreB.pollNow();
+  assert.equal(pollRes.batchesImported, 1, 'expected device B to import 1 batch');
+
+  const textA = decoder.decode((await diskA.read('Notes/hello.md'))!);
+  const textBBytes = await diskB.read('Notes/hello.md');
+  assert.ok(textBBytes !== null, 'expected Notes/hello.md to exist on device B');
+  const textB = decoder.decode(textBBytes);
+  assert.equal(textB, textA, 'expected device B note text to equal device A');
+
+  await coreA.stop();
+  await coreB.stop();
+}
+
+async function main(): Promise<void> {
+  await testEnvelopeRoundTrip();
+  await testTwoSyncCoresExchangeEdit();
+  console.log('core-smoke: PASS (envelope round-trip + two SyncCores synced edit in plain Node)');
 }
 
 main().catch((err) => {
