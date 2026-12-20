@@ -1,5 +1,6 @@
 export * from './ports';
 export * from './sync/envelope';
+export * from './sync/diagnostics';
 export * from './model/doc-id';
 export * from './model/genesis';
 export * from './model/vault-model';
