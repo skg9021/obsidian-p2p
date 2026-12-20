@@ -2,9 +2,9 @@ name: CI Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, develop-rearch ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, develop-rearch ]
 
 jobs:
   build:
@@ -34,10 +34,14 @@ jobs:
           path: .cache/loro-wasm
           key: ${{ runner.os }}-loro-wasm-${{ steps.loro-wasm.outputs.hash }}
 
-      - name: Build and Test
+      - name: Lint, Build, and Test
         run: |
+          npm run lint
+          npm run lint:core
           npm run build
-          npm run test
+          # Run R1 suites during M0-M2; restore full `npm test` in Slice 9 when legacy tests are deleted/archived.
+          npm run test:r1
+          npm run test:smoke
 
       - name: Verify Cache Contents
         run: |
