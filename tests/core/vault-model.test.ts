@@ -95,4 +95,42 @@ describe('VaultModel', () => {
     expect(entryB?.lastEdit).toEqual({ 'dev-a': 1 });
     expect(Object.keys(entryB?.deleted ?? {})).toEqual(['dev-b']);
   });
+
+  it('stores, deduplicates, and syncs cosmetic device profiles across vaults', () => {
+    const desktop = new VaultModel(1001n);
+    const mobile = new VaultModel(2002n);
+
+    const updates: Uint8Array[] = [];
+    const unsub = desktop.subscribeLocalUpdates((bytes) => updates.push(bytes));
+
+    expect(desktop.setDeviceProfile('1001', 'Amber Cedar', 'desktop', 1_700_000_000_000)).toBe(true);
+    // Identical name + platform must be a no-op (no extra commit)
+    expect(desktop.setDeviceProfile('1001', 'Amber Cedar', 'desktop', 1_700_000_005_000)).toBe(false);
+    expect(updates).toHaveLength(1);
+
+    // Renaming emits an update
+    expect(desktop.setDeviceProfile('1001', 'Work Laptop', 'desktop', 1_700_000_010_000)).toBe(true);
+    expect(updates).toHaveLength(2);
+    unsub();
+
+    expect(mobile.setDeviceProfile('2002', 'Swift Finch', 'mobile', 1_700_000_002_000)).toBe(true);
+
+    desktop.import(mobile.export('snapshot'));
+    mobile.import(desktop.export('snapshot'));
+
+    expect(desktop.getDeviceProfile('1001')).toEqual({
+      peerId: '1001',
+      name: 'Work Laptop',
+      platform: 'desktop',
+      updatedAt: 1_700_000_010_000,
+    });
+    expect(desktop.getDeviceProfile('2002')).toEqual({
+      peerId: '2002',
+      name: 'Swift Finch',
+      platform: 'mobile',
+      updatedAt: 1_700_000_002_000,
+    });
+    expect(mobile.getAllDeviceProfiles().size).toBe(2);
+    expect(desktop.getDeviceProfile('unknown-peer')).toBeUndefined();
+  });
 });
