@@ -2,25 +2,27 @@
   import { Notice } from "obsidian";
   import { diff_match_patch } from "diff-match-patch";
 
-  export let historicalContent: string = "";
-  export let currentContent: string = "";
+  export let previousContent: string = "";
+  export let selectedContent: string = "";
   export let fileName: string = "";
-  export let nodeId: string = "";
+  export let versionLabel: string = "";
+  export let hasParent: boolean = true;
   export let onRestore: (content: string) => Promise<void> = async () => {};
 
   const dmp = new diff_match_patch();
 
-  $: diffs = dmp.diff_main(historicalContent || "", currentContent || "");
+  $: diffs = dmp.diff_main(previousContent || "", selectedContent || "");
   $: dmp.diff_cleanupSemantic(diffs);
 
-  function handleCopyHistorical() {
-    navigator.clipboard.writeText(historicalContent);
-    new Notice("Historical version copied to clipboard");
-  }
+  $: subtitle = hasParent
+    ? `Changes in ${versionLabel || "selected version"}`
+    : versionLabel
+      ? `Initial version · ${versionLabel}`
+      : "Initial version";
 
-  function handleCopyCurrent() {
-    navigator.clipboard.writeText(currentContent);
-    new Notice("Current version copied to clipboard");
+  function handleCopySelected() {
+    navigator.clipboard.writeText(selectedContent);
+    new Notice("Selected version copied to clipboard");
   }
 
   function handleCopyDiff() {
@@ -36,7 +38,7 @@
 
   async function handleRestore() {
     if (onRestore) {
-      await onRestore(historicalContent);
+      await onRestore(selectedContent);
     }
   }
 </script>
@@ -49,7 +51,7 @@
       </div>
       <div class="file-details">
         <span class="file-name">{fileName}</span>
-        <span class="file-meta">Comparing historical commit with current local state</span>
+        <span class="file-meta">{subtitle}</span>
       </div>
     </div>
     <div class="action-group">
@@ -58,7 +60,7 @@
         Restore
       </button>
       <div class="button-divider"></div>
-      <button class="action-btn secondary" on:click={handleCopyHistorical} title="Copy this version">
+      <button class="action-btn secondary" on:click={handleCopySelected} title="Copy this version">
         Copy This
       </button>
       <button class="action-btn secondary" on:click={handleCopyDiff} title="Copy diff as text">
@@ -242,6 +244,9 @@
     flex: 1;
     overflow-y: auto;
     padding: 24px;
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
   }
 
   .diff-lines {
@@ -250,6 +255,8 @@
     line-height: 1.6;
     white-space: pre-wrap;
     word-break: break-word;
+    user-select: text;
+    -webkit-user-select: text;
   }
  
   .empty-diff-message {
@@ -277,6 +284,8 @@
 
   .line-segment {
     padding: 1px 0;
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   .unchanged {
