@@ -282,6 +282,75 @@ describe('S3ObjectStore', () => {
     store.destroy();
   });
 
+  it('head falls back to ListObjectsV2(Prefix, MaxKeys=1) on Android Stream closed error and caches fallback', async () => {
+    const { handler, handle, getRequests } = createMockHandler();
+    handle.mockImplementation(async (req: CapturedHttpRequest) => {
+      if (req.method === 'HEAD') {
+        throw new Error('requestUrl network error: Request Failed. IOException Stream closed');
+      }
+      if (req.method === 'GET' && req.query?.['list-type'] === '2') {
+        const prefix = String(req.query.prefix ?? '');
+        if (prefix === 'vault1/blobs/exists') {
+          return makeHttpResponse(
+            200,
+            '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Contents><Key>vault1/blobs/exists</Key></Contents></ListBucketResult>',
+            { 'content-type': 'application/xml' },
+          );
+        }
+        if (prefix === 'vault1/blobs/prefix-only') {
+          return makeHttpResponse(
+            200,
+            '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Contents><Key>vault1/blobs/prefix-only-longer</Key></Contents></ListBucketResult>',
+            { 'content-type': 'application/xml' },
+          );
+        }
+        return makeHttpResponse(
+          200,
+          '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult></ListBucketResult>',
+          { 'content-type': 'application/xml' },
+        );
+      }
+      return makeHttpResponse(400);
+    });
+    const store = createStore(handler);
+
+    // First call hits HEAD -> Stream closed -> falls back to ListObjectsV2 -> false
+    expect(await store.head('vault1/blobs/missing')).toBe(false);
+    // Subsequent calls go straight to ListObjectsV2 without retrying HEAD
+    expect(await store.head('vault1/blobs/exists')).toBe(true);
+    expect(await store.head('vault1/blobs/prefix-only')).toBe(false);
+
+    const requests = getRequests();
+    const headRequests = requests.filter((r) => r.method === 'HEAD');
+    const listRequests = requests.filter((r) => r.method === 'GET');
+    expect(headRequests.length).toBeGreaterThanOrEqual(1);
+    expect(listRequests).toHaveLength(3);
+    expect(listRequests[0].query).toMatchObject({
+      'list-type': '2',
+      prefix: 'vault1/blobs/missing',
+      'max-keys': '1',
+    });
+    // Verify HEAD was not called after the first fallback switched to list
+    expect(requests[requests.length - 1].method).toBe('GET');
+    expect(requests[requests.length - 2].method).toBe('GET');
+    store.destroy();
+  });
+
+  it('head still throws ObjectStoreError on non-Stream-closed network errors (e.g. offline)', async () => {
+    const { handler, handle } = createMockHandler();
+    handle.mockRejectedValue(
+      new Error('requestUrl network error: Request Failed. UnknownHostException Unable to resolve host'),
+    );
+    const store = createStore(handler);
+
+    await expect(store.head('vault1/blobs/offline')).rejects.toMatchObject({
+      name: 'ObjectStoreError',
+      op: 'head',
+      status: undefined,
+    });
+    store.destroy();
+  });
+
   describe('getBucketMetadata', () => {
     it('returns enabled versioning and configured lifecycle when present', async () => {
       const { handler, handle } = createMockHandler();
