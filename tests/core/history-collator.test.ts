@@ -8,6 +8,7 @@ import {
   getHistoryKey,
   getInitials,
 } from '../../src/core/history/history-utils';
+import { genesisUpdate } from '../../src/core/model/genesis';
 import { NoteLocalUpdate, NoteStore } from '../../src/core/model/note-store';
 import { VaultModel } from '../../src/core/model/vault-model';
 import type { Clock, Logger } from '../../src/core/ports';
@@ -49,6 +50,11 @@ describe('history-utils', () => {
   it('builds stable history keys and formats timestamps', () => {
     expect(getHistoryKey({ peerId: '123', lamport: 7 })).toBe('123-7');
     expect(typeof formatTime(1_700_000_000_000)).toBe('string');
+    expect(formatTime(1_700_000_000_000)).not.toBe('Initial');
+    expect(formatTime(0)).toBe('Initial');
+    expect(formatTime(-1000)).toBe('Initial');
+    expect(formatTime(Number.NaN)).toBe('Initial');
+    expect(formatTime(Number.POSITIVE_INFINITY)).toBe('Initial');
   });
 
   it('formats device short names', () => {
@@ -112,14 +118,58 @@ describe('HistoryCollator', () => {
   });
 
   it('should split sessions if there is an idle gap of > 2 minutes', () => {
-    const now = Date.now();
+    const base = 1_700_000_000_000;
+    const t1 = base;
+    const t2 = base + 3 * 60 * 1000;
+    const t3 = base + 6 * 60 * 1000;
     const items = [
-      createItem(peer1, now, 'Edit 2', 2),
-      createItem(peer1, now - 3 * 60 * 1000, 'Edit 1', 1),
+      createItem(peer1, t2, 'Edit 2', 2),
+      createItem(peer1, t1, 'Edit 1', 1),
+      createItem(peer1, t3, 'Edit 3', 3),
+    ];
+
+    const collated = HistoryCollator.collate(items);
+    expect(collated.length).toBe(3);
+    // Reverse chronological: newest session first, oldest last
+    expect(collated.map((s) => s.timestamp)).toEqual([t3, t2, t1]);
+    expect(collated.map((s) => s.nestedEdits[0].message)).toEqual([
+      'Edit 3',
+      'Edit 2',
+      'Edit 1',
+    ]);
+  });
+
+  it('should format timestamp === 0 genesis entries as "Initial version" and keep them separate from timed edits', () => {
+    const timedAt = 1_700_000_000_000;
+    const items = [
+      createItem(peer1, 0, 'Genesis', 0),
+      createItem(peer1, timedAt, 'Timed edit', 1),
     ];
 
     const collated = HistoryCollator.collate(items);
     expect(collated.length).toBe(2);
+    expect(collated[0].timestamp).toBe(timedAt);
+    expect(collated[0].label).not.toBe('Initial version');
+    expect(collated[0].nestedEdits).toHaveLength(1);
+    expect(collated[1].timestamp).toBe(0);
+    expect(collated[1].label).toBe('Initial version');
+    expect(collated[1].nestedEdits).toHaveLength(1);
+  });
+
+  it('should not collapse timestamp === 0 genesis items into a timed edit even within the 2-minute window', () => {
+    const items = [
+      createItem(peer1, 0, 'Genesis A', 0),
+      createItem(peer2, 0, 'Genesis B', 1),
+      createItem(peer1, 30_000, 'Early timed edit', 2),
+    ];
+
+    const collated = HistoryCollator.collate(items);
+    expect(collated.length).toBe(2);
+    expect(collated[0].timestamp).toBe(30_000);
+    expect(collated[0].nestedEdits.map((e) => e.message)).toEqual(['Early timed edit']);
+    expect(collated[1].timestamp).toBe(0);
+    expect(collated[1].label).toBe('Initial version');
+    expect(collated[1].nestedEdits).toHaveLength(2);
   });
 
   it('should split sessions if total active duration exceeds 10 minutes even without idle gaps', () => {
@@ -196,7 +246,6 @@ describe('HistoryService', () => {
   it('surfaces "external edit" commit messages alongside normal edits and vault history', async () => {
     const docId = 'note-external';
     const doc = await noteStore.get(docId);
-    doc.setRecordTimestamp(true);
 
     doc.getText('text').update('Initial content');
     doc.commit();
@@ -207,6 +256,7 @@ describe('HistoryService', () => {
 
     const history = await service.getNoteHistory(docId);
     expect(history.length).toBe(2);
+    expect(history.every((h) => h.timestamp > 0)).toBe(true);
 
     const externalItem = history.find((h) => h.message === 'external edit');
     const normalItem = history.find((h) => h.message === 'Edited note content');
@@ -351,5 +401,29 @@ describe('HistoryService', () => {
     const diff = await service.getNoteDiff(docId, f1, f2);
     expect(diff.length).toBeGreaterThan(0);
     expect(await service.getNoteDiff('missing-doc', f1, f2)).toEqual([]);
+  });
+
+  it('keeps untimed genesis separate from timed NoteStore edits in collated history', async () => {
+    const docId = 'note-genesis-and-timed';
+    const gen = genesisUpdate(docId, 'Initial note text');
+    const doc = await noteStore.applyGenesis(docId, gen.bytes);
+
+    doc.getText('text').update('Initial note text\nEdited later');
+    doc.commit();
+
+    const history = await service.getNoteHistory(docId);
+    expect(history).toHaveLength(2);
+
+    const genesisItem = history.find((h) => h.timestamp === 0);
+    const timedItem = history.find((h) => h.timestamp > 0);
+    expect(genesisItem).toBeDefined();
+    expect(timedItem).toBeDefined();
+
+    const collated = await service.getCollatedNoteHistory(docId);
+    expect(collated).toHaveLength(2);
+    expect(collated[0].timestamp).toBeGreaterThan(0);
+    expect(collated[0].label).not.toBe('Initial version');
+    expect(collated[1].timestamp).toBe(0);
+    expect(collated[1].label).toBe('Initial version');
   });
 });

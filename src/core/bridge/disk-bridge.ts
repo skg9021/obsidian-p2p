@@ -521,6 +521,7 @@ export class DiskBridge {
 
     // Remote changes arrived after the file was last written: 3-way merge via forkAt
     const fork = doc.forkAt(base.frontier);
+    fork.setRecordTimestamp(true);
     const forkVersionBefore = fork.version();
     const mainPeerStr = this.noteStore.peerId.toString() as `${number}`;
 
