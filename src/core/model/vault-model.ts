@@ -1,8 +1,16 @@
 import { LoroDoc, LoroMap, LoroTree, OpId, TreeID, VersionVector } from 'loro-crdt';
+import type { DevicePlatform } from '../history/device-names';
 import { normalizePathKey } from './doc-id';
 
 export type DocKind = 'md' | 'binary';
 export type TreeNodeKind = 'file' | 'folder';
+
+export interface DeviceProfile {
+  peerId: string;
+  name: string;
+  platform: DevicePlatform;
+  updatedAt: number;
+}
 
 export interface DeleteRecord {
   lamport: number;
@@ -79,6 +87,7 @@ export class VaultModel {
   private readonly loroDoc: LoroDoc;
   private readonly tree: LoroTree;
   private readonly registry: LoroMap;
+  private readonly devices: LoroMap;
   private readonly peerIdStr: string;
   private lamportCursor = 0;
 
@@ -95,6 +104,7 @@ export class VaultModel {
 
     this.tree = this.loroDoc.getTree('tree');
     this.registry = this.loroDoc.getMap('registry');
+    this.devices = this.loroDoc.getMap('devices');
   }
 
   get doc(): LoroDoc {
@@ -298,6 +308,76 @@ export class VaultModel {
     meta.set('blobHash', hash);
     meta.set('size', size);
     this.loroDoc.commit();
+  }
+
+  /**
+   * Records or updates the cosmetic display profile (name + platform) for a Loro peer ID.
+   * No-ops and returns `false` if the stored name and platform are already identical.
+   */
+  setDeviceProfile(
+    peerId: string,
+    name: string,
+    platform: DevicePlatform,
+    updatedAt: number,
+  ): boolean {
+    const trimmedPeer = peerId.trim();
+    const trimmedName = name.trim();
+    if (trimmedPeer.length === 0 || trimmedName.length === 0) {
+      return false;
+    }
+
+    const existing = this.getDeviceProfile(trimmedPeer);
+    if (existing && existing.name === trimmedName && existing.platform === platform) {
+      return false;
+    }
+
+    this.devices.set(trimmedPeer, {
+      name: trimmedName,
+      platform,
+      updatedAt,
+    });
+    this.loroDoc.setNextCommitMessage('Updated device name');
+    this.loroDoc.commit();
+    return true;
+  }
+
+  getDeviceProfile(peerId: string): DeviceProfile | undefined {
+    const trimmedPeer = peerId.trim();
+    if (trimmedPeer.length === 0) {
+      return undefined;
+    }
+    const raw = this.devices.get(trimmedPeer);
+    if (raw === null || typeof raw !== 'object') {
+      return undefined;
+    }
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.name !== 'string' || rec.name.trim().length === 0) {
+      return undefined;
+    }
+    const platform: DevicePlatform = rec.platform === 'mobile' ? 'mobile' : 'desktop';
+    const updatedAt =
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+    return {
+      peerId: trimmedPeer,
+      name: rec.name.trim(),
+      platform,
+      updatedAt,
+    };
+  }
+
+  getAllDeviceProfiles(): Map<string, DeviceProfile> {
+    const out = new Map<string, DeviceProfile>();
+    const raw = this.devices.toJSON();
+    if (raw === null || typeof raw !== 'object') {
+      return out;
+    }
+    for (const peerId of Object.keys(raw as Record<string, unknown>)) {
+      const profile = this.getDeviceProfile(peerId);
+      if (profile) {
+        out.set(peerId, profile);
+      }
+    }
+    return out;
   }
 
   hasDocId(docId: string): boolean {

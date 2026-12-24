@@ -1,6 +1,7 @@
 import { OpId } from 'loro-crdt';
 import { BaseRecord, DiskBridge, DiskEvent } from './bridge/disk-bridge';
 import { VaultFilter } from './bridge/vault-filter';
+import type { DevicePlatform } from './history/device-names';
 import { NoteStore } from './model/note-store';
 import { ComputedView, computeView } from './model/tree-view';
 import { VaultModel } from './model/vault-model';
@@ -124,6 +125,8 @@ export interface SyncCoreSettings {
   idleUploadDelayMs?: number;
   maxUploadDelayMs?: number;
   discoveryIntervalMs?: number;
+  deviceName?: string;
+  devicePlatform?: DevicePlatform;
   /**
    * M2 default: when true (before M3 ContentFetcher is wired in), newly seen
    * remote notes are automatically marked fetched when their parts arrive in
@@ -148,6 +151,7 @@ export interface CreateSyncCoreOptions {
 
 export interface SyncCore {
   readonly deviceId: string;
+  readonly peerId: string;
   readonly vaultId: string;
   readonly vault: VaultModel;
   readonly noteStore: NoteStore;
@@ -165,6 +169,7 @@ export interface SyncCore {
   start(): Promise<void>;
   stop(): Promise<void>;
   createVault(explicitVaultId?: string): Promise<CreateVaultResult>;
+  setDeviceProfile(name: string, platform: DevicePlatform): boolean;
   onAppBackground(): Promise<void>;
   onAppForeground(): Promise<void>;
 
@@ -254,6 +259,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
 
   let currentVaultId = options.vaultId;
   let keepFullCopy = settings.keepFullCopy ?? false;
+  let currentDeviceName = settings.deviceName?.trim() ?? '';
+  let currentDevicePlatform: DevicePlatform | undefined = settings.devicePlatform;
   let started = false;
   let currentView: ComputedView | undefined;
   let unsubVaultUpdates: (() => void) | null = null;
@@ -579,6 +586,9 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     get deviceId(): string {
       return identity.deviceId;
     },
+    get peerId(): string {
+      return identity.mainPeer.toString();
+    },
     get vaultId(): string {
       return currentVaultId;
     },
@@ -642,6 +652,14 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
 
       // Reconcile offline/external disk changes against stored bases (CUJ 4)
       await diskBridge.startupScan();
+      if (currentDeviceName.length > 0 && currentDevicePlatform) {
+        vault.setDeviceProfile(
+          identity.mainPeer.toString(),
+          currentDeviceName,
+          currentDevicePlatform,
+          ports.clock.now(),
+        );
+      }
       await persistVaultSnapshot();
 
       // Compute initial view (no transition notices on initial load)
@@ -735,6 +753,14 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       }
 
       await diskBridge.startupScan();
+      if (currentDeviceName.length > 0 && currentDevicePlatform) {
+        vault.setDeviceProfile(
+          identity.mainPeer.toString(),
+          currentDeviceName,
+          currentDevicePlatform,
+          ports.clock.now(),
+        );
+      }
       await persistVaultSnapshot();
       await reconcileView(false);
       await uploader.flushNow();
@@ -744,6 +770,25 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         createdAt,
         alreadyExisted: putRes === 'exists',
       };
+    },
+
+    setDeviceProfile(name: string, platform: DevicePlatform): boolean {
+      const trimmed = name.trim();
+      if (trimmed.length === 0) {
+        return false;
+      }
+      currentDeviceName = trimmed;
+      currentDevicePlatform = platform;
+      const changed = vault.setDeviceProfile(
+        identity.mainPeer.toString(),
+        trimmed,
+        platform,
+        ports.clock.now(),
+      );
+      if (changed) {
+        void persistVaultSnapshot();
+      }
+      return changed;
     },
 
     async onAppBackground(): Promise<void> {
