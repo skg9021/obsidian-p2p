@@ -99,6 +99,10 @@ describe('S3ObjectStore', () => {
     expect(requests[0].hostname).toBe('s3.example.com');
     expect(requests[0].path).toBe('/my-bucket/vault1/mirror/note.md');
     expect(getHeaderCaseInsensitive(requests[0].headers, 'if-none-match')).toBeUndefined();
+    expect(
+      getHeaderCaseInsensitive(requests[0].headers, 'x-amz-sdk-checksum-algorithm'),
+    ).toBeUndefined();
+    expect(getHeaderCaseInsensitive(requests[0].headers, 'x-amz-checksum-crc32')).toBeUndefined();
     store.destroy();
   });
 

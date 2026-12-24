@@ -88,6 +88,8 @@ export class S3ObjectStore implements ObjectStore {
         secretAccessKey: config.secretAccessKey,
       },
       forcePathStyle: true,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       requestHandler: handler as unknown as S3ClientConfig['requestHandler'],
     };
     this.client = new S3Client(clientConfig);

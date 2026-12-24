@@ -37,6 +37,7 @@ import {
   META_CONDITIONAL_PUT_KEY,
   UploadResult,
   Uploader,
+  isUnsupportedConditionalPutError,
 } from './sync/uploader';
 import { Compactor, catchUpVault } from './sync/compactor';
 import {
@@ -689,9 +690,35 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         createdAt,
       };
       const body = textEncoder.encode(JSON.stringify(payload, null, 2));
-      const putRes = await ports.objectStore.put(vaultJsonKey(targetVaultId), body, {
-        ifNoneMatch: true,
-      });
+      const key = vaultJsonKey(targetVaultId);
+      let putRes: 'created' | 'exists';
+      const savedCond = await ports.localStore.get<boolean>('meta', META_CONDITIONAL_PUT_KEY);
+      let tryConditional = savedCond !== false;
+
+      if (tryConditional) {
+        try {
+          putRes = await ports.objectStore.put(key, body, { ifNoneMatch: true });
+        } catch (err) {
+          if (isUnsupportedConditionalPutError(err)) {
+            tryConditional = false;
+            await ports.localStore.put('meta', META_CONDITIONAL_PUT_KEY, false);
+            ports.logger.warn('Bucket rejected If-None-Match during createVault; falling back to HEAD + PUT', {
+              status: err instanceof ObjectStoreError ? err.status : undefined,
+            });
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (!tryConditional) {
+        if (await ports.objectStore.head(key)) {
+          putRes = 'exists';
+        } else {
+          await ports.objectStore.put(key, body);
+          putRes = 'created';
+        }
+      }
 
       if (targetVaultId !== currentVaultId) {
         currentVaultId = targetVaultId;

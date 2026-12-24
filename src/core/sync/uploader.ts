@@ -67,7 +67,7 @@ function compareLex(a: string, b: string): number {
   return 0;
 }
 
-function isUnsupportedConditionalPutError(err: unknown): boolean {
+export function isUnsupportedConditionalPutError(err: unknown): boolean {
   return (
     err instanceof ObjectStoreError &&
     err.op === 'put' &&
