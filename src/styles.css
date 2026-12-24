@@ -163,3 +163,57 @@
   margin-top: 8px;
   max-width: 100%;
 }
+
+/* File Explorer Placeholder & Fetching Badges */
+.nav-file-title.p2p-file-placeholder .nav-file-title-content {
+  opacity: 0.72;
+}
+
+.p2p-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex-shrink: 0;
+  margin-left: auto;
+  padding-left: 6px;
+  width: 14px;
+  height: 14px;
+  box-sizing: content-box;
+}
+
+.p2p-file-placeholder > .p2p-file-badge::before {
+  content: '';
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--text-muted, var(--p2p-nexus-text-muted));
+  opacity: 0.75;
+  box-sizing: border-box;
+}
+
+.p2p-file-fetching > .p2p-file-badge::before {
+  content: '';
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--background-modifier-border, var(--p2p-nexus-border-subtle));
+  border-top-color: var(--interactive-accent, var(--p2p-nexus-primary));
+  box-sizing: border-box;
+  animation: p2p-file-spin 0.8s linear infinite;
+}
+
+@keyframes p2p-file-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .p2p-file-fetching > .p2p-file-badge::before {
+    animation: none;
+    border-color: var(--interactive-accent, var(--p2p-nexus-primary));
+  }
+}
