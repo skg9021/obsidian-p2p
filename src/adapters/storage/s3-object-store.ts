@@ -76,6 +76,7 @@ function toObjectStoreError(op: ObjectStoreOp, err: unknown): ObjectStoreError {
 export class S3ObjectStore implements ObjectStore {
   private readonly client: S3Client;
   private readonly bucket: string;
+  private useListForHead = false;
 
   constructor(config: S3ObjectStoreConfig) {
     this.bucket = config.bucket;
@@ -174,6 +175,9 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async head(key: string): Promise<boolean> {
+    if (this.useListForHead) {
+      return this.headViaList(key);
+    }
     try {
       await this.client.send(
         new HeadObjectCommand({
@@ -183,10 +187,32 @@ export class S3ObjectStore implements ObjectStore {
       );
       return true;
     } catch (err: unknown) {
-      const { status, name } = extractErrorInfo(err);
+      const { status, name, message } = extractErrorInfo(err);
       if (status === 404 || name === 'NotFound' || name === 'NoSuchKey') {
         return false;
       }
+      // Obsidian Android's requestUrl (HttpURLConnection) throws
+      // "IOException Stream closed" on empty 404 HEAD responses.
+      // Fall back to ListObjectsV2(Prefix: key, MaxKeys: 1) to verify existence.
+      if (status === undefined && /stream\s*closed/i.test(message)) {
+        this.useListForHead = true;
+        return this.headViaList(key);
+      }
+      throw toObjectStoreError('head', err);
+    }
+  }
+
+  private async headViaList(key: string): Promise<boolean> {
+    try {
+      const response = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: key,
+          MaxKeys: 1,
+        }),
+      );
+      return (response.Contents ?? []).some((item) => item.Key === key);
+    } catch (err: unknown) {
       throw toObjectStoreError('head', err);
     }
   }
