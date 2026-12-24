@@ -5,6 +5,8 @@ import {
   InMemoryObjectStore,
   Logger,
   MemoryDisk,
+  ObjectStore,
+  ObjectStoreError,
   PlatformEnv,
   Random,
   SecureStore,
@@ -368,6 +370,68 @@ describe('Bucket sync simulation (M2)', () => {
     expect(exported.metadata.vaultId).toBe(created.vaultId);
     expect(exported.entries[0].data.path).toMatch(/^[0-9a-f]{8}$/);
     expect(exported.entries[0].data.text).toMatch(/^[0-9a-f]{8}$/);
+
+    await core.stop();
+  });
+
+  it('falls back to HEAD + PUT in createVault() when bucket rejects If-None-Match with 501', async () => {
+    const clock = new ManualClock();
+    let conditionalPutAttempts = 0;
+    const backing = new InMemoryObjectStore({
+      now: () => clock.now(),
+      metadata: { versioning: 'enabled', lifecycle: 'none' },
+    });
+    const bucket: ObjectStore = {
+      async put(key, body, opts) {
+        if (opts?.ifNoneMatch) {
+          conditionalPutAttempts += 1;
+          throw new ObjectStoreError(
+            'put',
+            501,
+            'A header you provided implies functionality that has not been implemented.',
+          );
+        }
+        return backing.put(key, body);
+      },
+      get: (k) => backing.get(k),
+      list: (p, o) => backing.list(p, o),
+      head: (k) => backing.head(k),
+      getBucketMetadata: () => backing.getBucketMetadata(),
+    };
+    const disk = new MemoryDisk(clock);
+    const localStore = new InMemoryLocalStore();
+
+    const core = createSyncCore({
+      vaultId: '',
+      ports: {
+        objectStore: bucket,
+        localStore,
+        disk,
+        secureStore: makeSecureStore(),
+        platform: makePlatform({ online: true }),
+        editor: makeEditor(true),
+        clock,
+        random: makeRandom(1001),
+        logger: makeLogger(),
+      },
+    });
+
+    await disk.write('Hello.md', encoder.encode('B2 vault'));
+    const created = await core.createVault();
+
+    expect(created.vaultId).toMatch(/^[a-z2-7]{26}$/);
+    expect(created.alreadyExisted).toBe(false);
+    expect(conditionalPutAttempts).toBe(1);
+
+    const check = await core.checkBucket();
+    expect(check.ok).toBe(true);
+    expect(check.vaultJson).toBe('found');
+    expect(check.conditionalPut).toBe('fallback');
+
+    // Re-calling createVault with the same ID should detect existing vault.json via HEAD without retrying If-None-Match
+    const second = await core.createVault(created.vaultId);
+    expect(second.alreadyExisted).toBe(true);
+    expect(conditionalPutAttempts).toBe(1);
 
     await core.stop();
   });
