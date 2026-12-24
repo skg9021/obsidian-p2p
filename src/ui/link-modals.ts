@@ -203,6 +203,8 @@ export class ScanLinkQrModal extends Modal {
   private html5Qrcode: Html5Qrcode | null = null;
   private readonly scannerId = 'p2p-link-qr-reader';
   private handled = false;
+  private scannerEl: HTMLDivElement | null = null;
+  private statusEl: HTMLParagraphElement | null = null;
 
   constructor(
     app: App,
@@ -217,14 +219,58 @@ export class ScanLinkQrModal extends Modal {
 
     contentEl.createEl('h2', { text: 'Scan or paste link code', cls: 'p2p-modal-title' });
     contentEl.createEl('p', {
-      text: 'Scan the QR code from your other device, or paste the link code below.',
+      text: 'Scan the QR code from your other device, take a photo of it, or paste the link code below.',
       cls: 'p2p-modal-desc',
     });
 
-    contentEl.createEl('div', {
+    this.scannerEl = contentEl.createEl('div', {
       attr: { id: this.scannerId },
       cls: 'p2p-scanner-wrap',
     });
+
+    this.statusEl = contentEl.createEl('p', {
+      text: 'Starting live camera...',
+      cls: 'p2p-modal-desc',
+    });
+
+    const createHiddenImageInput = (capture?: string): HTMLInputElement => {
+      const input = contentEl.createEl('input', {
+        type: 'file',
+        attr: {
+          accept: 'image/*',
+          ...(capture ? { capture } : {}),
+        },
+      });
+      input.style.display = 'none';
+      input.addEventListener('change', () => {
+        const file = input.files?.[0];
+        input.value = '';
+        if (file) {
+          void this.scanImageFile(file);
+        }
+      });
+      return input;
+    };
+
+    const cameraCaptureInput = createHiddenImageInput('environment');
+    const galleryInput = createHiddenImageInput();
+
+    new Setting(contentEl)
+      .setName('Scan QR from camera or photo')
+      .setDesc('Opens your device camera or photo picker (recommended on mobile).')
+      .addButton((btn) =>
+        btn
+          .setButtonText('Take photo')
+          .setCta()
+          .onClick(() => {
+            cameraCaptureInput.click();
+          }),
+      )
+      .addButton((btn) =>
+        btn.setButtonText('Choose image').onClick(() => {
+          galleryInput.click();
+        }),
+      );
 
     let manualCode = '';
     new Setting(contentEl)
@@ -236,18 +282,22 @@ export class ScanLinkQrModal extends Modal {
         }),
       )
       .addButton((btn) =>
-        btn
-          .setButtonText('Apply')
-          .setCta()
-          .onClick(() => {
-            void this.handlePayloadString(manualCode);
-          }),
+        btn.setButtonText('Apply').onClick(() => {
+          void this.handlePayloadString(manualCode);
+        }),
       );
 
     void this.startCameraScanner();
   }
 
   private async startCameraScanner(): Promise<void> {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      this.showCameraUnavailable(
+        'Live camera preview is not available in this app. Use "Take photo", "Choose image", or paste the link code below.',
+      );
+      return;
+    }
+
     try {
       this.html5Qrcode = new Html5Qrcode(this.scannerId);
       await this.html5Qrcode.start(
@@ -258,8 +308,46 @@ export class ScanLinkQrModal extends Modal {
         },
         () => undefined,
       );
-    } catch {
-      // Camera unavailable (e.g. desktop without webcam); manual paste remains active.
+      if (this.statusEl) {
+        this.statusEl.style.display = 'none';
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.debug('Live camera QR scanner unavailable', { error: reason });
+      await this.stopCameraScanner();
+      this.showCameraUnavailable(
+        `Live camera preview is unavailable (${reason}). Use "Take photo", "Choose image", or paste the link code below.`,
+      );
+    }
+  }
+
+  private showCameraUnavailable(message: string): void {
+    if (this.scannerEl) {
+      this.scannerEl.style.display = 'none';
+    }
+    if (this.statusEl) {
+      this.statusEl.style.display = '';
+      this.statusEl.setText(message);
+    }
+  }
+
+  private async scanImageFile(file: File): Promise<void> {
+    await this.stopCameraScanner();
+    const scanner = new Html5Qrcode(this.scannerId);
+    try {
+      const decodedText = await scanner.scanFile(file, false);
+      await this.handlePayloadString(decodedText);
+    } catch (err) {
+      logger.warn('Failed to decode QR code from image', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+      new Notice('No QR code found in that image. Try a clearer photo or paste the link code.');
+    } finally {
+      try {
+        scanner.clear();
+      } catch {
+        // ignore cleanup failures
+      }
     }
   }
 
