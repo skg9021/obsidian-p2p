@@ -1,8 +1,8 @@
 # Serverless Sync R1: Bucket Sync and Correct Merges for One Person's Devices
 
 *   **Author:** skg9021
-*   **Status:** Proposed
-*   **Date:** 2026-12-16
+*   **Status:** Implemented (R1 pending manual E2E verification)
+*   **Date:** 2026-12-16 (Updated 2026-12-24 to reflect implemented R1 behavior)
 *   **Predecessors:** [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md) (frozen; its Key Decisions win), [serverless-sync-design.md](serverless-sync-design.md) (frozen high-level design)
 *   **Scope:** Release R1 = milestones M0–M3 of the brief's build plan. R2 (M4–M7: member list, collaboration, owner verification, deletion) and R3 (M8–M9: live layer, Nostr wake-up doorbell, orphan rescue) get separate design docs.
 
@@ -97,7 +97,7 @@ The current plugin fails to deliver reliable single-user backup and asynchronous
 
 *   **Given**: CUJ 1 is done. The phone has Obsidian and the plugin installed and an empty vault folder.
 *   **When**: The user shows the link QR on the desktop and scans it on the phone.
-*   **Then**: The phone reads the newest manifests, downloads the vault doc snapshot and its update tail, and shows the full file tree within seconds, without downloading any note content. When the user opens a note, the phone downloads that note's snapshot and relevant update tail and shows it. An edit on either device to a note the phone has fetched then appears on the other within about 2 minutes (≤ 130 s) while both apps are in the foreground.
+*   **Then**: The phone reads the newest manifests, downloads the vault doc snapshot and its update tail, and shows the full file tree within seconds with placeholder badges in the File Explorer, without downloading any note content. When the user opens a note, the File Explorer shows a fetching spinner while the phone downloads that note's snapshot and relevant update tail and shows it. An edit on either device to a note the phone has fetched then appears on the other within about 2 minutes (≤ 130 s) while both apps are in the foreground.
 
 ### CUJ 3: Same daily note created offline on both devices
 
@@ -109,7 +109,7 @@ The current plugin fails to deliver reliable single-user backup and asynchronous
 
 *   **Given**: The desktop has Obsidian closed and has fetched `Ideas.md` before (it is on disk with real content). The phone edited `Ideas.md` and the change is in the bucket. The desktop has not seen it yet.
 *   **When**: An agent appends a paragraph to `Ideas.md` on the desktop disk, then the user opens Obsidian.
-*   **Then**: The desktop imports the phone's change from the bucket and merges the agent's paragraph against the stored base. The final file contains both the phone's edit and the agent's paragraph. History marks the agent's change as `"external edit"`.
+*   **Then**: The desktop imports the phone's change from the bucket and merges the agent's paragraph against the stored base. The final file contains both the phone's edit and the agent's paragraph. History records real commit timestamps (collating edits separated by > 2 minutes into distinct sessions, while labeling untimed deterministic genesis creates as `"Initial version"`) and marks the agent's change as `"external edit"`.
 
 ### CUJ 5: Phone killed mid-edit
 
@@ -121,7 +121,7 @@ The current plugin fails to deliver reliable single-user backup and asynchronous
 
 *   **Given**: The phone was linked via CUJ 2 and has never opened `Projects/Roadmap.md`, which embeds `diagram.png`.
 *   **When**: (a) The user taps `Projects/Roadmap.md` while offline, or (b) the user taps `Projects/Roadmap.md` while online.
-*   **Then**: (a) Offline before ever fetching: the placeholder text (`Not downloaded yet. Open this note while online to fetch it.`) remains visible, a notice shows `"Connect to fetch."`, and nothing is written to the bucket. (b) Online: the note opens after its snapshot and tail download, `diagram.png` downloads and renders, and from then on the note stays current.
+*   **Then**: (a) Offline before ever fetching: the File Explorer retains its placeholder badge, the placeholder text (`Not downloaded yet. Open this note while online to fetch it.`) remains visible, a notice shows `"Connect to fetch."`, and nothing is written to the bucket. (b) Online: the File Explorer shows a fetching spinner badge while the snapshot and tail download, the note opens with full content, `diagram.png` downloads and renders, the placeholder badge clears, and from then on the note stays current.
 
 ### CUJ 7: Delete on one device, edit on the other
 
@@ -190,7 +190,7 @@ The model keeps today's split of **one vault doc** (reserved ID `VAULT_DOC_ID = 
 *   **Soft delete (A3).** Deleting a note does not call `tree.delete`. It writes `registry[docId].deleted[myDeviceId] = { lamport, seenEdits }`, where `seenEdits` is a snapshot of `registry[docId].lastEdit` at delete time. Because each deleting device writes its own key in `deleted`, concurrent deletes never overwrite each other.
 *   **Binary files** keep today's content addressing: `blobHash` is the sha256 of the bytes, and the bytes live at `blobs/<blobHash>`.
 
-**Note doc:** unchanged — one `LoroText` named `text`.
+**Note doc:** one `LoroText` named `text`, with `doc.setRecordTimestamp(true)` enabled in `NoteStore.get()` and on 3-way merge forks in `DiskBridge.mergeMarkdownToDoc()` so sidebar History displays real timestamps and collates sessions accurately. (Only `genesis.ts` keeps `setRecordTimestamp(false)` so identical offline creates produce byte-identical genesis ops for A2 deduplication; untimed genesis entries label as `"Initial version"` / `"Initial"` in History.)
 
 **Deterministic first content (A2).** When a device creates a note from existing content (a new file, or a file found on disk), it builds the initial insert in a fresh Loro doc whose peer ID is `genesisPeer = u64(sha256("genesis" ‖ 0x00 ‖ docId ‖ 0x00 ‖ content))` (big-endian) and imports that update into the real doc. Two devices that create the same doc with byte-identical content produce byte-identical operations with the same IDs, so Loro keeps one copy. Different content produces two genesis peers, and Loro orders the two inserts by peer ID, identically on every device.
 
@@ -268,6 +268,7 @@ The **content fetcher** in core tracks fetched state via `LocalStore('bases')` (
     *   For any discovered device prefix absent from `covered` (or batches written before this device started polling), default `covered[deviceId] = 0` and download batches with `seq > covered[deviceId]` from that prefix.
     *   Import the parts for this doc, mark it fetched, and let the bridge replace the placeholder (only if the on-disk bytes still match the placeholder hash). No 200-batch RAM cache is kept in R1.
 *   **Triggers:** Obsidian's `file-open` event on a placeholder; opening a note fetches every attachment the note embeds (from Obsidian's metadata cache, in the adapter).
+*   **File Explorer indicators:** `file-explorer-badges.ts` decorates `.nav-file-title[data-path]` across all File Explorer panes with a placeholder badge (`p2p-file-placeholder`, `"Not downloaded yet"`) for unfetched files and a spinning fetching badge (`p2p-file-fetching`, `"Downloading..."`) while `core.fetch(path)` is in progress (with accessible `role="img"` tooltips), observing `layout-change`, `onLayoutReady`, `childList`, and `data-path` attribute mutations.
 *   **`Keep full copy` (D5):** a background queue fetches every unfetched doc and blob, two at a time, while the app is in the foreground. Progress shows in the status bar and Sync tab.
 *   **`Free up space` (D6):** for each selected note, confirm that `LocalStore('outbox')` has no pending entries for `docId` (since outbox entries are removed only after confirmed `PUT`, §9), then drop its local doc from `LocalStore('notes')` and write the placeholder. Files with pending outbox entries are listed and skipped.
 *   **Fetched notes stay current:** the poller imports every batch part for fetched docs.
@@ -323,7 +324,7 @@ Every manifest is **cumulative**: it carries forward all known doc entries from 
 **Compaction (no deletion in R1):**
 
 *   **Who:** any device, for the docs it holds current (fetched, imported up to the latest listed batch, and with no pending outbox entries). The vault doc is held current by every device.
-*   **When:** when more than 200 batches have built up since the newest manifest entry for the vault doc, or once a day, while in the foreground on Wi-Fi (or on desktop).
+*   **When:** automatically when more than 200 batches have built up since the newest manifest entry for the vault doc, or once a day, while in the foreground on Wi-Fi (or on desktop); **or manually** via the `"Compact now"` command or Sync tab button (`core.compactNow()`), which flushes pending outbox entries first (aborting with `'upload-failed'` if upload fails) and runs a forced compaction pass while still respecting read-only mode and the outbox-empty precondition.
 *   **How:** compact docs sequentially one at a time (to bound mobile WASM memory): export snapshot, `PUT snapshots/docs/<docId>/<sha256>` (create-only, skip if `exists`), then write the cumulative manifest **last** (with `If-None-Match: *` retry on `<n>`).
 *   Nothing is deleted. Old batches and snapshots stay until R2 (M7).
 
@@ -805,7 +806,7 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
 #### 30. `src/core/sync-core.ts` and `src/core/index.ts` (Create / Update)
 
 *   **Type / Scope**: Core composition root.
-*   **Proposed Changes**: `createSyncCore({ ports, vaultId, settings }) → SyncCore` wiring model, view, bridge, outbox, uploader, poller, history, diagnostics, and (in M3) fetcher/compactor/mirror. Public API: `start()`, `stop()`, `createVault()`, `onAppBackground()`, `onAppForeground()`, `fetch(path)`, `freeUpSpace(paths)`, `setKeepFullCopy(bool)`, `checkBucket()`, `exportDiagnostics()`, `history(path)`, `revert(path, frontier)`, `status$`, `notices$`, `remoteChanged$`, `queue$`. In M2, `fetch`, `freeUpSpace`, `setKeepFullCopy`, and `queue$` are explicit M2 stubs (no-op / empty observable) replaced by M3 modules so M2 compiles green. `createVault()` generates `vaultId`, writes `vault.json` create-only, scans disk, and triggers initial upload. `index.ts` re-exports only `createSyncCore`, `SyncCore`, `HistoryItem`, and port types. Expand `tests/smoke/core-smoke.ts` in M2 to test two `SyncCore`s exchanging an edit via `InMemoryObjectStore`.
+*   **Proposed Changes**: `createSyncCore({ ports, vaultId, settings }) → SyncCore` wiring model, view, bridge, outbox, uploader, poller, history, diagnostics, and (in M3) fetcher/compactor/mirror. Public API: `start()`, `stop()`, `createVault()`, `onAppBackground()`, `onAppForeground()`, `fetch(path)`, `freeUpSpace(paths)`, `setKeepFullCopy(bool)`, `compactNow()`, `checkBucket()`, `exportDiagnostics()`, `history(path)`, `revert(path, frontier)`, `status$`, `notices$`, `remoteChanged$`, `queue$`. In M2, `fetch`, `freeUpSpace`, `setKeepFullCopy`, and `queue$` are explicit M2 stubs (no-op / empty observable) replaced by M3 modules so M2 compiles green. `createVault()` generates `vaultId`, writes `vault.json` create-only, scans disk, and triggers initial upload. `index.ts` re-exports only `createSyncCore`, `SyncCore`, `HistoryItem`, and port types. Expand `tests/smoke/core-smoke.ts` in M2 to test two `SyncCore`s exchanging an edit via `InMemoryObjectStore`.
 
 #### 31. `src/adapters/storage/s3-object-store.ts` (Create)
 
@@ -824,13 +825,14 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
     *   `obsidian-filesystem.ts`: implement `DiskPort` (`read`, `write`, `remove`, `rename`, `mkdir`, `stat`, `list`) using `app.vault.adapter`, keeping `vault.process` for markdown writes of open files so the editor is not reset.
     *   `obsidian-vault-watcher.ts`: emit events to `DiskBridge.onDiskBatch` (debounced 300 ms), implement `EditorPort` (`ignoreNext`, `isEditorOpen` via `workspace.getLeavesOfType('markdown')`).
 
-#### 34. `src/adapters/obsidian/status-bar.ts`, `commands.ts`, `open-hooks.ts` (Create)
+#### 34. `src/adapters/obsidian/status-bar.ts`, `commands.ts`, `open-hooks.ts`, `file-explorer-badges.ts` (Create)
 
 *   **Type / Scope**: Adapter UI & lifecycle hooks.
 *   **Proposed Changes**:
     *   `status-bar.ts`: renders `status$` (`"Backed up 40 s ago"`, `"3 changes not backed up"`, `"Read-only: update the plugin"`, `"Downloading 12 files"`). Click opens the Sync tab.
-    *   `commands.ts`: commands `"Check bucket"`, `"Export diagnostics"`, `"Sync now"`, `"Show link QR"`, `"Free up space for current file/folder"` (also in file-menu context), `"Fetch current file"`.
-    *   `open-hooks.ts`: `workspace.on('file-open')` calls `core.fetch(path)` on placeholders and fetches unfetched embedded attachments from `metadataCache.getFileCache(file).embeds`. `document.visibilitychange` → `core.onAppBackground()` / `core.onAppForeground()`.
+    *   `commands.ts`: commands `"Check bucket"`, `"Export diagnostics"`, `"Sync now"`, `"Compact now"`, `"Show link QR"`, `"Free up space for current file/folder"` (also in file-menu context), `"Fetch current file"`.
+    *   `open-hooks.ts`: `workspace.on('file-open')` calls `core.fetch(path)` on placeholders and fetches unfetched embedded attachments from `metadataCache.getFileCache(file).embeds`, notifying `file-explorer-badges` on fetch start/end (with per-embed error isolation and guaranteed `finally` cleanup). `document.visibilitychange` → `core.onAppBackground()` / `core.onAppForeground()`.
+    *   `file-explorer-badges.ts`: decorates `.nav-file-title[data-path]` in Obsidian's File Explorer with placeholder (`p2p-file-placeholder`) and active-fetch spinner (`p2p-file-fetching`) badges and accessible tooltips.
 
 #### 35. `src/core/history/` & `src/ui/` History + Sidebar Cutover (Move/Modify/Delete — moved from M3 to M2 so M2 compiles green)
 
@@ -840,7 +842,7 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
     *   Move `history-collator.ts` and `src/utils/history-utils.ts` → `src/core/history/`; extract `HistoryItem` into `src/core/history/history-types.ts` (removing the `ui/loroStore` Svelte dependency from core). Update `tests/history-collator.test.ts` → `tests/core/history-collator.test.ts`.
     *   `src/ui/loroStore.ts` (Modify): remove network/peer state and `p2p-types` imports; update `CollatedSession` import path to `../core/history/history-collator`; re-export `HistoryItem` from core; add `syncStatus` and `downloadQueue` stores fed from core observables.
     *   Sidebar & History UI:
-        *   Modify `SidebarView.ts`, `SidebarTabs.svelte`, `SidebarContent.svelte`, `SyncView.svelte`, `HistoryView.svelte`, `HistoryViewAvatar.svelte` (update `history-utils` import and render desktop/mobile platform icons), `HistoryViewTwoLine.svelte` (update `history-utils` import and render desktop/mobile platform icons), `DiffView.svelte`, `HistoryDiffView.ts` (restore via `core.revert`).
+        *   Modify `SidebarView.ts`, `SidebarTabs.svelte`, `SidebarContent.svelte`, `SyncView.svelte` (includes `"Compact now"` button with loading/disabled state), `HistoryView.svelte`, `HistoryViewAvatar.svelte` (update `history-utils` import), `HistoryViewTwoLine.svelte` (update `history-utils` import), `DiffView.svelte`, `HistoryDiffView.ts` (restore via `core.revert`).
         *   Create `src/ui/components/sync/BackupStatus.svelte` and `DownloadQueue.svelte`.
         *   Delete `SyncHealth.svelte`, `HistoryViewOld.svelte`, `RoomsTab.svelte`, `RoomsView.svelte`, `src/ui/components/sidebar/SyncTab.svelte`, and `HistoryTab.svelte` (the latter two are unused Lorem Ipsum placeholders).
 
@@ -856,7 +858,7 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
 
 *   **Type / Scope**: Composition & plugin entry.
 *   **Proposed Changes**:
-    *   `src/bootstrapper.ts`: build ports (`LocalStore`, `S3ObjectStore`, `DiskPort`, `SecureStore`, `PlatformEnv` using `navigator.onLine`/`navigator.connection`/`Platform.isDesktop`, `EditorPort`, `Clock`, `Random`, `Logger` with `attachLogBuffer`) → `createSyncCore` → wire watcher, open hooks, status bar, commands, sidebar → `core.start()`.
+    *   `src/bootstrapper.ts`: build ports (`LocalStore`, `S3ObjectStore`, `DiskPort`, `SecureStore`, `PlatformEnv` using `navigator.onLine`/`navigator.connection`/`Platform.isDesktop`, `EditorPort`, `Clock`, `Random`, `Logger` with `attachLogBuffer`) → `createSyncCore` → wire watcher, file explorer badges, open hooks, status bar, commands, sidebar → `core.start()`.
     *   `src/main.ts`: remove `generateVaultId()`, cursor extension registration, QR feature flag, `p2p-full-reset`/`confirmReset()`, the 4 legacy debug commands (`p2p-dump-debug-state`, `p2p-dump-loro-tree`, `p2p-print-peers`, `p2p-print-connections`), the 12 service proxy getters, the 5 legacy transport/config methods (`reloadLocalStrategy`, `reloadMqttStrategy`, `requestConfigFromPeer`, `shareConfigWithPeer`, `getRoomName`), and the 3 s history polling loop. Refresh history on `notices$`/`remoteChanged$`. `onunload` → `core.onAppBackground()` then `core.stop()`.
 
 #### 38. M2 Build/Lint/Dependency Cleanup
@@ -882,7 +884,7 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
 *   **Proposed Changes**:
     *   Manifest helpers: `buildCumulativeManifest(prevMerged, updatedDocs, polledBatchHeaders)` (carries forward all known entries and advances `covered[deviceId]` on unchanged docs when no polled batch touched them), `mergeManifests(list) → Map<docId, Entry[]>` (dominating entry, or all concurrent entries with per-device-`min` `covered`, missing = `0`).
     *   Catch-up helper: fresh-device / cleared-IDB path (list manifest prefixes → merged manifest → vault snapshot(s) → vault tail → write placeholders via bridge).
-    *   Compactor: triggers per §8 (`PlatformEnv.isWifiOrDesktop()`). Requires empty outbox for compacted docs. Compacts docs sequentially one at a time (evicting each doc after snapshot export to bound mobile WASM RAM), puts `snapshots/docs/<docId>/<sha256>` create-only, then writes cumulative manifest `<n>` last with `ifNoneMatch` retry. Never deletes. Skips when read-only.
+    *   Compactor: triggers per §8 (`PlatformEnv.isWifiOrDesktop()`) and supports manual `compact({ force: true })` (awaiting any in-flight background pass before running a fresh forced pass). Requires empty outbox for compacted docs. Compacts docs sequentially one at a time (evicting each doc after snapshot export to bound mobile WASM RAM), puts `snapshots/docs/<docId>/<sha256>` create-only, then writes cumulative manifest `<n>` last with `ifNoneMatch` retry. Never deletes. Skips when read-only.
     *   Mirror writer: after a successful manifest write, plain `put mirror/<diskPath>` for compacted notes whose text changed, then `put mirror/_index.json`. Skips placeholders.
 
 #### 41. `src/core/sync/content-fetcher.ts` (Create)
@@ -950,10 +952,10 @@ Work is ordered by milestone. Each milestone passes `npm run build`, `npm run li
     2.  Edits both ways arrive within `≤ 120 s` on the other device.
     3.  Kill the phone mid-edit; the edit arrives on desktop after relaunch (CUJ 5).
     4.  Same daily note created offline on both devices (CUJ 3): both converge to one file containing both edits with no `(Conflict` file and show the merge notice.
-    5.  Agent appends to a fetched note with Obsidian closed (CUJ 4): on reopen, both the remote phone edit and the agent's append are present, and History tags the append `"external edit"`.
+    5.  Agent appends to a fetched note with Obsidian closed (CUJ 4): on reopen, both the remote phone edit and the agent's append are present, History shows real timestamps with separate collated sessions (and `"Initial version"` for untimed genesis creates), and tags the append `"external edit"`.
     6.  Delete on desktop vs offline edit on phone (CUJ 7): on reconnect, the file is restored on both devices with the phone's edit and both show the restore notice.
-    7.  `"Free up space"` on a folder, then reopen a file: freed files become placeholders on disk, and reopening fetches and restores full content without data loss.
-    8.  `mirror/` in the B2 web console matches live vault notes after compaction.
+    7.  `"Free up space"` on a folder, then reopen a file: freed files become placeholders on disk with a placeholder badge in the File Explorer, and reopening displays a fetching spinner badge while restoring full content without data loss.
+    8.  Trigger compaction (via `"Compact now"` command / Sync tab button or automatic threshold) and confirm `mirror/` and `mirror/_index.json` in the B2 web console match live vault notes.
     9.  `"Export diagnostics"` on the phone produces `p2p-diagnostics-*.json` containing no plaintext note text or file names.
 
 --------------------------------------------------------------------------------

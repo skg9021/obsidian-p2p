@@ -131,6 +131,7 @@ export class NoteStore {
 
       const doc = new LoroDoc();
       doc.setPeerId(this.mainPeer);
+      doc.setRecordTimestamp(true);
 
       const stored = await this.localStore.get<Uint8Array>('notes', docId);
       if (stored && stored.length > 0) {

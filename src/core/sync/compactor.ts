@@ -101,6 +101,11 @@ export interface CompactionResult {
   mirrorWrittenPaths: string[];
 }
 
+export interface CompactOptions {
+  force?: boolean;
+  polledBatchHeaders?: readonly PolledBatchHeaderSummary[];
+}
+
 export interface CompactorOptions {
   vaultId: string;
   identity: DeviceIdentity;
@@ -859,6 +864,7 @@ export class Compactor {
 
   private conditionalPut: boolean | undefined;
   private inFlight: Promise<CompactionResult> | null = null;
+  private inFlightForced = false;
 
   constructor(opts: CompactorOptions) {
     this.vaultId = opts.vaultId;
@@ -906,30 +912,57 @@ export class Compactor {
   }
 
   async maybeCompact(): Promise<CompactionResult> {
-    if (!(await this.shouldCompact())) {
-      return { compacted: false, reason: 'threshold-not-met', compactedDocIds: [], mirrorWrittenPaths: [] };
-    }
-    return this.compactNow();
+    return this.compact({ force: false });
   }
 
   /**
    * Executes one sequential compaction pass. Single-flight.
+   * When `opts.force` is true, bypasses the batch-count / interval thresholds
+   * and the Wi-Fi/desktop check while still enforcing read-only, online, and
+   * outbox-empty preconditions.
    */
-  async compactNow(
-    polledBatchHeaders: readonly PolledBatchHeaderSummary[] = [],
-  ): Promise<CompactionResult> {
-    if (this.inFlight) {
-      return this.inFlight;
+  async compact(opts?: CompactOptions): Promise<CompactionResult> {
+    const force = opts?.force === true;
+    if (!force && !(await this.shouldCompact())) {
+      return {
+        compacted: false,
+        reason: 'threshold-not-met',
+        compactedDocIds: [],
+        mirrorWrittenPaths: [],
+      };
     }
-    const run = this.executeCompaction(polledBatchHeaders);
+    if (this.inFlight) {
+      if (!force || this.inFlightForced) {
+        return this.inFlight;
+      }
+      // A non-forced background compaction is in flight; wait for it to settle
+      // (preserving single-flight) and then execute a fresh forced pass.
+      await this.inFlight.catch(() => undefined);
+      if (this.inFlight) {
+        return this.inFlight;
+      }
+    }
+    const run = this.executeCompaction(opts?.polledBatchHeaders ?? [], force);
     this.inFlight = run;
+    this.inFlightForced = force;
     try {
       return await run;
     } finally {
       if (this.inFlight === run) {
         this.inFlight = null;
+        this.inFlightForced = false;
       }
     }
+  }
+
+  /**
+   * Forces one sequential compaction pass regardless of batch/time thresholds.
+   * Single-flight.
+   */
+  async compactNow(
+    polledBatchHeaders: readonly PolledBatchHeaderSummary[] = [],
+  ): Promise<CompactionResult> {
+    return this.compact({ force: true, polledBatchHeaders });
   }
 
   private async loadConditionalPutSetting(): Promise<boolean> {
@@ -1009,11 +1042,23 @@ export class Compactor {
 
   private async executeCompaction(
     polledBatchHeaders: readonly PolledBatchHeaderSummary[],
+    force: boolean,
   ): Promise<CompactionResult> {
+    if (this.vaultId.length === 0) {
+      return { compacted: false, reason: 'vault-not-configured', compactedDocIds: [], mirrorWrittenPaths: [] };
+    }
     if (this.verifier.isReadOnly()) {
       return { compacted: false, reason: 'read-only', compactedDocIds: [], mirrorWrittenPaths: [] };
     }
-    if (!this.platform.isOnline() || !this.platform.isWifiOrDesktop()) {
+    if (!this.platform.isOnline()) {
+      return {
+        compacted: false,
+        reason: force ? 'offline' : 'offline-or-metered',
+        compactedDocIds: [],
+        mirrorWrittenPaths: [],
+      };
+    }
+    if (!force && !this.platform.isWifiOrDesktop()) {
       return { compacted: false, reason: 'offline-or-metered', compactedDocIds: [], mirrorWrittenPaths: [] };
     }
 

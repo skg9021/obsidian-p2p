@@ -32,6 +32,9 @@ export function getColor(id: string): string {
  * Formats a timestamp into a human-readable time string.
  */
 export function formatTime(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) {
+    return 'Initial';
+  }
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
