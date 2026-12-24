@@ -1,5 +1,9 @@
 import * as loro from 'loro-crdt';
 import { App, Notice, Platform, Plugin } from 'obsidian';
+import {
+  attachFileExplorerBadges,
+  type FileExplorerBadgesController,
+} from './adapters/obsidian/file-explorer-badges';
 import { LocalSecureStore } from './adapters/obsidian/local-secure-store';
 import { ObsidianFileSystem } from './adapters/obsidian/obsidian-filesystem';
 import { ObsidianVaultWatcher } from './adapters/obsidian/obsidian-vault-watcher';
@@ -78,6 +82,7 @@ export class P2PBootstrapper {
   private objectStore: S3ObjectStore | null = null;
   private watcher: ObsidianVaultWatcher | null = null;
   private openHooks: OpenHooksController | null = null;
+  private fileExplorerBadges: FileExplorerBadgesController | null = null;
   private statusBar: StatusBarController | null = null;
   private unsubscribers: Array<() => void> = [];
 
@@ -177,7 +182,13 @@ export class P2PBootstrapper {
     watcher.onBatch((events) => core.onDiskBatch(events));
     watcher.start();
 
-    this.openHooks = attachOpenHooks(this.app, core);
+    const fileExplorerBadges = attachFileExplorerBadges(this.app, core);
+    this.fileExplorerBadges = fileExplorerBadges;
+
+    this.openHooks = attachOpenHooks(this.app, core, {
+      onFetchStart: (path) => fileExplorerBadges.markFetching(path),
+      onFetchEnd: (path) => fileExplorerBadges.unmarkFetching(path),
+    });
     this.statusBar = attachStatusBar(
       this.plugin,
       core,
@@ -198,6 +209,7 @@ export class P2PBootstrapper {
     );
 
     await core.start();
+    this.fileExplorerBadges.refresh();
     this.callbacks.onRefreshHistory();
     logger.info('[Bootstrapper] SyncCore started', {
       deviceId: core.deviceId,
@@ -214,6 +226,11 @@ export class P2PBootstrapper {
     if (this.openHooks) {
       this.openHooks.destroy();
       this.openHooks = null;
+    }
+
+    if (this.fileExplorerBadges) {
+      this.fileExplorerBadges.destroy();
+      this.fileExplorerBadges = null;
     }
 
     if (this.statusBar) {

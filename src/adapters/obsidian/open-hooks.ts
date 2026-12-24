@@ -1,8 +1,13 @@
-import { App, EventRef, TFile } from 'obsidian';
+import { App, EventRef, Notice, TFile } from 'obsidian';
 import type { SyncCore } from '../../core/sync-core';
 
 export interface OpenHooksController {
   destroy(): void;
+}
+
+export interface OpenHooksOptions {
+  onFetchStart?: (path: string) => void;
+  onFetchEnd?: (path: string) => void;
 }
 
 /**
@@ -10,7 +15,27 @@ export interface OpenHooksController {
  * attachments, and binds `document.visibilitychange` to `core.onAppBackground()`
  * and `core.onAppForeground()`.
  */
-export function attachOpenHooks(app: App, core: SyncCore): OpenHooksController {
+export function attachOpenHooks(
+  app: App,
+  core: SyncCore,
+  options: OpenHooksOptions = {},
+): OpenHooksController {
+  const fetchPath = async (path: string, noticeLabel?: string): Promise<void> => {
+    let notice: Notice | null = null;
+    options.onFetchStart?.(path);
+    try {
+      if (noticeLabel) {
+        notice = new Notice(`Downloading ${noticeLabel}...`, 0);
+      }
+      await core.fetch(path);
+    } finally {
+      if (notice && typeof notice.hide === 'function') {
+        notice.hide();
+      }
+      options.onFetchEnd?.(path);
+    }
+  };
+
   const handleFileOpen = async (file: TFile | null): Promise<void> => {
     if (!file) {
       return;
@@ -19,7 +44,7 @@ export function attachOpenHooks(app: App, core: SyncCore): OpenHooksController {
     const view = core.getView();
     const entry = view.entries.get(file.path);
     if (entry && !entry.fetched) {
-      await core.fetch(file.path);
+      await fetchPath(file.path, file.name || file.path);
     }
 
     const cache = app.metadataCache.getFileCache(file);
@@ -31,13 +56,17 @@ export function attachOpenHooks(app: App, core: SyncCore): OpenHooksController {
       }
       const embedEntry = core.getView().entries.get(target.path);
       if (embedEntry && !embedEntry.fetched) {
-        await core.fetch(target.path);
+        try {
+          await fetchPath(target.path);
+        } catch {
+          // Continue fetching remaining embeds even if one fails.
+        }
       }
     }
   };
 
   const fileOpenRef: EventRef = app.workspace.on('file-open', (file) => {
-    void handleFileOpen(file);
+    void handleFileOpen(file).catch(() => undefined);
   });
 
   const handleVisibilityChange = (): void => {
