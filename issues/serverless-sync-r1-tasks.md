@@ -519,10 +519,10 @@ Execute the full 9-point real-device manual E2E verification on desktop Obsidian
 2. **Bidirectional sync (G1, G2, D12):** Edit a fetched note on desktop and on iPhone; verify changes arrive on the other device within ≤ 120 s.
 3. **Mid-edit kill (CUJ 5, G5):** Type a paragraph on iPhone, force-kill Obsidian before upload, relaunch, and verify the edit uploads from outbox and arrives on desktop.
 4. **Offline same-path daily note (CUJ 3, A2, G3):** Take both devices offline, create `Daily/<date>.md` on both, reconnect, and verify both converge to one file containing both edits with no `(Conflict` file and show `"Merged: created on 2 devices."`.
-5. **External edit while closed (CUJ 4, G4):** Close Obsidian on desktop, edit `Ideas.md` on iPhone, append a paragraph to `Ideas.md` on desktop disk externally, reopen desktop Obsidian, and verify both edits are present and History tags the append `"external edit"`.
+5. **External edit while closed (CUJ 4, G4):** Close Obsidian on desktop, edit `Ideas.md` on iPhone, append a paragraph to `Ideas.md` on desktop disk externally, reopen desktop Obsidian, and verify both edits are present, History shows real timestamps with separate collated sessions (and `"Initial version"` for untimed genesis creates), and tags the append `"external edit"`.
 6. **Delete vs offline edit (CUJ 7, A3):** Delete `Plan.md` on desktop while editing it offline on iPhone, reconnect, and verify `Plan.md` is restored on both devices with the phone's edit and restore notice.
-7. **On-demand & `Free up space` (CUJ 6, D4, D6):** Run `"Free up space"` on a folder, verify freed files become placeholders on disk, reopen a file while online, and verify full content (and embedded attachment) restores without data loss.
-8. **Readable `mirror/` (G7, D11):** Trigger compaction and inspect `mirror/` and `mirror/_index.json` in the B2 web console to confirm plain `.md` files match live vault notes.
+7. **On-demand & `Free up space` (CUJ 6, D4, D6):** Run `"Free up space"` on a folder, verify freed files become placeholders on disk with a placeholder badge in the File Explorer, reopen a file while online, and verify a fetching spinner badge appears while full content (and embedded attachment) restores without data loss.
+8. **Readable `mirror/` (G7, D11):** Trigger compaction (via `"Compact now"` command / Sync tab button or automatic threshold) and inspect `mirror/` and `mirror/_index.json` in the B2 web console to confirm plain `.md` files match live vault notes.
 9. **Redacted diagnostics (G8):** Run `"Export diagnostics"` on iPhone and inspect `p2p-diagnostics-<timestamp>.json` to confirm no plaintext note text or file names appear.
 
 ### Acceptance criteria
