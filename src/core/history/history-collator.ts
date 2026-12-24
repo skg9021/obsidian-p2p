@@ -31,10 +31,17 @@ export class HistoryCollator {
       const firstInGroup = currentGroup[0];
       const lastInGroup = currentGroup[currentGroup.length - 1];
 
+      const isUntimedBoundary =
+        (!Number.isFinite(lastInGroup.timestamp) || lastInGroup.timestamp <= 0) !==
+        (!Number.isFinite(item.timestamp) || item.timestamp <= 0);
       const timeSinceStart = item.timestamp - firstInGroup.timestamp;
       const timeSinceLast = item.timestamp - lastInGroup.timestamp;
 
-      if (timeSinceLast > this.IDLE_WINDOW || timeSinceStart > this.ACTIVE_WINDOW) {
+      if (
+        isUntimedBoundary ||
+        timeSinceLast > this.IDLE_WINDOW ||
+        timeSinceStart > this.ACTIVE_WINDOW
+      ) {
         rawSessions.push(currentGroup);
         currentGroup = [item];
       } else {
@@ -94,6 +101,9 @@ export class HistoryCollator {
   }
 
   private static formatLabel(timestamp: number): string {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) {
+      return 'Initial version';
+    }
     const date = new Date(timestamp);
     return date.toLocaleString([], {
       day: 'numeric',
