@@ -20,5 +20,10 @@
     "include": [
         "src/**/*.ts",
         "src/**/*.svelte"
+    ],
+    "exclude": [
+        "node_modules",
+        "archive",
+        ".workspaces"
     ]
 }
