@@ -43,6 +43,7 @@ export default class P2PSyncPlugin extends Plugin {
       showLinkQr: () => {
         new ShowLinkQrModal(this.app, this).open();
       },
+      toggleSidebar: () => this.toggleSidebar(),
     });
 
     this.registerEvent(
@@ -100,6 +101,16 @@ export default class P2PSyncPlugin extends Plugin {
         error: err instanceof Error ? err.message : String(err),
       });
     }
+  }
+
+  async toggleSidebar(): Promise<void> {
+    const { workspace } = this.app;
+    const existing = workspace.getLeavesOfType(VIEW_TYPE_P2P_SIDEBAR);
+    if (existing.length > 0) {
+      workspace.detachLeavesOfType(VIEW_TYPE_P2P_SIDEBAR);
+      return;
+    }
+    await this.activateSidebar('sync');
   }
 
   async activateSidebar(tab: 'sync' | 'history' = 'sync'): Promise<void> {

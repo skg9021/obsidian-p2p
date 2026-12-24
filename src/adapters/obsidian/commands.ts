@@ -6,6 +6,7 @@ export interface CommandDeps {
   plugin: Plugin;
   getCore: () => SyncCore | null;
   showLinkQr: () => void;
+  toggleSidebar: () => Promise<void> | void;
 }
 
 function collectPaths(target: TAbstractFile): string[] {
@@ -41,7 +42,15 @@ export async function exportDiagnosticsToVault(app: App, core: SyncCore): Promis
  * Registers R1 Obsidian commands and the file-menu "Free up space" action.
  */
 export function registerCommands(deps: CommandDeps): void {
-  const { app, plugin, getCore, showLinkQr } = deps;
+  const { app, plugin, getCore, showLinkQr, toggleSidebar } = deps;
+
+  plugin.addCommand({
+    id: 'p2p-toggle-sidebar',
+    name: 'Toggle P2P Sync side panel',
+    callback: () => {
+      void toggleSidebar();
+    },
+  });
 
   const requireCore = (): SyncCore | null => {
     const core = getCore();
