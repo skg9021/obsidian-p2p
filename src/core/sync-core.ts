@@ -39,7 +39,7 @@ import {
   Uploader,
   isUnsupportedConditionalPutError,
 } from './sync/uploader';
-import { Compactor, catchUpVault } from './sync/compactor';
+import { CompactionResult, Compactor, catchUpVault } from './sync/compactor';
 import {
   ContentFetcher,
   DownloadQueueState,
@@ -79,7 +79,7 @@ export interface SyncNotice {
   docId?: string;
 }
 
-export type { DownloadQueueState, FreeUpSpaceResult };
+export type { CompactionResult, DownloadQueueState, FreeUpSpaceResult };
 
 export interface VaultJson {
   formatVersion: number;
@@ -170,6 +170,7 @@ export interface SyncCore {
 
   flushNow(): Promise<UploadResult>;
   pollNow(): Promise<PollResult>;
+  compactNow(): Promise<CompactionResult>;
   onDiskChange(path: string): Promise<void>;
   onDiskBatch(events: DiskEvent[]): Promise<void>;
   getView(): ComputedView;
@@ -780,6 +781,65 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
 
     async pollNow(): Promise<PollResult> {
       return poller.pollNow();
+    },
+
+    async compactNow(): Promise<CompactionResult> {
+      if (currentVaultId.length === 0) {
+        return {
+          compacted: false,
+          reason: 'vault-not-configured',
+          compactedDocIds: [],
+          mirrorWrittenPaths: [],
+        };
+      }
+      if (verifier.isReadOnly()) {
+        return {
+          compacted: false,
+          reason: 'read-only',
+          compactedDocIds: [],
+          mirrorWrittenPaths: [],
+        };
+      }
+      if (!ports.platform.isOnline()) {
+        return {
+          compacted: false,
+          reason: 'offline',
+          compactedDocIds: [],
+          mirrorWrittenPaths: [],
+        };
+      }
+      await outbox.drain();
+      if ((await outbox.count()) > 0) {
+        await persistVaultSnapshot();
+        await noteStore.flush();
+        const uploadRes = await uploader.flushNow();
+        await outbox.drain();
+        if (!uploadRes.uploaded && (await outbox.count()) > 0) {
+          if (verifier.isReadOnly()) {
+            return {
+              compacted: false,
+              reason: 'read-only',
+              compactedDocIds: [],
+              mirrorWrittenPaths: [],
+            };
+          }
+          if (!ports.platform.isOnline()) {
+            return {
+              compacted: false,
+              reason: 'offline',
+              compactedDocIds: [],
+              mirrorWrittenPaths: [],
+            };
+          }
+          return {
+            compacted: false,
+            reason: 'upload-failed',
+            compactedDocIds: [],
+            mirrorWrittenPaths: [],
+          };
+        }
+      }
+      return compactor.compact({ force: true });
     },
 
     async onDiskChange(path: string): Promise<void> {

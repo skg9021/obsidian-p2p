@@ -113,6 +113,28 @@ export function registerCommands(deps: CommandDeps): void {
   });
 
   plugin.addCommand({
+    id: 'p2p-compact-now',
+    name: 'Compact now',
+    callback: async () => {
+      const core = requireCore();
+      if (!core) return;
+      try {
+        const res = await core.compactNow();
+        if (res.compacted) {
+          new Notice(
+            `Compacted ${res.compactedDocIds.length} doc(s), updated ${res.mirrorWrittenPaths.length} mirror file(s).`,
+          );
+        } else {
+          new Notice(`Compaction skipped: ${res.reason ?? 'unknown reason'}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        new Notice(`Compaction failed: ${msg}`);
+      }
+    },
+  });
+
+  plugin.addCommand({
     id: 'p2p-show-link-qr',
     name: 'Show link QR',
     callback: () => {
