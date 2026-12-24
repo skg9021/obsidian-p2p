@@ -4,6 +4,28 @@ on:
   push:
     tags:
       - "*"
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version bump type"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: "Explicit version (only used when bump is 'custom', e.g. 0.2.3 or 0.3.0-beta.1)"
+        required: false
+        default: ""
+        type: string
+      draft:
+        description: "Create GitHub release as a draft"
+        required: false
+        default: true
+        type: boolean
 
 jobs:
   build:
@@ -12,12 +34,60 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Use Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24.x"
           cache: "npm"
+
+      - name: Bump version, commit, and push tag (manual release)
+        id: version
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          BUMP_TYPE: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          if [ "$BUMP_TYPE" = "custom" ]; then
+            if [ -z "$CUSTOM_VERSION" ]; then
+              echo "::error::custom_version is required when bump is 'custom'"
+              exit 1
+            fi
+            TARGET="$CUSTOM_VERSION"
+          else
+            TARGET="$BUMP_TYPE"
+          fi
+
+          npm version "$TARGET" --no-git-tag-version --ignore-scripts
+          NEW_VERSION=$(node -p "require('./package.json').version")
+
+          if git rev-parse "refs/tags/$NEW_VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag $NEW_VERSION already exists"
+            exit 1
+          fi
+
+          npm_package_version="$NEW_VERSION" node version-bump.mjs
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add package.json package-lock.json manifest.json versions.json
+          git commit -m "chore(release): bump version to $NEW_VERSION"
+          git tag -a "$NEW_VERSION" -m "Release $NEW_VERSION"
+          git push origin "HEAD:refs/heads/$BRANCH_NAME" "refs/tags/$NEW_VERSION"
+
+          echo "tag=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve release tag (tag push)
+        id: tag_push
+        if: github.event_name == 'push'
+        run: |
+          echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: npm ci
@@ -52,10 +122,17 @@ jobs:
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag || steps.tag_push.outputs.tag }}
+          IS_DRAFT: ${{ github.event_name != 'workflow_dispatch' || inputs.draft }}
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
+          set -euo pipefail
+          DRAFT_FLAG=""
+          if [ "$IS_DRAFT" = "true" ]; then
+            DRAFT_FLAG="--draft"
+          fi
 
-          gh release create "$tag" \
-            --title="$tag" \
-            --draft \
+          gh release create "$RELEASE_TAG" \
+            --title="$RELEASE_TAG" \
+            --generate-notes \
+            $DRAFT_FLAG \
             main.js manifest.json styles.css
