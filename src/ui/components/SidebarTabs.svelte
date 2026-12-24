@@ -11,58 +11,80 @@
   }
 </script>
 
-<div class="nav-header">
-  <div class="nav-buttons-container">
+<div class="p2p-sidebar-tabs" role="tablist" aria-label="P2P Sync panels">
+  <div class="p2p-sidebar-tabs-list">
     <button
       type="button"
       id="backup-btn"
-      use:obsidianIcon={"activity"}
-      class="clickable-icon nav-action-button"
+      role="tab"
+      aria-selected={activeTab === "sync"}
+      class="clickable-icon p2p-sidebar-tab-btn"
       class:is-active={activeTab === "sync"}
       aria-label="Sync"
       on:click={() => setTab("sync")}
-    ></button>
+    >
+      <span class="p2p-sidebar-tab-icon" use:obsidianIcon={{ iconId: "activity", size: 16 }}></span>
+      <span class="p2p-sidebar-tab-label">Sync</span>
+    </button>
     <button
       type="button"
       id="history-btn"
-      use:obsidianIcon={"history"}
-      class="clickable-icon nav-action-button"
+      role="tab"
+      aria-selected={activeTab === "history"}
+      class="clickable-icon p2p-sidebar-tab-btn"
       class:is-active={activeTab === "history"}
       aria-label="History"
       on:click={() => setTab("history")}
-    ></button>
+    >
+      <span class="p2p-sidebar-tab-icon" use:obsidianIcon={{ iconId: "history", size: 16 }}></span>
+      <span class="p2p-sidebar-tab-label">History</span>
+    </button>
   </div>
 </div>
 
 <style>
-  .nav-header {
-    padding: 8px 16px;
+  .p2p-sidebar-tabs {
+    flex-shrink: 0;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--p2p-nexus-border-subtle, var(--divider-color));
+    background-color: var(--background-secondary);
   }
 
-  .nav-buttons-container {
+  .p2p-sidebar-tabs-list {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     align-items: center;
   }
 
-  .nav-action-button {
+  .p2p-sidebar-tab-btn {
     background: transparent;
     border: none;
-    padding: 4px;
+    padding: 6px 10px;
+    min-height: 32px;
     margin: 0;
     cursor: pointer;
-    display: flex;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 4px;
+    gap: 6px;
+    border-radius: 6px;
+    font-size: var(--font-ui-small);
+    font-weight: 500;
+    color: var(--text-muted);
   }
 
-  .nav-action-button:hover {
+  .p2p-sidebar-tab-icon {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
+  }
+
+  .p2p-sidebar-tab-btn:hover {
+    color: var(--text-normal);
     background-color: var(--p2p-nexus-bg-surface-hover, var(--background-modifier-hover));
   }
 
-  .nav-action-button.is-active {
+  .p2p-sidebar-tab-btn.is-active {
     color: var(--interactive-accent);
     background-color: var(--background-modifier-hover);
   }

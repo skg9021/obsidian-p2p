@@ -41,12 +41,14 @@ export class P2PSidebarView extends ItemView {
     container.empty();
 
     try {
-      this.containerEl.style.display = 'flex';
-      this.containerEl.style.flexDirection = 'column';
+      container.style.display = 'flex';
+      container.style.flexDirection = 'column';
+      container.style.overflow = 'hidden';
+      container.style.padding = '0';
+      container.style.height = '100%';
 
       this.tabsComponent = new SidebarTabs({
-        target: this.containerEl,
-        anchor: container,
+        target: container,
         props: { activeTab: this.activeTab },
       });
 
@@ -57,11 +59,6 @@ export class P2PSidebarView extends ItemView {
           void this.plugin.refreshHistory();
         }
       });
-
-      container.style.display = 'flex';
-      container.style.flexDirection = 'column';
-      container.style.overflow = 'hidden';
-      container.style.flex = '1';
 
       this.contentComponent = new SidebarContent({
         target: container,
