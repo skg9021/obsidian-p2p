@@ -7,6 +7,7 @@
   export let plugin: P2PSyncPlugin;
 
   let busy = false;
+  let compacting = false;
 
   async function handleSyncNow() {
     const core = plugin.getSyncCore();
@@ -23,6 +24,33 @@
       const msg = err instanceof Error ? err.message : String(err);
       new Notice(`Sync failed: ${msg}`);
     } finally {
+      busy = false;
+    }
+  }
+
+  async function handleCompactNow() {
+    if (busy) return;
+    const core = plugin.getSyncCore();
+    if (!core) {
+      new Notice("Configure bucket settings before compacting.");
+      return;
+    }
+    compacting = true;
+    busy = true;
+    try {
+      const res = await core.compactNow();
+      if (res.compacted) {
+        new Notice(
+          `Compacted ${res.compactedDocIds.length} doc(s), updated ${res.mirrorWrittenPaths.length} mirror file(s).`,
+        );
+      } else {
+        new Notice(`Compaction skipped: ${res.reason ?? "unknown reason"}`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`Compaction failed: ${msg}`);
+    } finally {
+      compacting = false;
       busy = false;
     }
   }
@@ -55,7 +83,10 @@
 
   <div class="p2p-sync-actions">
     <button class="mod-cta" disabled={busy} on:click={handleSyncNow}>
-      {busy ? "Working..." : "Sync now"}
+      {busy && !compacting ? "Working..." : "Sync now"}
+    </button>
+    <button disabled={busy} on:click={handleCompactNow}>
+      {compacting ? "Compacting..." : "Compact now"}
     </button>
     <button disabled={busy} on:click={handleCheckBucket}>
       Check bucket
