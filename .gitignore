@@ -1,7 +1,7 @@
 # System files
 .DS_Store
 Thumbs.db
-node_modules/
+node_modules
 .idea/
 
 # Build artifacts
@@ -33,3 +33,6 @@ opencode.jsonc
 
 # Test Coverage
 coverage/
+
+# Parallel jj workspaces
+.workspaces/

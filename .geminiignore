@@ -8,6 +8,7 @@ build/
 # Version control
 .git/
 .jj/
+.workspaces/
 
 # Large lock files
 package-lock.json

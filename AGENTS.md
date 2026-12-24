@@ -42,3 +42,61 @@ This project is indexed by GitNexus as **obsidian-p2p** (2060 symbols, 7492 rela
 | Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->
+
+# Parallel Workspaces & PR Workflow
+
+To prevent parallel chats, subagents, and swarms from overwriting each other or causing working-copy conflicts, **never implement features or bugfixes directly in the root workspace**. Keep the root workspace clean on `main`.
+
+## 1. Standalone / New Chat Threads (`jj` Workspace)
+
+When starting feature, fix, or refactor work in a standalone chat thread:
+
+1. **Automatically create an isolated `jj` workspace** before editing any code:
+   ```bash
+   scripts/jj-workspace.sh create <slug> [--base <parent-bookmark>] [--prefix feat|fix|chore]
+   ```
+   - Independent work: omit `--base` (defaults to `main`).
+   - Dependent / stacked work: pass `--base <parent-bookmark>` (e.g., `--base feat/auth-core`).
+   - This creates `.workspaces/<name>`, symlinks `node_modules`, and creates the `<prefix>/<slug>` bookmark.
+2. **Do all reads, edits, builds, lints, and tests inside `.workspaces/<name>`** (never edit the root checkout).
+3. **Use `jj` commands exclusively** inside the workspace (do not mix `git checkout` / `git commit` in a colocated `jj` repo):
+   - Describe changes: `jj -R .workspaces/<name> describe -m "<type>: <summary>"`
+   - Ensure bookmark points to your commit: `jj -R .workspaces/<name> bookmark set <bookmark> -r @`
+   - Push bookmark: `jj -R .workspaces/<name> git push -b <bookmark>`
+4. **Open 1 PR per feature/ticket** (only after `npm run lint`, `npm run build`, and relevant `npm test` pass):
+   - Independent PR: `gh pr create --base main --head <bookmark> --title "..." --body "..."`
+   - Stacked PR: `gh pr create --base <parent-bookmark> --head <bookmark> --title "..." --body "Depends on #<parent-PR>\n\n..."`
+5. **Automatic cleanup:** Once a PR is merged (or abandoned), delete its workspace:
+   ```bash
+   scripts/jj-workspace.sh delete <name>
+   ```
+   Or prune all merged workspaces automatically:
+   ```bash
+   scripts/jj-workspace.sh prune
+   ```
+
+## 2. Multi-Ticket `/swarm` Sessions (Native `workspace: "share"` + 1 PR per Ticket)
+
+In `/swarm`, **do not** run `jj` inside `workspace: "share"` workers (Antigravity's `workspace: "share"` uses git worktrees, which do not link `.jj/`). Instead, follow this coordinator protocol:
+
+1. **Group tickets into dependency waves** before spawning workers:
+   - **Wave 1 (independent):** tickets branching from `main`.
+   - **Wave 2+ (stacked):** tickets depending on an earlier wave's branch.
+2. **Spawn 1 worker per ticket with `workspace: "share"`** (gives hard disk isolation and automatic workspace deletion on `kill`).
+3. **Each worker's brief must specify:**
+   - Its ticket scope and required verification (`npm run lint`, `npm run build`, targeted `npm test`).
+   - Its dedicated git branch name (e.g., `feat/<ticket-slug>`).
+   - Its base branch (`main` for Wave 1; `origin/<parent-branch>` for Wave 2+ via `git fetch origin <parent-branch> && git checkout -b <branch> origin/<parent-branch>`).
+   - Completion contract: commit on `<branch>`, push (`git push -u origin <branch>`), and open its own PR (or report the pushed branch to the coordinator to open PRs in batch).
+4. **Stacked PRs in swarms:**
+   - Wait until the parent ticket's branch is pushed before starting dependent Wave 2 workers.
+   - Open the dependent PR targeting the parent branch (`gh pr create --base <parent-branch> --head <child-branch>`) and include `Depends on #<parent-PR>` in the PR body.
+5. **Safe automatic cleanup:** Never `swarm kill` a worker until its branch is pushed to `origin` (killing deletes its `share` workspace). Once pushed and verified, `kill` the worker so its workspace is deleted automatically.
+
+## 3. Shared Guardrails
+
+- **1 deliverable = 1 branch/bookmark = 1 PR.** Keep PRs focused and independently reviewable.
+- **Restacking after parent merge:** When a parent PR merges (especially via squash-merge), rebase the child branch onto `main`, push, and retarget the child PR base to `main`:
+  - In `jj`: `jj git fetch && jj rebase -s <child-root> -d main@origin && jj git push -b <child-bookmark>`
+  - On GitHub: `gh pr edit <child-PR> --base main`
+- **Never commit `.workspaces/`** — it is excluded in `.gitignore`, `.geminiignore`, `.eslintrc.cjs`, `jest.config.js`, and `tsconfig.json`.

@@ -9,7 +9,7 @@ module.exports = {
         'node_modules/(?!(@noble)/)'
     ],
     testMatch: ['**/tests/**/*.test.ts'],
-    testPathIgnorePatterns: ['/node_modules/', '/archive/'],
+    testPathIgnorePatterns: ['/node_modules/', '/archive/', '/.workspaces/'],
     moduleNameMapper: {
         '^obsidian$': '<rootDir>/tests/__mocks__/obsidian.ts',
     },
