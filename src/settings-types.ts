@@ -20,7 +20,7 @@ export interface P2PSettings {
 export const DEFAULT_SETTINGS: P2PSettings = {
   settingsVersion: 1,
   vaultId: '',
-  deviceName: 'Obsidian-Device-' + Math.floor(Math.random() * 1000),
+  deviceName: '',
   enableDebugLogs: false,
   debugLevel: 'info',
   maxSyncFileSize: 10,
