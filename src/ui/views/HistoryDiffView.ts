@@ -6,8 +6,9 @@ import DiffView from '../components/views/DiffView.svelte';
 export const VIEW_TYPE_HISTORY_DIFF = 'p2p-history-diff-view';
 
 interface HistoryDiffState {
-  historicalContent?: string;
-  currentContent?: string;
+  previousContent?: string;
+  selectedContent?: string;
+  hasParent?: boolean;
   fileName?: string;
   filePath?: string;
   docId?: string;
@@ -17,8 +18,9 @@ interface HistoryDiffState {
 
 export class HistoryDiffView extends ItemView {
   private component?: DiffView;
-  private historicalContent = '';
-  private currentContent = '';
+  private previousContent = '';
+  private selectedContent = '';
+  private hasParent = true;
   private fileName = '';
   private filePath = '';
   private docId = '';
@@ -57,8 +59,9 @@ export class HistoryDiffView extends ItemView {
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const typed = (state ?? {}) as HistoryDiffState;
-    this.historicalContent = typed.historicalContent ?? '';
-    this.currentContent = typed.currentContent ?? '';
+    this.previousContent = typed.previousContent ?? '';
+    this.selectedContent = typed.selectedContent ?? '';
+    this.hasParent = typed.hasParent ?? true;
     this.fileName = typed.fileName ?? 'Unknown File';
     this.filePath = typed.filePath ?? '';
     this.docId = typed.docId ?? '';
@@ -67,10 +70,11 @@ export class HistoryDiffView extends ItemView {
 
     if (this.component) {
       this.component.$set({
-        historicalContent: this.historicalContent,
-        currentContent: this.currentContent,
+        previousContent: this.previousContent,
+        selectedContent: this.selectedContent,
+        hasParent: this.hasParent,
         fileName: this.fileName,
-        nodeId: this.docId,
+        versionLabel: this.versionLabel,
       });
     }
 
@@ -84,10 +88,11 @@ export class HistoryDiffView extends ItemView {
     this.component = new DiffView({
       target: container,
       props: {
-        historicalContent: this.historicalContent,
-        currentContent: this.currentContent,
+        previousContent: this.previousContent,
+        selectedContent: this.selectedContent,
+        hasParent: this.hasParent,
         fileName: this.fileName,
-        nodeId: this.docId,
+        versionLabel: this.versionLabel,
         onRestore: async () => {
           const core = this.plugin.getSyncCore();
           if (!core || !this.filePath || this.frontiers.length === 0) {

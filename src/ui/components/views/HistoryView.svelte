@@ -2,22 +2,35 @@
   import { loroState } from "../../loroStore";
   import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
+  import { getHistoryKey } from "../../../core/history/history-utils";
   import { logger } from "../../../utils/logger";
   import { VIEW_TYPE_HISTORY_DIFF } from "../../views/HistoryDiffView";
   import type P2PSyncPlugin from "../../../main";
 
   export let plugin: P2PSyncPlugin;
   let useAvatarStyle = true;
+  let selectedKey: string | null = null;
+  let lastDocId: string | null = null;
 
   $: historyData = $loroState.history;
   $: historyTitle = $loroState.historyTitle;
   $: currentPath = $loroState.currentPath;
   $: currentDocId = $loroState.currentDocId;
 
+  $: if (currentDocId !== lastDocId) {
+    lastDocId = currentDocId;
+    selectedKey = null;
+  }
+
   async function handleOpenDiff(session: {
+    id?: string;
+    peerId?: string;
+    lamport?: number;
+    label?: string;
     timestamp: number;
     frontiers?: unknown[];
-    nestedEdits?: Array<{ frontiers?: unknown[] }>;
+    deps?: unknown[];
+    nestedEdits?: Array<{ frontiers?: unknown[]; deps?: unknown[] }>;
   }) {
     const historyService = plugin.getHistoryService();
     const core = plugin.getSyncCore();
@@ -26,19 +39,35 @@
       return;
     }
 
-    const frontiers = session.nestedEdits?.[0]?.frontiers || session.frontiers;
-    if (!frontiers || frontiers.length === 0) {
+    const isSession = Array.isArray(session.nestedEdits) && session.nestedEdits.length > 0;
+    const afterFrontiers = isSession ? session.nestedEdits![0]?.frontiers : session.frontiers;
+    if (!afterFrontiers || afterFrontiers.length === 0) {
       logger.warn("No frontiers found for session");
       return;
     }
 
+    const beforeFrontiers = isSession
+      ? session.nestedEdits![session.nestedEdits!.length - 1]?.deps
+      : session.deps;
+    const hasParent = Array.isArray(beforeFrontiers) && beforeFrontiers.length > 0;
+
+    selectedKey = isSession
+      ? (session.id ?? null)
+      : session.peerId !== undefined && session.lamport !== undefined
+        ? getHistoryKey({ peerId: session.peerId, lamport: session.lamport })
+        : null;
+
     try {
-      const historicalContent = await historyService.textAt(
+      const selectedContent = await historyService.textAt(
         currentDocId,
-        frontiers as Parameters<typeof historyService.textAt>[1],
+        afterFrontiers as Parameters<typeof historyService.textAt>[1],
       );
-      const doc = await core.noteStore.get(currentDocId);
-      const currentContent = doc.getText("text").toString();
+      const previousContent = hasParent
+        ? await historyService.textAt(
+            currentDocId,
+            beforeFrontiers as Parameters<typeof historyService.textAt>[1],
+          )
+        : "";
       const fileName = plugin.app.workspace.getActiveFile()?.name || currentPath;
 
       const { workspace } = plugin.app;
@@ -47,18 +76,21 @@
         leaf = workspace.getLeaf("tab");
       }
 
-      const versionLabel = new Date(session.timestamp).toLocaleString();
+      const versionLabel =
+        session.label ||
+        (session.timestamp > 0 ? new Date(session.timestamp).toLocaleString() : "Initial version");
 
       await leaf.setViewState({
         type: VIEW_TYPE_HISTORY_DIFF,
         active: true,
         state: {
-          historicalContent,
-          currentContent,
+          previousContent,
+          selectedContent,
+          hasParent,
           fileName,
           filePath: currentPath,
           docId: currentDocId,
-          frontiers,
+          frontiers: afterFrontiers,
           versionLabel,
         },
       });
@@ -86,9 +118,9 @@
     {:else}
       {#each historyData as sessionData (sessionData.id)}
         {#if useAvatarStyle}
-          <HistoryViewAvatar session={sessionData} onOpenDiff={handleOpenDiff} />
+          <HistoryViewAvatar session={sessionData} {selectedKey} onOpenDiff={handleOpenDiff} />
         {:else}
-          <HistoryViewTwoLine session={sessionData} onOpenDiff={handleOpenDiff} />
+          <HistoryViewTwoLine session={sessionData} {selectedKey} onOpenDiff={handleOpenDiff} />
         {/if}
       {/each}
     {/if}

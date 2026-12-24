@@ -3,12 +3,15 @@
   import { getInitials, getColor, formatTime, getHistoryKey } from "../../../core/history/history-utils";
 
   export let session: any; // CollatedSession | HistoryItem
+  export let selectedKey: string | null = null;
   export let onOpenDiff: (session: any) => void;
 
   let isCollapsed = true;
 
   // Derive display values reactively
   $: isSession = !!session.nestedEdits;
+  $: itemKey = isSession ? session.id : getHistoryKey(session);
+  $: isSelected = selectedKey !== null && selectedKey === itemKey;
   $: editors = session.editors || [{
     id: session.peerId,
     name: session.peerName,
@@ -44,6 +47,8 @@
 <div class="tree-item {isSession ? 'nav-folder' : ''}">
   <div
     class="tree-item-self is-clickable"
+    class:is-active={isSelected}
+    aria-current={isSelected ? "true" : undefined}
     on:click={() => onOpenDiff(session)}
     on:keydown={(e) => (e.key === "Enter" || e.key === " ") && onOpenDiff(session)}
     role="button"
@@ -95,7 +100,7 @@
   {#if isSession && !isCollapsed}
     <div class="tree-item-children">
       {#each session.nestedEdits as nested (getHistoryKey(nested))}
-        <svelte:self session={nested} {onOpenDiff} />
+        <svelte:self session={nested} {selectedKey} {onOpenDiff} />
       {/each}
     </div>
   {/if}
@@ -103,6 +108,15 @@
 
 <style>
   /* Same styles as provided previously */
+  .tree-item-self.is-active {
+    background-color: var(--background-modifier-active-hover, var(--background-modifier-hover));
+    box-shadow: inset 3px 0 0 var(--interactive-accent);
+    color: var(--text-normal);
+  }
+  .tree-item-self.is-active .timestamp {
+    font-weight: 600;
+    color: var(--text-normal);
+  }
   .tree-item-inner {
     display: flex;
     gap: 6px;
