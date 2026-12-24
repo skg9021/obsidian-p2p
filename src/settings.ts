@@ -1,5 +1,6 @@
-import { App, Notice, PluginSettingTab, Setting } from 'obsidian';
+import { App, Notice, PluginSettingTab, Setting, TextComponent } from 'obsidian';
 import { exportDiagnosticsToVault } from './adapters/obsidian/commands';
+import { generateNatureDeviceName } from './core/history/device-names';
 import type P2PSyncPlugin from './main';
 import { hasCompleteS3Settings } from './settings-types';
 import { ScanLinkQrModal, ShowLinkQrModal } from './ui/link-modals';
@@ -205,16 +206,66 @@ export class P2PSettingTab extends PluginSettingTab {
         text.setDisabled(true);
       });
 
+    const platform = this.plugin.getDevicePlatform();
+    const placeholder = platform === 'mobile' ? 'Swift Finch' : 'Amber Cedar';
+    let deviceNameInput: TextComponent | null = null;
+    let syncTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleDeviceNameSync = (): void => {
+      if (syncTimer) {
+        clearTimeout(syncTimer);
+      }
+      syncTimer = setTimeout(() => {
+        syncTimer = null;
+        void this.plugin.syncDeviceName();
+      }, 500);
+    };
+
     new Setting(containerEl)
       .setName('Device name')
-      .setDesc('Human-readable label for this device.')
-      .addText((text) =>
+      .setDesc('Cosmetic name shown in edit history across your synced devices.')
+      .addText((text) => {
+        deviceNameInput = text;
         text
-          .setPlaceholder('My Laptop')
+          .setPlaceholder(placeholder)
           .setValue(this.plugin.settings.deviceName)
           .onChange(async (value) => {
-            this.plugin.settings.deviceName = value.trim() || 'Obsidian-Device';
+            this.plugin.settings.deviceName = value.trim();
             await this.plugin.saveSettings();
+            scheduleDeviceNameSync();
+          });
+        text.inputEl.addEventListener('blur', () => {
+          if (syncTimer) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+          }
+          if (this.plugin.settings.deviceName.trim().length === 0) {
+            const generated = generateNatureDeviceName(platform);
+            this.plugin.settings.deviceName = generated;
+            text.setValue(generated);
+            void this.plugin.saveSettings();
+          }
+          void this.plugin.syncDeviceName();
+        });
+      })
+      .addExtraButton((btn) =>
+        btn
+          .setIcon('dices')
+          .setTooltip(`Generate random ${platform} name`)
+          .onClick(async () => {
+            if (syncTimer) {
+              clearTimeout(syncTimer);
+              syncTimer = null;
+            }
+            const current = this.plugin.settings.deviceName.trim();
+            let next = generateNatureDeviceName(platform);
+            if (next === current) {
+              next = generateNatureDeviceName(platform);
+            }
+            this.plugin.settings.deviceName = next;
+            deviceNameInput?.setValue(next);
+            await this.plugin.saveSettings();
+            await this.plugin.syncDeviceName();
           }),
       );
 

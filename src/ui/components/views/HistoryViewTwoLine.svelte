@@ -13,7 +13,8 @@
     id: session.peerId,
     name: session.peerName,
     initials: getInitials(session.peerName),
-    color: getColor(session.peerId)
+    color: getColor(session.peerId),
+    platform: session.peerPlatform
   }];
   $: timestamp = session.timestamp;
   $: label = session.label || formatTime(session.timestamp);
@@ -65,6 +66,13 @@
           {#each editors as editor, i}
             <span class="editor-indicator">
               <span class="color-dot" style="background-color: {editor.color};"></span>
+              {#if editor.platform}
+                <span
+                  class="platform-icon"
+                  aria-label={editor.platform === 'mobile' ? 'Mobile device' : 'Desktop device'}
+                  use:obsidianIcon={{ iconId: editor.platform === 'mobile' ? 'smartphone' : 'monitor', size: 12 }}
+                ></span>
+              {/if}
               {editor.name}{i < editors.length - 1 ? "," : ""}
             </span>
           {/each}
@@ -125,5 +133,10 @@
     height: 6px;
     border-radius: 50%;
     display: inline-block;
+  }
+  .platform-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--text-muted);
   }
 </style>

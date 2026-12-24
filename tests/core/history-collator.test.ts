@@ -426,4 +426,49 @@ describe('HistoryService', () => {
     expect(collated[1].timestamp).toBe(0);
     expect(collated[1].label).toBe('Initial version');
   });
+
+  it('resolves synced VaultModel device profiles with platform and falls back to deterministic Nature names', async () => {
+    const profileService = new HistoryService({
+      noteStore,
+      vault,
+      logger: createNoopLogger(),
+    });
+
+    vault.setDeviceProfile(mainPeer.toString(), 'Amber Cedar', 'desktop', 1_700_000_000_000);
+    vault.setDeviceProfile('5555666677778888', 'Swift Finch', 'mobile', 1_700_000_000_100);
+
+    const docId = 'note-named-devices';
+    const doc = await noteStore.get(docId);
+    doc.setRecordTimestamp(true);
+    doc.getText('text').update('Written on desktop');
+    doc.commit();
+
+    const baseFrontier = doc.frontiers();
+    const fork = doc.forkAt(baseFrontier);
+    const beforeForkVv = fork.version();
+    fork.setPeerId(5555666677778888n);
+    fork.getText('text').update('Written on desktop\nEdited on mobile');
+    fork.commit();
+    await noteStore.importLocalFork(docId, fork.export({ mode: 'update', from: beforeForkVv }));
+
+    const collated = await profileService.getCollatedNoteHistory(docId);
+    const editors = collated.flatMap((s) => s.editors);
+    const desktopEditor = editors.find((e) => e.id === mainPeer.toString());
+    const mobileEditor = editors.find((e) => e.id === '5555666677778888');
+
+    expect(desktopEditor?.name).toBe('Amber Cedar');
+    expect(desktopEditor?.initials).toBe('AC');
+    expect(desktopEditor?.platform).toBe('desktop');
+
+    expect(mobileEditor?.name).toBe('Swift Finch');
+    expect(mobileEditor?.initials).toBe('SF');
+    expect(mobileEditor?.platform).toBe('mobile');
+
+    // Unregistered peer gets a deterministic Nature fallback name (never "Device 135346")
+    const fallback1 = profileService.resolvePeerDisplay('135346');
+    const fallback2 = profileService.resolvePeerDisplay('135346');
+    expect(fallback1).toEqual(fallback2);
+    expect(fallback1.name).not.toMatch(/^Device /);
+    expect(fallback1.platform).toBeUndefined();
+  });
 });

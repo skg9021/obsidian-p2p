@@ -1,6 +1,11 @@
-import { Plugin, TFile } from 'obsidian';
+import { Platform, Plugin, TFile } from 'obsidian';
 import { registerCommands } from './adapters/obsidian/commands';
 import { P2PBootstrapper } from './bootstrapper';
+import {
+  type DevicePlatform,
+  generateNatureDeviceName,
+  isLegacyDefaultDeviceName,
+} from './core/history/device-names';
 import type { HistoryService } from './core/history/history.service';
 import type { SyncCore } from './core/sync-core';
 import { P2PSettingTab } from './settings';
@@ -75,6 +80,10 @@ export default class P2PSyncPlugin extends Plugin {
     }
   }
 
+  getDevicePlatform(): DevicePlatform {
+    return Platform.isMobile ? 'mobile' : 'desktop';
+  }
+
   async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as Partial<P2PSettings> | null;
     this.settings = {
@@ -82,12 +91,30 @@ export default class P2PSyncPlugin extends Plugin {
       ...(loaded ?? {}),
       settingsVersion: 1,
     };
+    if (isLegacyDefaultDeviceName(this.settings.deviceName)) {
+      this.settings.deviceName = generateNatureDeviceName(this.getDevicePlatform());
+      await this.saveData(this.settings);
+    }
     updateLoggerSettings(this.settings);
   }
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
     updateLoggerSettings(this.settings);
+  }
+
+  async syncDeviceName(): Promise<void> {
+    const platform = this.getDevicePlatform();
+    const trimmed = this.settings.deviceName.trim();
+    if (trimmed.length === 0) {
+      this.settings.deviceName = generateNatureDeviceName(platform);
+      await this.saveSettings();
+    }
+    const core = this.getSyncCore();
+    if (core) {
+      core.setDeviceProfile(this.settings.deviceName, platform);
+      await this.refreshHistory();
+    }
   }
 
   async reinitializeSync(): Promise<void> {

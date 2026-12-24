@@ -13,8 +13,15 @@
     id: session.peerId,
     name: session.peerName,
     initials: getInitials(session.peerName),
-    color: getColor(session.peerId)
+    color: getColor(session.peerId),
+    platform: session.peerPlatform
   }];
+
+  function formatEditorTitle(editor: { name: string; platform?: string }): string {
+    if (editor.platform === 'mobile') return `${editor.name} · Mobile`;
+    if (editor.platform === 'desktop') return `${editor.name} · Desktop`;
+    return editor.name;
+  }
   $: timestamp = session.timestamp;
   $: label = session.label || formatTime(session.timestamp);
   
@@ -63,11 +70,17 @@
       <div class="avatar-group">
         {#each editors.slice(0, 3) as editor, i}
           <div
-            class="avatar"
+            class="avatar {editor.platform ? 'avatar-pill' : ''}"
             style="background-color: {editor.color}; z-index: {10 - i};"
-            title={editor.name}
+            title={formatEditorTitle(editor)}
           >
-            {editor.initials}
+            {#if editor.platform}
+              <span
+                class="platform-badge-icon"
+                use:obsidianIcon={{ iconId: editor.platform === 'mobile' ? 'smartphone' : 'monitor', size: 10 }}
+              ></span>
+            {/if}
+            <span>{editor.initials}</span>
           </div>
         {/each}
         {#if editors.length > 3}
@@ -113,17 +126,26 @@
     padding-left: 8px;
   }
   .avatar {
-    width: 20px;
+    min-width: 20px;
     height: 20px;
-    border-radius: 50%;
-    display: flex;
+    border-radius: 999px;
+    display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 2px;
     font-size: 9px;
     font-weight: 600;
     color: white;
     border: 2px solid var(--background-secondary);
     margin-left: -6px;
+  }
+  .avatar-pill {
+    padding: 0 5px;
+  }
+  .platform-badge-icon {
+    display: inline-flex;
+    align-items: center;
+    line-height: 1;
   }
   .avatar:first-child {
     margin-left: 0;
