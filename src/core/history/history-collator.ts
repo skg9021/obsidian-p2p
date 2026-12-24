@@ -96,6 +96,7 @@ export class HistoryCollator {
         name: item.peerName,
         initials: getInitials(item.peerName),
         color: getColor(item.peerId),
+        ...(item.peerPlatform ? { platform: item.peerPlatform } : {}),
       });
     }
   }

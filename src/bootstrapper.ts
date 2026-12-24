@@ -165,6 +165,8 @@ export class P2PBootstrapper {
         maxLruNoteDocs: settings.maxLruNoteDocs,
         keepFullCopy: settings.keepFullCopy,
         pluginVersion: this.plugin.manifest.version,
+        deviceName: settings.deviceName,
+        devicePlatform: Platform.isMobile ? 'mobile' : 'desktop',
       },
       logBuffer,
       historyProvider,

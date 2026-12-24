@@ -2,18 +2,29 @@ import type { Change, ContainerID, Frontiers, JsonDiff, LoroDoc } from 'loro-crd
 import { NoteStore } from '../model/note-store';
 import { VaultModel } from '../model/vault-model';
 import type { Logger } from '../ports';
+import { type DevicePlatform, generateFallbackDeviceName } from './device-names';
 import { HistoryCollator } from './history-collator';
 import type { CollatedSession, HistoryItem } from './history-types';
 import { formatDeviceShortName } from './history-utils';
+
+export interface ResolvedDeviceProfile {
+  name: string;
+  platform?: DevicePlatform;
+}
 
 export interface HistoryServiceOptions {
   noteStore: NoteStore;
   vault: VaultModel;
   logger: Logger;
   /**
+   * Optional override for resolving a Loro peer ID to a cosmetic display profile.
+   * Defaults to reading `vault.getDeviceProfile(peerId)`.
+   */
+  resolveDeviceProfile?: (peerId: string) => ResolvedDeviceProfile | undefined;
+  /**
    * Optional mapping from a Loro peer ID string to a device ID.
-   * When provided, peer names are formatted using the device ID short form;
-   * otherwise, the Loro peer ID short form is used.
+   * When provided and no device profile is registered, peer names are formatted
+   * using the device ID short form; otherwise a deterministic Nature fallback name is used.
    */
   resolveDeviceId?: (peerId: string) => string | undefined;
 }
@@ -29,24 +40,46 @@ export class HistoryService {
   private readonly noteStore: NoteStore;
   private readonly vault: VaultModel;
   private readonly logger: Logger;
+  private readonly resolveDeviceProfile?: (peerId: string) => ResolvedDeviceProfile | undefined;
   private readonly resolveDeviceId?: (peerId: string) => string | undefined;
 
   constructor(opts: HistoryServiceOptions) {
     this.noteStore = opts.noteStore;
     this.vault = opts.vault;
     this.logger = opts.logger;
+    this.resolveDeviceProfile = opts.resolveDeviceProfile;
     this.resolveDeviceId = opts.resolveDeviceId;
   }
 
   /**
-   * Formats a Loro peer ID into a device ID short form.
+   * Resolves a Loro peer ID into its cosmetic display name and optional platform.
+   */
+  resolvePeerDisplay(peerId: string): ResolvedDeviceProfile {
+    const profile =
+      this.resolveDeviceProfile?.(peerId) ?? this.vault.getDeviceProfile(peerId);
+    if (profile && profile.name.trim().length > 0) {
+      return {
+        name: profile.name.trim(),
+        ...(profile.platform ? { platform: profile.platform } : {}),
+      };
+    }
+
+    if (this.resolveDeviceId) {
+      const deviceId = this.resolveDeviceId(peerId);
+      if (deviceId && deviceId.trim().length > 0) {
+        return { name: formatDeviceShortName(deviceId) };
+      }
+      return { name: formatDeviceShortName(peerId) };
+    }
+
+    return { name: generateFallbackDeviceName(peerId) };
+  }
+
+  /**
+   * Formats a Loro peer ID into a human-readable device name.
    */
   formatPeerName(peerId: string): string {
-    const deviceId = this.resolveDeviceId?.(peerId);
-    if (deviceId && deviceId.trim().length > 0) {
-      return formatDeviceShortName(deviceId);
-    }
-    return formatDeviceShortName(peerId);
+    return this.resolvePeerDisplay(peerId).name;
   }
 
   /**
@@ -63,8 +96,13 @@ export class HistoryService {
     try {
       doc.travelChangeAncestors(frontiers, (change: Change) => {
         const peerId = change.peer.toString();
-        const peerName = this.formatPeerName(peerId);
-        this.logger.debug('Resolved history peer', { peerId, peerName });
+        const peerDisplay = this.resolvePeerDisplay(peerId);
+        const peerName = peerDisplay.name;
+        this.logger.debug('Resolved history peer', {
+          peerId,
+          peerName,
+          peerPlatform: peerDisplay.platform,
+        });
 
         // Loro timestamps are in seconds (0 when recordTimestamp is disabled).
         const timestamp = change.timestamp ? Number(change.timestamp) * 1000 : 0;
@@ -78,6 +116,7 @@ export class HistoryService {
         history.push({
           peerId,
           peerName,
+          ...(peerDisplay.platform ? { peerPlatform: peerDisplay.platform } : {}),
           timestamp,
           lamport: change.lamport,
           message,
