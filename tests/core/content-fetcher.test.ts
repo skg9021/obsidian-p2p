@@ -38,6 +38,7 @@ import {
   DocBatchesIndex,
   POLLER_DEVICES_META_KEY,
   pollerCursorMetaKey,
+  pollerIndexedFromMetaKey,
 } from '../../src/core/sync/poller';
 import { BatchVerifier } from '../../src/core/sync/verifier';
 import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
@@ -478,6 +479,207 @@ describe('ContentFetcher', () => {
     expect(fetched.has('doc-1')).toBe(true);
     expect(fetched.has('doc-2')).toBe(false);
     expect(await noteStore.has('doc-2')).toBe(false);
+
+    await noteStore.close();
+  });
+
+  it('scans unindexed gap below poller:indexedFrom once, indexes docBatches, and uses fast path on subsequent fetches', async () => {
+    const vaultId = 'fetchvault000005';
+    const clock = makeClock();
+    const backing = new InMemoryObjectStore({ now: () => clock.now() });
+    const getKeys: string[] = [];
+    const spyStore: ObjectStore = {
+      put: (k, b, o) => backing.put(k, b, o),
+      list: (p, o) => backing.list(p, o),
+      head: (k) => backing.head(k),
+      getBucketMetadata: () => backing.getBucketMetadata(),
+      get: async (k) => {
+        getKeys.push(k);
+        return backing.get(k);
+      },
+    };
+
+    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(51));
+    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(52));
+
+    const makeNoteUpdate = (text: string): Uint8Array => {
+      const d = new LoroDoc();
+      d.setPeerId(remoteId.mainPeer);
+      d.getText('text').insert(0, text);
+      d.commit();
+      return d.export({ mode: 'update' });
+    };
+
+    // seq 1 touches doc-a, seq 2 touches doc-b, seq 3 touches unrelated doc-c
+    await backing.put(
+      updateKey(vaultId, remoteId.deviceId, 1),
+      makeSignedBatch({
+        vaultId,
+        identity: remoteId,
+        seq: 1,
+        parts: [{ docId: 'doc-a', bytes: makeNoteUpdate('Still in Progress Tasks body') }],
+      }),
+    );
+    await backing.put(
+      updateKey(vaultId, remoteId.deviceId, 2),
+      makeSignedBatch({
+        vaultId,
+        identity: remoteId,
+        seq: 2,
+        parts: [{ docId: 'doc-b', bytes: makeNoteUpdate('Second uncompacted note') }],
+      }),
+    );
+    await backing.put(
+      updateKey(vaultId, remoteId.deviceId, 3),
+      makeSignedBatch({
+        vaultId,
+        identity: remoteId,
+        seq: 3,
+        parts: [{ docId: 'doc-c', bytes: makeNoteUpdate('Unrelated note') }],
+      }),
+    );
+
+    // Manifest covers vault up to seq 3, but neither doc-a nor doc-b was compacted
+    await backing.put(
+      manifestKey(vaultId, remoteId.deviceId, 1),
+      encodeManifestEnvelope({
+        vaultId,
+        identity: remoteId,
+        manifestNum: 1,
+        manifest: {
+          docs: {
+            [VAULT_DOC_ID]: { snapshot: 'v', vv: {}, covered: { [remoteId.deviceId]: 3 } },
+          },
+        },
+        createdAt: 100,
+      }),
+    );
+
+    // Simulate fresh device after catchUpVault(): cursor = seq 3, indexedFrom = 3, empty docBatches
+    const localStore = new InMemoryLocalStore();
+    await localStore.put('meta', POLLER_DEVICES_META_KEY, [remoteId.deviceId]);
+    await localStore.put(
+      'meta',
+      pollerCursorMetaKey(remoteId.deviceId),
+      updateKey(vaultId, remoteId.deviceId, 3),
+    );
+    await localStore.put('meta', pollerIndexedFromMetaKey(remoteId.deviceId), 3);
+
+    const vault = new VaultModel(localId.mainPeer);
+    vault.createFile('Still in Progress Tasks.md', 'md', 'doc-a');
+    vault.createFile('Second.md', 'md', 'doc-b');
+    const noteStore = new NoteStore({ localStore, mainPeer: localId.mainPeer, clock });
+    const outbox = new Outbox(localStore, clock);
+    const verifier = new BatchVerifier({
+      logger: makeLogger(),
+      clock,
+      status: new BackupStatusObservable(),
+    });
+    const fetched = new Set<string>();
+
+    const fetcher = new ContentFetcher({
+      vaultId,
+      vault,
+      noteStore,
+      outbox,
+      objectStore: spyStore,
+      localStore,
+      platform: { isOnline: () => true, isWifiOrDesktop: () => true },
+      logger: makeLogger(),
+      verifier,
+      getFetchedDocs: () => fetched,
+      markFetched: (id) => fetched.add(id),
+      unmarkFetched: (id) => fetched.delete(id),
+      onViewInvalidated: async () => undefined,
+    });
+
+    // First fetch scans the unindexed gap (0, 3], restores doc-a, indexes doc-b, and lowers floor to 0
+    expect(await fetcher.fetch('doc-a')).toBe(true);
+    expect((await noteStore.get('doc-a')).getText('text').toString()).toBe(
+      'Still in Progress Tasks body',
+    );
+    expect(await localStore.get<number>('meta', pollerIndexedFromMetaKey(remoteId.deviceId))).toBe(
+      0,
+    );
+
+    // Second fetch for doc-b MUST hit the fast docBatches path and download ONLY seq 2
+    getKeys.length = 0;
+    expect(await fetcher.fetch('doc-b')).toBe(true);
+    expect((await noteStore.get('doc-b')).getText('text').toString()).toBe(
+      'Second uncompacted note',
+    );
+    expect(getKeys).toContain(updateKey(vaultId, remoteId.deviceId, 2));
+    expect(getKeys).not.toContain(updateKey(vaultId, remoteId.deviceId, 1));
+    expect(getKeys).not.toContain(updateKey(vaultId, remoteId.deviceId, 3));
+
+    await noteStore.close();
+  });
+
+  it('self-heals pre-fix onboarded device missing poller:indexedFrom when note has no snapshot and no docBatches', async () => {
+    const vaultId = 'fetchvault000006';
+    const clock = makeClock();
+    const backing = new InMemoryObjectStore({ now: () => clock.now() });
+    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(61));
+    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(62));
+
+    const d = new LoroDoc();
+    d.setPeerId(remoteId.mainPeer);
+    d.getText('text').insert(0, 'Recovered from pre-fix gap');
+    d.commit();
+
+    await backing.put(
+      updateKey(vaultId, remoteId.deviceId, 1),
+      makeSignedBatch({
+        vaultId,
+        identity: remoteId,
+        seq: 1,
+        parts: [{ docId: 'doc-legacy-gap', bytes: d.export({ mode: 'update' }) }],
+      }),
+    );
+
+    // Pre-fix device: has poller:cursor = seq 1, NO poller:indexedFrom, NO docBatches entry
+    const localStore = new InMemoryLocalStore();
+    await localStore.put('meta', POLLER_DEVICES_META_KEY, [remoteId.deviceId]);
+    await localStore.put(
+      'meta',
+      pollerCursorMetaKey(remoteId.deviceId),
+      updateKey(vaultId, remoteId.deviceId, 1),
+    );
+
+    const vault = new VaultModel(localId.mainPeer);
+    vault.createFile('Tasks.md', 'md', 'doc-legacy-gap');
+    const noteStore = new NoteStore({ localStore, mainPeer: localId.mainPeer, clock });
+    const outbox = new Outbox(localStore, clock);
+    const verifier = new BatchVerifier({
+      logger: makeLogger(),
+      clock,
+      status: new BackupStatusObservable(),
+    });
+    const fetched = new Set<string>();
+
+    const fetcher = new ContentFetcher({
+      vaultId,
+      vault,
+      noteStore,
+      outbox,
+      objectStore: backing,
+      localStore,
+      platform: { isOnline: () => true, isWifiOrDesktop: () => true },
+      logger: makeLogger(),
+      verifier,
+      getFetchedDocs: () => fetched,
+      markFetched: (id) => fetched.add(id),
+      unmarkFetched: (id) => fetched.delete(id),
+      onViewInvalidated: async () => undefined,
+    });
+
+    expect(await fetcher.fetch('doc-legacy-gap')).toBe(true);
+    expect((await noteStore.get('doc-legacy-gap')).getText('text').toString()).toBe(
+      'Recovered from pre-fix gap',
+    );
+    expect(await localStore.get<number>('meta', pollerIndexedFromMetaKey(remoteId.deviceId))).toBe(
+      0,
+    );
 
     await noteStore.close();
   });

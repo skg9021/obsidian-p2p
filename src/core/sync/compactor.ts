@@ -33,6 +33,7 @@ import {
   DocBatchesIndex,
   POLLER_DEVICES_META_KEY,
   pollerCursorMetaKey,
+  pollerIndexedFromMetaKey,
 } from './poller';
 import { META_CONDITIONAL_PUT_KEY, META_LAST_SEQ_KEY } from './uploader';
 import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
@@ -751,9 +752,15 @@ export async function catchUpVault(opts: {
       lastProcessedKey = key;
     }
 
-    // Persist cursor for remote devices when vault snapshot caught us up
+    // Persist cursor for remote devices when vault snapshot caught us up,
+    // along with the lowest seq floor we actually indexed into `docBatches`.
     if (devId !== opts.myDeviceId && lastProcessedKey && vaultSnapshotCount > 0) {
       await opts.localStore.put('meta', pollerCursorMetaKey(devId), lastProcessedKey);
+      const indexedFromKey = pollerIndexedFromMetaKey(devId);
+      const prevIndexedFrom = await opts.localStore.get<number>('meta', indexedFromKey);
+      const nextIndexedFrom =
+        prevIndexedFrom === undefined ? coveredSeq : Math.min(prevIndexedFrom, coveredSeq);
+      await opts.localStore.put('meta', indexedFromKey, nextIndexedFrom);
     }
   }
 
