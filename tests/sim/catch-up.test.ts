@@ -255,4 +255,60 @@ describe('Catch-up and on-demand fetch simulation (CUJ 2 & CUJ 6)', () => {
     await dev3.core.stop();
     await dev4.core.stop();
   });
+
+  it('freshly onboarded device fetches uncompacted note even after another device compacted vault without holding that note', async () => {
+    const vaultId = 'catchupvault0002';
+    const clock = new ManualClock();
+    const bucket = new InMemoryObjectStore({ now: () => clock.now() });
+
+    // Device 1 creates "Still in Progress Tasks.md" with real content and uploads
+    const dev1 = await createDevice({
+      vaultId,
+      objectStore: bucket,
+      clock,
+      seed: 101,
+      keepFullCopy: false,
+    });
+    const expectedText = '# Still in Progress Tasks\n- [ ] Ship R1\n- [ ] Test on iPad\n';
+    await dev1.disk.write('Still in Progress Tasks.md', encoder.encode(expectedText));
+    await dev1.core.onDiskChange('Still in Progress Tasks.md');
+    await dev1.core.flushNow();
+
+    // Device 2 (keepFullCopy: false) polls dev1 (gets vault tree only, never opens the note)
+    // and runs compaction -> manifest covers dev1's vault batch, but omits the uncompacted note.
+    const dev2 = await createDevice({
+      vaultId,
+      objectStore: bucket,
+      clock,
+      seed: 102,
+      keepFullCopy: false,
+    });
+    await dev2.core.pollNow();
+    expect(isPlaceholderFrontmatter((await dev2.disk.read('Still in Progress Tasks.md'))!)).toBe(
+      true,
+    );
+    const compactRes = await dev2.core.compactNow();
+    expect(compactRes.compacted).toBe(true);
+
+    // Fresh Device 3 (newly onboarded iPad) links via catchUpVault() and opens the note
+    const dev3 = await createDevice({
+      vaultId,
+      objectStore: bucket,
+      clock,
+      seed: 103,
+      keepFullCopy: false,
+    });
+    expect(isPlaceholderFrontmatter((await dev3.disk.read('Still in Progress Tasks.md'))!)).toBe(
+      true,
+    );
+
+    await dev3.core.fetch('Still in Progress Tasks.md');
+    expect(decoder.decode((await dev3.disk.read('Still in Progress Tasks.md'))!)).toBe(
+      expectedText,
+    );
+
+    await dev1.core.stop();
+    await dev2.core.stop();
+    await dev3.core.stop();
+  });
 });

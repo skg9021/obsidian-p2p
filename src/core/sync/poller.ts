@@ -67,6 +67,10 @@ export function pollerCursorMetaKey(remoteDeviceId: string): string {
   return `poller:cursor:${remoteDeviceId}`;
 }
 
+export function pollerIndexedFromMetaKey(remoteDeviceId: string): string {
+  return `poller:indexedFrom:${remoteDeviceId}`;
+}
+
 function compareLex(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
@@ -379,6 +383,13 @@ export class Poller {
 
         const cursorKey = pollerCursorMetaKey(remoteDeviceId);
         const cursor = await this.localStore.get<string>('meta', cursorKey);
+        if (cursor === undefined) {
+          const indexedFromKey = pollerIndexedFromMetaKey(remoteDeviceId);
+          const existingFloor = await this.localStore.get<number>('meta', indexedFromKey);
+          if (existingFloor === undefined) {
+            await this.localStore.put('meta', indexedFromKey, 0);
+          }
+        }
         const keys = await this.listDeviceKeys(remoteDeviceId, cursor);
 
         for (const key of keys) {

@@ -7,6 +7,7 @@ import {
   DecodedEnvelope,
   blobKey,
   decodeEnvelope,
+  parseSeq,
   snapshotKey,
   updateKey,
   verifyEnvelope,
@@ -17,6 +18,7 @@ import {
   DocBatchesIndex,
   POLLER_DEVICES_META_KEY,
   pollerCursorMetaKey,
+  pollerIndexedFromMetaKey,
 } from './poller';
 import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
 
@@ -368,23 +370,87 @@ export class ContentFetcher {
         allDeviceIds.add(ref.deviceId);
       }
 
-      const keysToDownload: Array<{ devId: string; key: string }> = [];
+      const keysToDownload: Array<{ devId: string; key: string; indexAllParts: boolean }> = [];
+      const scannedFloorByDevice = new Map<string, number>();
 
       for (const devId of Array.from(allDeviceIds).sort(compareLex)) {
         const coveredSeq = covered[devId] ?? 0;
-        const hasPollerCursor =
-          polledDevices.has(devId) &&
-          (await this.localStore.get<string>('meta', pollerCursorMetaKey(devId))) !== undefined;
+        const cursorKey = polledDevices.has(devId)
+          ? await this.localStore.get<string>('meta', pollerCursorMetaKey(devId))
+          : undefined;
+        const hasPollerCursor = cursorKey !== undefined;
 
         if (hasPollerCursor) {
-          // Use inverted batch index: download ONLY batches that touched docId after coveredSeq
+          const storedIndexedFrom = await this.localStore.get<number>(
+            'meta',
+            pollerIndexedFromMetaKey(devId),
+          );
+          let cursorSeq: number | undefined;
+          try {
+            cursorSeq = parseSeq(cursorKey);
+          } catch {
+            cursorSeq = undefined;
+          }
+
           const matchingSeqs = indexedRefs
             .filter((r) => r.deviceId === devId && r.seq > coveredSeq)
             .map((r) => r.seq)
             .sort((a, b) => a - b);
-          const uniqueSeqs = Array.from(new Set(matchingSeqs));
+
+          // Determine if there is an unindexed gap `(coveredSeq, gapUpperSeq]`
+          // skipped by `catchUpVault()` (or by a pre-fix device whose
+          // `indexedFrom` was not yet persisted when a note has no manifest
+          // snapshot and no indexed batches).
+          let gapUpperSeq: number | undefined;
+          if (storedIndexedFrom !== undefined) {
+            if (coveredSeq < storedIndexedFrom) {
+              gapUpperSeq = storedIndexedFrom;
+            }
+          } else if (
+            !docManifest &&
+            matchingSeqs.length === 0 &&
+            cursorSeq !== undefined &&
+            coveredSeq < cursorSeq
+          ) {
+            gapUpperSeq = cursorSeq;
+          }
+
+          const seenKeys = new Set<string>();
+          if (gapUpperSeq !== undefined) {
+            const startAfter =
+              coveredSeq > 0 ? updateKey(this.vaultId, devId, coveredSeq) : undefined;
+            const gapKeys = await listAllKeys(
+              this.objectStore,
+              `${this.vaultId}/updates/${devId}/`,
+              startAfter,
+            );
+            for (const key of gapKeys) {
+              let seq: number | undefined;
+              try {
+                seq = parseSeq(key);
+              } catch {
+                seq = undefined;
+              }
+              if (seq !== undefined && seq > gapUpperSeq) {
+                continue;
+              }
+              seenKeys.add(key);
+              keysToDownload.push({ devId, key, indexAllParts: true });
+            }
+            scannedFloorByDevice.set(devId, coveredSeq);
+          }
+
+          // Use inverted batch index for the indexed range above `gapUpperSeq` (or `coveredSeq`)
+          const indexedLowerBound = Math.max(coveredSeq, gapUpperSeq ?? 0);
+          const uniqueSeqs = Array.from(
+            new Set(matchingSeqs.filter((seq) => seq > indexedLowerBound)),
+          );
           for (const seq of uniqueSeqs) {
-            keysToDownload.push({ devId, key: updateKey(this.vaultId, devId, seq) });
+            const key = updateKey(this.vaultId, devId, seq);
+            if (!seenKeys.has(key)) {
+              seenKeys.add(key);
+              keysToDownload.push({ devId, key, indexAllParts: false });
+            }
           }
         } else {
           // Fallback for unindexed/new device: list batches after covered[devId] ?? 0
@@ -396,18 +462,26 @@ export class ContentFetcher {
             startAfter,
           );
           for (const key of devKeys) {
-            keysToDownload.push({ devId, key });
+            keysToDownload.push({ devId, key, indexAllParts: true });
           }
         }
       }
 
       const tailPartsToImport: Uint8Array[] = [];
-      for (const { devId, key } of keysToDownload) {
+      let docBatchesDirty = false;
+      const incompleteGapDevices = new Set<string>();
+
+      for (const { devId, key, indexAllParts } of keysToDownload) {
         if (this.verifier.isReadOnly()) {
           return false;
         }
         const wire = await this.objectStore.get(key);
-        if (wire === null) continue;
+        if (wire === null) {
+          if (indexAllParts) {
+            incompleteGapDevices.add(devId);
+          }
+          continue;
+        }
 
         let decoded: DecodedEnvelope;
         try {
@@ -429,7 +503,26 @@ export class ContentFetcher {
           continue;
         }
 
+        let batchSeq: number | undefined;
+        if (typeof decoded.header.seq === 'number' && Number.isInteger(decoded.header.seq)) {
+          batchSeq = decoded.header.seq;
+        } else {
+          try {
+            batchSeq = parseSeq(key);
+          } catch {
+            batchSeq = undefined;
+          }
+        }
+
         for (const part of decoded.header.parts ?? []) {
+          if (indexAllParts && batchSeq !== undefined) {
+            const list = docBatches[part.docId] ? [...docBatches[part.docId]] : [];
+            if (!list.some((r) => r.deviceId === devId && r.seq === batchSeq)) {
+              list.push({ deviceId: devId, seq: batchSeq });
+              docBatches[part.docId] = list;
+              docBatchesDirty = true;
+            }
+          }
           if (part.docId === docId && part.length > 0) {
             tailPartsToImport.push(
               decoded.payload.subarray(part.offset, part.offset + part.length),
@@ -438,17 +531,32 @@ export class ContentFetcher {
         }
       }
 
+      // Lower `poller:indexedFrom:<devId>` for any gap scan that completed cleanly
+      for (const [devId, floor] of scannedFloorByDevice.entries()) {
+        if (incompleteGapDevices.has(devId)) {
+          continue;
+        }
+        const indexedFromKey = pollerIndexedFromMetaKey(devId);
+        const prevFloor = await this.localStore.get<number>('meta', indexedFromKey);
+        const nextFloor = prevFloor === undefined ? floor : Math.min(prevFloor, floor);
+        await this.localStore.put('meta', indexedFromKey, nextFloor);
+      }
+
       // 3. Prune covered `docBatches` entries as manifests advance
-      if (indexedRefs.length > 0 && Object.keys(covered).length > 0) {
-        const remaining = indexedRefs.filter((r) => r.seq > (covered[r.deviceId] ?? 0));
-        if (remaining.length !== indexedRefs.length) {
+      const currentDocRefs = docBatches[docId] ?? [];
+      if (currentDocRefs.length > 0 && Object.keys(covered).length > 0) {
+        const remaining = currentDocRefs.filter((r) => r.seq > (covered[r.deviceId] ?? 0));
+        if (remaining.length !== currentDocRefs.length) {
           if (remaining.length === 0) {
             delete docBatches[docId];
           } else {
             docBatches[docId] = remaining;
           }
-          await this.localStore.put('meta', DOC_BATCHES_META_KEY, docBatches);
+          docBatchesDirty = true;
         }
+      }
+      if (docBatchesDirty) {
+        await this.localStore.put('meta', DOC_BATCHES_META_KEY, docBatches);
       }
 
       // 4. Import snapshots + tail parts into NoteStore and flush
