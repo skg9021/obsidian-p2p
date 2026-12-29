@@ -15,7 +15,9 @@ if you want to view the source, please visit the github repository of this plugi
 */
 `;
 
-const prod = process.argv[2] === "production";
+const mode = process.argv[2];
+const prod = mode === "production";
+const watch = !mode;
 
 // Plugin to copy styles.css from src to root and concatenate with Svelte output
 const copyStylesPlugin = {
@@ -242,7 +244,7 @@ const context = await esbuild.context({
   // conditions: ["svelte"],
   target: "es2022",
   logLevel: "info",
-  sourcemap: "inline",
+  sourcemap: prod ? false : "inline",
   treeShaking: true,
   minify: false,
   outfile: "main.js",
@@ -266,9 +268,9 @@ const context = await esbuild.context({
   ],
 });
 
-if (prod) {
+if (watch) {
+  await context.watch();
+} else {
   await context.rebuild();
   process.exit(0);
-} else {
-  await context.watch();
 }
