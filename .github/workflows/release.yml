@@ -6,8 +6,16 @@ on:
       - "*"
   workflow_dispatch:
     inputs:
+      build_mode:
+        description: "Build mode (prod: default, no inline sourcemap; dev: inline sourcemap at {version}-dev)"
+        required: true
+        default: "prod"
+        type: choice
+        options:
+          - prod
+          - dev
       bump:
-        description: "Version bump type"
+        description: "Version bump type (used for prod builds; ignored for dev builds)"
         required: true
         default: "patch"
         type: choice
@@ -43,9 +51,9 @@ jobs:
           node-version: "24.x"
           cache: "npm"
 
-      - name: Bump version, commit, and push tag (manual release)
+      - name: Bump version, commit, and push tag (manual prod release)
         id: version
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && inputs.build_mode != 'dev'
         env:
           BUMP_TYPE: ${{ inputs.bump }}
           CUSTOM_VERSION: ${{ inputs.custom_version }}
@@ -83,6 +91,25 @@ jobs:
 
           echo "tag=$NEW_VERSION" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare dev version (manual dev release)
+        id: dev_version
+        if: github.event_name == 'workflow_dispatch' && inputs.build_mode == 'dev'
+        run: |
+          set -euo pipefail
+          CURRENT_VERSION=$(node -p "require('./package.json').version")
+          BASE_VERSION="${CURRENT_VERSION%-dev}"
+          DEV_VERSION="${BASE_VERSION}-dev"
+
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            m.version = process.argv[1];
+            fs.writeFileSync("manifest.json", JSON.stringify(m, null, "\t"));
+          ' "$DEV_VERSION"
+
+          echo "tag=$DEV_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Prepared dev release version: $DEV_VERSION"
+
       - name: Resolve release tag (tag push)
         id: tag_push
         if: github.event_name == 'push'
@@ -94,22 +121,31 @@ jobs:
 
       - name: Compute Loro WASM hash
         id: loro-wasm
+        if: github.event_name != 'workflow_dispatch' || inputs.build_mode != 'dev'
         run: |
           WASM_HASH=$(sha256sum node_modules/loro-crdt/bundler/loro_wasm_bg.wasm | cut -d' ' -f1)
           echo "hash=$WASM_HASH" >> $GITHUB_OUTPUT
           echo "Loro WASM hash: $WASM_HASH"
 
       - name: Restore Loro WASM cache
+        if: github.event_name != 'workflow_dispatch' || inputs.build_mode != 'dev'
         uses: actions/cache/restore@v4
         with:
           path: .cache/loro-wasm
           key: ${{ runner.os }}-loro-wasm-${{ steps.loro-wasm.outputs.hash }}
 
       - name: Build plugin
+        env:
+          BUILD_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mode || 'prod' }}
         run: |
-          npm run build
+          if [ "$BUILD_MODE" = "dev" ]; then
+            npm run build:dev
+          else
+            npm run build
+          fi
 
       - name: Verify Cache Contents
+        if: github.event_name != 'workflow_dispatch' || inputs.build_mode != 'dev'
         run: |
           echo "Checking .cache/loro-wasm..."
           if [ -d ".cache/loro-wasm" ]; then
@@ -122,8 +158,9 @@ jobs:
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag || steps.tag_push.outputs.tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag || steps.dev_version.outputs.tag || steps.tag_push.outputs.tag }}
           IS_DRAFT: ${{ github.event_name != 'workflow_dispatch' || inputs.draft }}
+          BUILD_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mode || 'prod' }}
         run: |
           set -euo pipefail
           DRAFT_FLAG=""
@@ -131,8 +168,24 @@ jobs:
             DRAFT_FLAG="--draft"
           fi
 
-          gh release create "$RELEASE_TAG" \
-            --title="$RELEASE_TAG" \
-            --generate-notes \
-            $DRAFT_FLAG \
-            main.js manifest.json styles.css
+          if [ "$BUILD_MODE" = "dev" ]; then
+            git tag -f "$RELEASE_TAG"
+            git push -f origin "refs/tags/$RELEASE_TAG"
+
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" main.js manifest.json styles.css --clobber
+            else
+              gh release create "$RELEASE_TAG" \
+                --title="$RELEASE_TAG" \
+                --prerelease \
+                --generate-notes \
+                $DRAFT_FLAG \
+                main.js manifest.json styles.css
+            fi
+          else
+            gh release create "$RELEASE_TAG" \
+              --title="$RELEASE_TAG" \
+              --generate-notes \
+              $DRAFT_FLAG \
+              main.js manifest.json styles.css
+          fi

@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "build:dev": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs development",
     "lint": "eslint \"src/**/*.ts\"",
     "lint:core": "eslint src/core --max-warnings 0",
     "version": "node version-bump.mjs && git add manifest.json versions.json",
