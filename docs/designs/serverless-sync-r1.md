@@ -5,6 +5,7 @@
 *   **Date:** 2026-12-16 (Updated 2026-12-24 to reflect implemented R1 behavior)
 *   **Predecessors:** [serverless-sync-concepts-brief.md](serverless-sync-concepts-brief.md) (frozen; its Key Decisions win), [serverless-sync-design.md](serverless-sync-design.md) (frozen high-level design)
 *   **Scope:** Release R1 = milestones M0–M3 of the brief's build plan. R2 (M4–M7: member list, collaboration, owner verification, deletion) and R3 (M8–M9: live layer, Nostr wake-up doorbell, orphan rescue) get separate design docs.
+*   **Superseded / extended by R2:** See [serverless-sync-r2.md](serverless-sync-r2.md) (M4–M7). R2 resolves R1's D3, D8, and D11 deferrals, stops writing `mirror/` (D17, superseding R1 G7), and redefines the envelope, settings, and QR formats in place (D24); unpublished R1 development vaults must be recreated.
 
 --------------------------------------------------------------------------------
 
