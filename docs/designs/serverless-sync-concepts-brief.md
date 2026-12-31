@@ -3,6 +3,7 @@
 * **Author:** skg9021
 * **Date:** 2026-12-13 (frozen 2026-12-15)
 * **Status:** Frozen
+* **R2 updates:** [serverless-sync-r2.md](serverless-sync-r2.md) supersedes Key Decisions 7 (bucket encryption moved into R2, D16), 10 (`mirror/` removed, D17), 11 and frozen decision G′ (owner-only compaction instead of countersigning, D21–D22), and frozen decision R step 2 (single shared bucket credential + cryptographic epoch rotation instead of B2's key API, D14/D16).
 * **Source design:** [serverless-sync-design.md](serverless-sync-design.md)
 * **Reviewed by:** 7 independent reviewers, each in a fresh context with no knowledge of this conversation: design, codebase/observability, zoom-out, comprehension, implementation readiness, structural, and inventive catalyst.
 
