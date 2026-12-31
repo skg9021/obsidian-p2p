@@ -1,3 +1,5 @@
+import { KeyRing, dataKey, openPayload, sealPayload } from '../../src/core/members/crypto';
+import type { MemberState } from '../../src/core/members/log';
 import { NoteStore } from '../../src/core/model/note-store';
 import { VaultModel } from '../../src/core/model/vault-model';
 import {
@@ -24,12 +26,16 @@ import { loadOrCreate } from '../../src/core/sync/device-identity';
 import { BackupStatusObservable } from '../../src/core/sync/diagnostics';
 import {
   FORMAT_VERSION,
+  MIN_READER_VERSION,
   VAULT_DOC_ID,
+  decodeEnvelope,
   encodeEnvelope,
   manifestKey,
+  snapshotKey,
   updateKey,
 } from '../../src/core/sync/envelope';
 import { Outbox } from '../../src/core/sync/outbox';
+import { POLLER_DEVICES_META_KEY } from '../../src/core/sync/poller';
 import { Uploader } from '../../src/core/sync/uploader';
 import { BatchVerifier } from '../../src/core/sync/verifier';
 import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
@@ -735,6 +741,96 @@ describe('Compactor', () => {
     expect(await h.compactor.maybeCompact()).toEqual(stopped);
     expect(await h.compactor.compactNow()).toEqual(stopped);
     expect(await backing.get(manifestKey(h.vaultId, h.identity.deviceId, 1))).toBeNull();
+    await h.noteStore.close();
+  });
+
+  function mkMemberState(owner: ReturnType<typeof loadOrCreate>, remote: ReturnType<typeof loadOrCreate>): MemberState {
+    const devs = [owner, remote];
+    return {
+      genesisHash: 'g0', persons: new Map([['p1', { personId: 'p1', displayName: 'Alice', role: 'owner' }]]),
+      knownDevices: new Map(devs.map((d, i) => [d.deviceId, { deviceId: d.deviceId, publicKey: d.publicKey, deviceName: `D${i}`, personId: 'p1' }])),
+      activeDevices: new Set(devs.map((d) => d.deviceId)), owners: new Set([owner.deviceId]), removed: {},
+      epoch: { n: 2, recipients: devs.map((d) => d.deviceId), entryHash: 'e2' },
+    };
+  }
+
+  it('encrypts snapshots and manifests with wire-header AAD, reads contiguousAcceptedSeq, and refreshes keyRing once on no-key', async () => {
+    const backing = new InMemoryObjectStore(), h = createCompactorHarness({ objectStore: backing });
+    const remote = loadOrCreate(makeSecureStore(), makeRandom(33));
+    const sec1 = new Uint8Array(32).fill(0x11), sec2 = new Uint8Array(32).fill(0x22);
+    const ring1: KeyRing = { vaultId: h.vaultId, secrets: [{ epoch: 1, secret: sec1 }] };
+    const ring12: KeyRing = { vaultId: h.vaultId, secrets: [{ epoch: 1, secret: sec1 }, { epoch: 2, secret: sec2 }] };
+    const baseOpts = {
+      vaultId: h.vaultId, identity: h.identity, vault: h.vault, noteStore: h.noteStore, outbox: h.outbox,
+      objectStore: backing, localStore: h.localStore, platform: { isOnline: () => true, isWifiOrDesktop: () => true },
+      clock: h.clock, logger: h.logger, verifier: h.verifier, getFetchedDocs: () => h.fetched,
+    };
+    expect(await new Compactor({ ...baseOpts, getKeyRing: () => null }).compactNow()).toEqual({ compacted: false, reason: 'no-key', compactedDocIds: [] });
+    await h.localStore.put('meta', 'contiguousAcceptedSeq', { [remote.deviceId]: 4 });
+    h.vault.createFile('SecretTitle.md', 'md', 'doc-sec');
+    const doc = await h.noteStore.get('doc-sec'); doc.getText('text').insert(0, 'TopSecretCompactedBody'); doc.commit(); h.fetched.add('doc-sec');
+
+    const encCompactor = new Compactor({ ...baseOpts, random: makeRandom(55), getKeyRing: () => ring12, getCurrentEpoch: () => 2, getMemberState: () => mkMemberState(h.identity, remote) });
+    expect((await encCompactor.compactNow()).compacted).toBe(true);
+    expect(() => backing.plaintextScan(['TopSecretCompactedBody', 'SecretTitle.md'])).not.toThrow();
+
+    let refreshCalls = 0;
+    const merged = await loadMergedManifest({
+      vaultId: h.vaultId, objectStore: backing, verifier: h.verifier, logger: h.logger,
+      getKeyRing: () => ring1, refreshKeyRing: async () => { refreshCalls += 1; return ring12; },
+    });
+    expect([refreshCalls, merged.get('doc-sec')?.covered[remote.deviceId]]).toEqual([1, 4]);
+    const rawSnap = decodeEnvelope((await backing.get(snapshotKey(h.vaultId, 'doc-sec', merged.get('doc-sec')!.entries[0].snapshot)))!);
+    expect(openPayload(ring12, 2, rawSnap.payload, rawSnap.headerBytes).ok).toBe(true);
+    await h.noteStore.close();
+  });
+
+  it('catches up encrypted vault snapshot and R2-verified tail batches using knownDevices and contiguousAcceptedSeq', async () => {
+    const backing = new InMemoryObjectStore(), h = createCompactorHarness({ objectStore: backing });
+    const freshId = loadOrCreate(makeSecureStore(), makeRandom(44)), rogueId = loadOrCreate(makeSecureStore(), makeRandom(45));
+    const sec1 = new Uint8Array(32).fill(0x31), sec2 = new Uint8Array(32).fill(0x32), key2 = dataKey(h.vaultId, 2, sec2);
+    const ring1: KeyRing = { vaultId: h.vaultId, secrets: [{ epoch: 1, secret: sec1 }] };
+    const ring12: KeyRing = { vaultId: h.vaultId, secrets: [{ epoch: 1, secret: sec1 }, { epoch: 2, secret: sec2 }] };
+    const state = mkMemberState(h.identity, freshId), platform = { isOnline: () => true, isWifiOrDesktop: () => true };
+
+    h.vault.subscribeLocalUpdates((bytes) => { void h.outbox.append({ docId: VAULT_DOC_ID, bytes }); });
+    const uploader = new Uploader({
+      vaultId: h.vaultId, identity: h.identity, vault: h.vault, outbox: h.outbox, objectStore: backing, localStore: h.localStore,
+      platform, clock: h.clock, logger: h.logger, status: h.status, random: makeRandom(60), getKeyRing: () => ring12, getCurrentEpoch: () => 2,
+    });
+    h.vault.createFile('Base.md', 'md', 'doc-base'); await uploader.flushNow();
+    const encCompactor = new Compactor({
+      vaultId: h.vaultId, identity: h.identity, vault: h.vault, noteStore: h.noteStore, outbox: h.outbox, objectStore: backing,
+      localStore: h.localStore, platform, clock: h.clock, logger: h.logger, verifier: h.verifier, getFetchedDocs: () => h.fetched,
+      random: makeRandom(61), getKeyRing: () => ring12, getCurrentEpoch: () => 2, getMemberState: () => state,
+    });
+    expect((await encCompactor.compactNow()).compacted).toBe(true);
+    h.vault.createFile('Tail.md', 'md', 'doc-tail'); await uploader.flushNow();
+
+    const spoofVault = new VaultModel(rogueId.mainPeer); spoofVault.createFile('Spoof.md', 'md', 'doc-spoof');
+    const spoofBytes = spoofVault.export('update');
+    const spoofEnv = encodeEnvelope(
+      {
+        kind: 'batch', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION, pluginVersion: '0.2.0', loroVersion: '1.21.1',
+        encryption: 'data-key', epoch: 2, vaultId: h.vaultId, deviceId: h.identity.deviceId, publicKey: h.identity.publicKey,
+        seq: 3, createdAt: 2000, parts: [{ docId: VAULT_DOC_ID, offset: 0, length: spoofBytes.length }],
+      },
+      (raw) => sealPayload(key2, spoofBytes, raw, makeRandom(62)), (b) => h.identity.sign(b),
+    );
+    await backing.put(updateKey(h.vaultId, h.identity.deviceId, 3), spoofEnv);
+    await backing.put(updateKey(h.vaultId, rogueId.deviceId, 1), spoofEnv);
+
+    const freshLocal = new InMemoryLocalStore(), freshVault = new VaultModel(freshId.mainPeer);
+    let refreshCalls = 0;
+    const catchUp = await catchUpVault({
+      vaultId: h.vaultId, myDeviceId: freshId.deviceId, vault: freshVault, objectStore: backing, localStore: freshLocal,
+      verifier: new BatchVerifier({ logger: h.logger, clock: h.clock, status: new BackupStatusObservable() }), logger: h.logger,
+      getKeyRing: () => ring1, refreshKeyRing: async () => { refreshCalls += 1; return ring12; }, getMemberState: () => state, getAdoptedCutoffs: () => ({}),
+    });
+    expect([refreshCalls, catchUp.vaultSnapshotCount, catchUp.tailBatchesImported]).toEqual([1, 1, 1]);
+    expect([freshVault.hasDocId('doc-base'), freshVault.hasDocId('doc-tail'), freshVault.hasDocId('doc-spoof')]).toEqual([true, true, false]);
+    expect(await freshLocal.get<Record<string, number>>('meta', 'contiguousAcceptedSeq')).toEqual({ [h.identity.deviceId]: 2 });
+    expect(await freshLocal.get('meta', POLLER_DEVICES_META_KEY)).toBeUndefined();
     await h.noteStore.close();
   });
 });
