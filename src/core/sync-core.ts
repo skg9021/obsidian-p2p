@@ -1,7 +1,12 @@
 import { OpId } from 'loro-crdt';
 import { BaseRecord, DiskBridge, DiskEvent } from './bridge/disk-bridge';
 import { VaultFilter } from './bridge/vault-filter';
+import { createAuthorResolver } from './history/author-resolver';
 import type { DevicePlatform } from './history/device-names';
+import type { HistoryAuthor } from './history/history-types';
+import type { KeyRing } from './members/crypto';
+import { META_GENESIS_HASH_KEY, type MemberState } from './members/log';
+import { type BucketAddress, type MemberRefreshResult, type MemberService, createMemberService } from './members/service';
 import { NoteStore } from './model/note-store';
 import { ComputedView, computeView } from './model/tree-view';
 import { VaultModel } from './model/vault-model';
@@ -19,34 +24,44 @@ import {
   SecureStore,
 } from './ports';
 import { DeviceIdentity, loadOrCreate } from './sync/device-identity';
-import { BackupStatus, BackupStatusObservable, LogBuffer } from './sync/diagnostics';
+import { BackupStatus, BackupStatusObservable, LogBuffer, type SyncHaltedReason, type SyncWarning } from './sync/diagnostics';
 import {
   FORMAT_VERSION,
   VAULT_DOC_ID,
   base32Encode,
-  blobKey,
   vaultJsonKey,
 } from './sync/envelope';
 import { Outbox } from './sync/outbox';
 import {
   DEFAULT_POLL_INTERVAL_SECONDS,
+  META_ADOPTED_CUTOFFS_KEY,
   PollResult,
   Poller,
   RemoteChangedEvent,
 } from './sync/poller';
 import { META_CONDITIONAL_PUT_KEY, putCreateOnly } from './sync/store-utils';
 import { UploadResult, Uploader } from './sync/uploader';
-import { CompactionResult, Compactor, catchUpVault } from './sync/compactor';
+import { CompactionResult, Compactor, type MergedManifestMap, catchUpVault, loadMergedManifest } from './sync/compactor';
 import {
   ContentFetcher,
   DownloadQueueState,
   FreeUpSpaceResult,
 } from './sync/content-fetcher';
 import { BatchVerifier } from './sync/verifier';
+import {
+  DEFAULT_GC_GRACE_DAYS, DEFAULT_GC_INTERVAL_DAYS, DEFAULT_STORAGE_QUOTA_GB, META_LAST_GC_LOG_KEY,
+  OwnerGarbageCollector, type VerifiedGcLogEntry, computeGlobalCovered, readLatestOwnerGcLog,
+} from './sync/gc';
+import { Quarantine, type QuarantineEntry } from './sync/quarantine';
 
 const VAULT_SNAPSHOT_META_KEY = 'vault:snapshot';
 const DEFAULT_PLUGIN_VERSION = '0.2.0';
 const DEFAULT_LORO_VERSION = '1.21.1';
+const PENDING_JOIN_POLL_INTERVAL_MS = 60_000;
+const HALTED_MSG: Record<SyncHaltedReason, string> = {
+  removed: 'You were removed from this vault',
+  'auth-denied': 'Bucket access denied. You may have been removed, or the bucket key was replaced. Ask an active member for a re-link code',
+};
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -65,6 +80,8 @@ export interface SyncNotice {
     | 'merged-create'
     | 'placeholder-edit'
     | 'read-only'
+    | 'removed'
+    | 'auth-denied'
     | 'invalid-batch'
     | 'upload-error'
     | 'poll-error'
@@ -151,6 +168,9 @@ export interface SyncCoreSettings {
    * polled batches. M3 Slice 11 sets this to false and uses ContentFetcher.
    */
   autoFetchOnPoll?: boolean;
+  gcGraceDays?: number;
+  gcIntervalDays?: number;
+  storageQuotaGb?: number;
 }
 
 export interface HistoryProvider {
@@ -165,6 +185,10 @@ export interface CreateSyncCoreOptions {
   filter?: VaultFilter;
   logBuffer?: LogBuffer;
   historyProvider?: HistoryProvider;
+  bucketAddress?: BucketAddress;
+  gcGraceDays?: number;
+  gcIntervalDays?: number;
+  storageQuotaGb?: number;
 }
 
 export interface SyncCore {
@@ -178,11 +202,14 @@ export interface SyncCore {
   readonly logBuffer: LogBuffer;
   readonly compactor: Compactor;
   readonly contentFetcher: ContentFetcher;
+  readonly members: MemberService;
 
   readonly status$: ReadableObservable<BackupStatus>;
   readonly notices$: EventObservable<SyncNotice>;
   readonly remoteChanged$: EventObservable<RemoteChangedEvent>;
   readonly queue$: ReadableObservable<DownloadQueueState>;
+  readonly quarantine$: ReadableObservable<QuarantineEntry[]>;
+  readonly warnings$: ReadableObservable<SyncWarning[]>;
 
   start(): Promise<void>;
   stop(): Promise<void>;
@@ -194,6 +221,8 @@ export interface SyncCore {
   flushNow(): Promise<UploadResult>;
   pollNow(): Promise<PollResult>;
   compactNow(): Promise<CompactionResult>;
+  retryQuarantine(): Promise<void>;
+  resolveAuthor(peer: bigint): HistoryAuthor;
   onDiskChange(path: string): Promise<void>;
   onDiskBatch(events: DiskEvent[]): Promise<void>;
   getView(): ComputedView;
@@ -275,19 +304,27 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
   const pluginVersion = settings.pluginVersion ?? DEFAULT_PLUGIN_VERSION;
   const loroVersion = settings.loroVersion ?? DEFAULT_LORO_VERSION;
   const autoFetchOnPoll = settings.autoFetchOnPoll ?? (settings.keepFullCopy ?? true);
+  const gcGraceDays = options.gcGraceDays ?? settings.gcGraceDays ?? DEFAULT_GC_GRACE_DAYS;
+  const gcIntervalDays = options.gcIntervalDays ?? settings.gcIntervalDays ?? DEFAULT_GC_INTERVAL_DAYS;
+  const storageQuotaGb = options.storageQuotaGb ?? settings.storageQuotaGb ?? DEFAULT_STORAGE_QUOTA_GB;
 
   let currentVaultId = options.vaultId;
   let keepFullCopy = settings.keepFullCopy ?? false;
   let currentDeviceName = settings.deviceName?.trim() ?? '';
   let currentDevicePlatform: DevicePlatform | undefined = settings.devicePlatform;
-  let started = false;
+  let started = false, isForeground = true, halted = false, pendingJoinActive = false, memberLogLoaded = false, inExplicitPoll = false;
+  let haltedReason: SyncHaltedReason | null = null, pendingJoinTimer: unknown = null, pendingJoinInFlight: Promise<void> | null = null;
+  let cachedOwnerView: MergedManifestMap | null = null, lastGcLog: VerifiedGcLogEntry | null = null, lastHandledPollAt: number | null = null;
+  let cachedAdoptedCutoffs: Record<string, number> = {};
   let currentView: ComputedView | undefined;
-  let unsubVaultUpdates: (() => void) | null = null;
+  let unsubVaultUpdates: (() => void) | null = null, unsubMembers: (() => void) | null = null;
 
   const fetchedDocs = new Set<string>();
+  const warningsMap = new Map<string, SyncWarning>();
   const statusObservable = new BackupStatusObservable();
   const noticesEmitter = new SimpleEventEmitter<SyncNotice>();
   const remoteChangedEmitter = new SimpleEventEmitter<RemoteChangedEvent>();
+  const warningsStore = new SimpleReadableStore<SyncWarning[]>([]);
   const queueStore = new SimpleReadableStore<DownloadQueueState>({
     active: 0,
     total: 0,
@@ -305,6 +342,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
   let identity: DeviceIdentity = loadOrCreate(ports.secureStore, ports.random);
 
   const outbox = new Outbox(ports.localStore, ports.clock);
+  const quarantine = new Quarantine(ports.localStore);
   let vault = new VaultModel(identity.mainPeer);
 
   const verifier = new BatchVerifier({
@@ -314,12 +352,167 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     onNotice: (n) => noticesEmitter.emit({ kind: n.kind, message: n.message }),
   });
 
+  const isAuthDenied = (err: unknown): boolean => err instanceof ObjectStoreError && err.status === 403;
+  const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  const isSelfRemoved = (st: MemberState | null): boolean =>
+    Boolean(st && Object.prototype.hasOwnProperty.call(st.removed, identity.deviceId));
+  const emitWarnings = (): void => warningsStore.set(Array.from(warningsMap.values(), (w) => ({ ...w })));
+  const addWarning = (w: SyncWarning): void => {
+    const p = warningsMap.get(w.id);
+    if (p && p.kind === w.kind && p.message === w.message && p.helpPath === w.helpPath && p.key === w.key) return;
+    warningsMap.set(w.id, { ...w }); emitWarnings();
+  };
+  const clearWarning = (id: string): void => { if (warningsMap.delete(id)) emitWarnings(); };
+  const clearPendingJoinTimer = (): void => { if (pendingJoinTimer !== null) { ports.clock.clearTimeout(pendingJoinTimer); pendingJoinTimer = null; } };
+  const applyGcLog = (entry: VerifiedGcLogEntry | null): void => {
+    lastGcLog = entry;
+    if (!entry) return;
+    statusObservable.update({ storage: { bytes: entry.payload.usage.bytes, quotaBytes: Math.max(0, storageQuotaGb) * 1e9, at: entry.at, ...(entry.payload.usageTruncated ? { truncated: true } : {}) } });
+  };
+  const handleSyncHalted = (reason: SyncHaltedReason): void => {
+    const first = haltedReason !== reason;
+    halted = true; haltedReason = reason; pendingJoinActive = false; clearPendingJoinTimer();
+    poller.stop(); uploader.stop(); compactor.stop(); gc.stop();
+    statusObservable.update({ syncHaltedReason: reason });
+    if (first) { ports.logger.warn('Sync halted', { reason }); noticesEmitter.emit({ kind: reason, message: HALTED_MSG[reason] }); }
+  };
+  const handleMemberRefresh = (res: MemberRefreshResult): void => {
+    for (const inv of res.invalid) if (inv.reason !== 'no-key') addWarning({ id: `invalid-member-log:${inv.hash || inv.reason}`, kind: 'invalid-member-log', message: `Ignored invalid member-log entry (${inv.reason})`, detectedAt: ports.clock.now() });
+    if (isSelfRemoved(res.state)) handleSyncHalted('removed');
+  };
+  const getCurrentEpoch = (): number => {
+    const ep = members.state()?.epoch.n;
+    if (ep && ep > 0) return ep;
+    const ring = members.getKeyRing();
+    return ring ? ring.secrets.reduce((m, s) => (s.epoch > m ? s.epoch : m), 1) : 1;
+  };
+  const r2SyncDeps = () => (r2Mode ? {
+    getKeyRing: () => members.getKeyRing(), getCurrentEpoch, getMemberState: () => members.state(),
+    getAdoptedCutoffs: () => ({ ...cachedAdoptedCutoffs }), refreshKeyRing,
+  } : {});
+
+  async function refreshAdoptedCutoffs(): Promise<Record<string, number>> {
+    const raw = await ports.localStore.get<Record<string, number>>('meta', META_ADOPTED_CUTOFFS_KEY), next: Record<string, number> = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [k, v] of Object.entries(raw)) if (k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) next[k] = v;
+    }
+    return (cachedAdoptedCutoffs = next);
+  }
+  async function refreshKeyRing(): Promise<KeyRing | null> {
+    if (halted || !ports.platform.isOnline()) return members.getKeyRing();
+    try { handleMemberRefresh(await members.refreshMemberLog()); return members.getKeyRing(); }
+    catch (err) {
+      if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return null; }
+      ports.logger.warn('Failed to refresh key ring via member log', { error: errMsg(err) });
+      return members.getKeyRing();
+    }
+  }
+  async function updateLastOwnerSnapshotAt(state: MemberState): Promise<void> {
+    let newest: number | null = null;
+    for (const ownerId of state.owners) {
+      let startAfter: string | undefined;
+      for (;;) {
+        const page = await ports.objectStore.list(`${currentVaultId}/snapshots/manifest/${ownerId}/`, { startAfter });
+        for (const e of page.entries) if (e.lastModified > 0 && (newest === null || e.lastModified > newest)) newest = e.lastModified;
+        const lastKey = page.entries[page.entries.length - 1]?.key;
+        if (!page.truncated || !lastKey || lastKey === startAfter) break;
+        startAfter = lastKey;
+      }
+    }
+    statusObservable.update({ lastOwnerSnapshotAt: newest });
+  }
+  async function refreshOwnerView(): Promise<MergedManifestMap | null> {
+    const state = members.state();
+    if (!r2Mode || halted || verifier.isReadOnly() || !state || !currentVaultId || !ports.platform.isOnline()) return cachedOwnerView;
+    try {
+      cachedOwnerView = await loadMergedManifest({ vaultId: currentVaultId, objectStore: ports.objectStore, verifier, logger: ports.logger, getKeyRing: () => members.getKeyRing(), refreshKeyRing });
+      await updateLastOwnerSnapshotAt(state);
+    } catch (err) {
+      if (isAuthDenied(err)) handleSyncHalted('auth-denied');
+      else ports.logger.warn('Failed to refresh owner view', { error: errMsg(err) });
+    }
+    return cachedOwnerView;
+  }
+  async function refreshLatestGcLog(): Promise<void> {
+    const state = members.state(), ring = members.getKeyRing();
+    if (!r2Mode || halted || !state || !ring || !currentVaultId || !ports.platform.isOnline()) return;
+    try {
+      const latest = await readLatestOwnerGcLog({ vaultId: currentVaultId, objectStore: ports.objectStore, localStore: ports.localStore, memberState: state, keyRing: ring });
+      if (latest) applyGcLog(latest);
+    } catch (err) {
+      if (isAuthDenied(err)) handleSyncHalted('auth-denied');
+      else ports.logger.warn('Failed to read latest gc-log', { error: errMsg(err) });
+    }
+  }
+  async function runCatchUpVault(): Promise<void> {
+    if (!currentVaultId || !ports.platform.isOnline() || halted) return;
+    if (r2Mode) await refreshAdoptedCutoffs();
+    const res = await catchUpVault({
+      vaultId: currentVaultId, myDeviceId: identity.deviceId, vault, objectStore: ports.objectStore,
+      localStore: ports.localStore, verifier, logger: ports.logger, ...r2SyncDeps(),
+    });
+    if (r2Mode) { cachedOwnerView = res.mergedManifest; const state = members.state(); if (state) await updateLastOwnerSnapshotAt(state); }
+  }
+  async function maybeCompactOwner(): Promise<void> {
+    if (halted || pendingJoinActive || (r2Mode && !members.state()?.owners.has(identity.deviceId))) return;
+    try { if ((await compactor.maybeCompact()).compacted && r2Mode) await refreshOwnerView(); }
+    catch (err) { ports.logger.warn('Background compaction failed', { error: errMsg(err) }); }
+  }
+  async function runPostPollMaintenance(): Promise<void> {
+    if (!r2Mode || halted || pendingJoinActive || !ports.platform.isOnline()) return;
+    await refreshAdoptedCutoffs();
+    if (!members.state()?.owners.has(identity.deviceId)) return;
+    await maybeCompactOwner();
+    if (halted || !isForeground || !ports.platform.isOnline()) return;
+    if (cachedOwnerView === null) await refreshOwnerView();
+    if (halted || cachedOwnerView === null) return;
+    try { await gc.runCleanup(); } catch (err) { ports.logger.warn('Owner cleanup failed', { error: errMsg(err) }); }
+  }
+
+  const createMembers = (vId: string, id: DeviceIdentity): MemberService => createMemberService({
+    vaultId: vId, objectStore: ports.objectStore, localStore: ports.localStore, secureStore: ports.secureStore,
+    identity: id, random: ports.random, clock: ports.clock, pluginVersion, loroVersion,
+    bucketAddress: options.bucketAddress, onHeartbeat: () => uploader.uploadHeartbeat(), logger: ports.logger,
+  });
+  const createGc = (vId: string, id: DeviceIdentity): OwnerGarbageCollector => new OwnerGarbageCollector({
+    vaultId: vId, identity: id, objectStore: ports.objectStore, localStore: ports.localStore, platform: ports.platform,
+    clock: ports.clock, logger: ports.logger, quarantine, getMemberState: () => members.state(),
+    getOwnerView: () => cachedOwnerView, getKeyRing: () => members.getKeyRing(),
+    getAdoptedCutoffs: () => ({ ...cachedAdoptedCutoffs }), isMemberLogLoaded: () => memberLogLoaded,
+    isForeground: () => isForeground, random: ports.random, gcGraceDays, gcIntervalDays, storageQuotaGb,
+    pluginVersion, loroVersion, onWarning: addWarning, onSyncHalted: handleSyncHalted, onGcLog: applyGcLog,
+  });
+
+  let members = createMembers(currentVaultId, identity);
+  let r2Mode = members.state() !== null || members.getKeyRing() !== null;
+  const authorResolver = createAuthorResolver(() => members.state());
+
   let noteStore = createNoteStore(identity.mainPeer);
   let diskBridge = createDiskBridge(currentVaultId, identity.deviceId);
   let uploader = createUploader(currentVaultId, identity);
   let poller = createPoller(currentVaultId, identity.deviceId);
   let compactor = createCompactor(currentVaultId, identity);
   let contentFetcher = createContentFetcher(currentVaultId);
+  let gc = createGc(currentVaultId, identity);
+
+  function activateR2Mode(): void {
+    if (r2Mode) return;
+    r2Mode = true; poller.stop(); uploader.stop();
+    uploader = createUploader(currentVaultId, identity); poller = createPoller(currentVaultId, identity.deviceId);
+    compactor = createCompactor(currentVaultId, identity); contentFetcher = createContentFetcher(currentVaultId);
+    if (!isForeground) contentFetcher.onAppBackground();
+    if (keepFullCopy) contentFetcher.setKeepFullCopy(true);
+  }
+  const bindMembersSubscription = (): void => {
+    unsubMembers?.();
+    unsubMembers = members.members$.subscribe((st) => { if (st !== null) { memberLogLoaded = true; activateR2Mode(); } });
+  };
+  const unsubQuarantine = quarantine.quarantine$.subscribe((e) => statusObservable.update({ quarantineCount: e.length }));
+  const unsubStatus = statusObservable.subscribe((st) => {
+    if (st.lastPollAt !== null && st.lastPollAt !== lastHandledPollAt && !inExplicitPoll && r2Mode && started && !halted && !pendingJoinActive) {
+      lastHandledPollAt = st.lastPollAt; void runPostPollMaintenance();
+    }
+  });
 
   function createNoteStore(mainPeer: bigint): NoteStore {
     return new NoteStore({
@@ -332,7 +525,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           return;
         }
         void outbox.append({ docId, bytes, ...(bridgeK !== undefined ? { bridgeK } : {}) }).then(() => {
-          uploader.notifyLocalChange();
+          if (!pendingJoinActive && !halted) uploader.notifyLocalChange();
         });
       },
     });
@@ -350,16 +543,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       editor: ports.editor,
       random: ports.random,
       filter: options.filter,
-      blobReader: async (blobHash: string) => {
-        const cached = contentFetcher?.getCachedBlob(blobHash);
-        if (cached !== null && cached !== undefined) {
-          return cached;
-        }
-        if (!ports.platform.isOnline() || currentVaultId.length === 0) {
-          return null;
-        }
-        return ports.objectStore.get(blobKey(currentVaultId, blobHash));
-      },
+      blobReader: async (blobHash: string) =>
+        currentVaultId.length > 0 ? contentFetcher.fetchBlob(blobHash) : null,
       onStageBlob: async ({ blobHash, blobBytes }) => {
         await outbox.append({
           docId: VAULT_DOC_ID,
@@ -367,7 +552,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           blobHash,
           blobBytes,
         });
-        uploader.notifyLocalChange();
+        if (!pendingJoinActive && !halted) uploader.notifyLocalChange();
       },
       onNotice: (n) =>
         noticesEmitter.emit({
@@ -397,6 +582,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       loroVersion,
       idleDelayMs: settings.idleUploadDelayMs,
       maxDelayMs: settings.maxUploadDelayMs,
+      random: ports.random,
       isReadOnly: () => verifier.isReadOnly(),
       onBeforeOutboxRemove: async () => {
         await persistVaultSnapshot();
@@ -404,6 +590,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         await compactor.recordBatches(1);
       },
       onNotice: (n) => noticesEmitter.emit({ kind: n.kind, message: n.message }),
+      onSyncHalted: handleSyncHalted,
+      ...(r2Mode ? { getMemberHeads: () => members.heads(), getKeyRing: () => members.getKeyRing(), getCurrentEpoch } : {}),
     });
   }
 
@@ -439,13 +627,18 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         remoteChangedEmitter.emit(event);
         contentFetcher.enqueueUnfetched();
         await compactor.recordBatches(1);
-        void compactor.maybeCompact().catch((err) => {
-          ports.logger.warn('Background compaction failed', {
-            error: err instanceof Error ? err.message : String(err),
-          });
-        });
+        void maybeCompactOwner();
       },
       onNotice: (n) => noticesEmitter.emit({ kind: n.kind, message: n.message }),
+      onWarning: addWarning,
+      onClearWarning: clearWarning,
+      onSyncHalted: handleSyncHalted,
+      getGlobalCovered: () => (cachedOwnerView ? computeGlobalCovered(cachedOwnerView) : {}),
+      ...(r2Mode ? {
+        memberService: members, quarantine, uploadHeartbeat: (o) => uploader.uploadHeartbeat(o),
+        onNeedsNewEpoch: () => members.reepochIfNeeded(),
+        onSnapshotCatchUpNeeded: async () => { await runCatchUpVault(); await persistVaultSnapshot(); await reconcileView(true); },
+      } : {}),
     });
   }
 
@@ -465,6 +658,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       getFetchedDocs: () => fetchedDocs,
       pluginVersion,
       loroVersion,
+      random: ports.random,
+      ...r2SyncDeps(),
     });
   }
 
@@ -500,6 +695,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           message: n.message,
         });
       },
+      random: ports.random,
+      ...r2SyncDeps(),
     });
   }
 
@@ -513,7 +710,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         return;
       }
       void outbox.append({ docId: VAULT_DOC_ID, bytes }).then(() => {
-        uploader.notifyLocalChange();
+        if (!pendingJoinActive && !halted) uploader.notifyLocalChange();
       });
     });
   }
@@ -595,7 +792,60 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     return view.entries.get(path)?.docId;
   }
 
+  async function runPollerPollNow(fromForeground = false): Promise<PollResult> {
+    inExplicitPoll = true;
+    let res: PollResult;
+    try { res = fromForeground ? await poller.onAppForeground() : await poller.pollNow(); }
+    finally { inExplicitPoll = false; lastHandledPollAt = statusObservable.get().lastPollAt; }
+    if (!res.hadError && r2Mode && !halted && !pendingJoinActive) await runPostPollMaintenance();
+    return res;
+  }
+  async function startActiveSyncLoop(): Promise<void> {
+    if (!currentVaultId || halted) return;
+    await uploader.start();
+    if (halted) return;
+    poller.start();
+    await runPollerPollNow(false);
+    if (!halted && keepFullCopy) contentFetcher.setKeepFullCopy(true);
+  }
+  const schedulePendingJoinCheck = (): void => {
+    if (!started || !pendingJoinActive || !isForeground || halted) return;
+    clearPendingJoinTimer();
+    pendingJoinTimer = ports.clock.setTimeout(() => { pendingJoinTimer = null; void runPendingJoinCheck(); }, PENDING_JOIN_POLL_INTERVAL_MS);
+  };
+  function runPendingJoinCheck(): Promise<void> {
+    if (pendingJoinInFlight) return pendingJoinInFlight;
+    const expire = () => { pendingJoinActive = false; clearPendingJoinTimer(); noticesEmitter.emit({ kind: 'info', message: 'Invite expired — ask an owner for a new code' }); };
+    const run = (async () => {
+      if (!started || !pendingJoinActive || halted) return;
+      const pending = await members.pendingJoinStatus();
+      if (!pending) { pendingJoinActive = false; clearPendingJoinTimer(); return; }
+      if (!ports.platform.isOnline()) { if (ports.clock.now() >= pending.expiresAt) expire(); else schedulePendingJoinCheck(); return; }
+      try {
+        const status = await members.checkGrantOnce();
+        if (status === 'approved') {
+          pendingJoinActive = false; clearPendingJoinTimer(); activateR2Mode();
+          if (isSelfRemoved(members.state())) { handleSyncHalted('removed'); return; }
+          try { await runCatchUpVault(); } catch (err) {
+            if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return; }
+            ports.logger.warn('Post-approval catch-up failed; continuing with poll', { error: errMsg(err) });
+          }
+          await loadFetchedDocsFromBases(); await persistVaultSnapshot(); await reconcileView(false);
+          await refreshLatestGcLog(); await startActiveSyncLoop();
+          return;
+        }
+        if (status === 'expired') { expire(); return; }
+      } catch (err) {
+        if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return; }
+        ports.logger.warn('Pending join grant check failed', { error: errMsg(err) });
+      }
+      schedulePendingJoinCheck();
+    })().finally(() => { if (pendingJoinInFlight === run) pendingJoinInFlight = null; });
+    return (pendingJoinInFlight = run);
+  }
+
   bindVaultLocalUpdates();
+  bindMembersSubscription();
 
   const core: SyncCore = {
     get deviceId(): string {
@@ -625,11 +875,16 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     get contentFetcher(): ContentFetcher {
       return contentFetcher;
     },
+    get members(): MemberService {
+      return members;
+    },
     logBuffer,
     status$: statusObservable,
     notices$: noticesEmitter,
     remoteChanged$: remoteChangedEmitter,
     queue$: queueStore,
+    quarantine$: quarantine.quarantine$,
+    warnings$: warningsStore,
 
     async start(): Promise<void> {
       if (started) {
@@ -639,23 +894,37 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
 
       await logBuffer.load(ports.localStore);
       logBuffer.startFlush(ports.localStore);
+      await quarantine.load();
+
+      const pendingJoin = currentVaultId.length > 0 ? await members.pendingJoinStatus() : null;
+      let selfRemoved = false;
+      if (pendingJoin !== null) {
+        activateR2Mode(); pendingJoinActive = true;
+      } else if (currentVaultId.length > 0) {
+        let st = members.state() ?? (await members.load());
+        const pinned = await ports.localStore.get<string>('meta', META_GENESIS_HASH_KEY);
+        if (st !== null || members.getKeyRing() !== null || (typeof pinned === 'string' && pinned.length > 0)) {
+          activateR2Mode(); await refreshAdoptedCutoffs();
+          if (st === null && ports.platform.isOnline()) {
+            try { const res = await members.refreshMemberLog(); handleMemberRefresh(res); st = res.state; }
+            catch (err) {
+              if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return; }
+              ports.logger.warn('Initial member log refresh failed', { error: errMsg(err) });
+            }
+          }
+          selfRemoved = isSelfRemoved(st);
+        }
+      }
 
       const savedVault = await ports.localStore.get<Uint8Array>('meta', VAULT_SNAPSHOT_META_KEY);
       if (savedVault && savedVault.length > 0) {
         vault.import(savedVault);
-      } else if (currentVaultId.length > 0 && ports.platform.isOnline()) {
+      } else if (!pendingJoinActive && !selfRemoved && !halted && currentVaultId.length > 0 && ports.platform.isOnline()) {
         // Fresh device or cleared IndexedDB: catch up vault doc from merged manifest + tail
         try {
-          await catchUpVault({
-            vaultId: currentVaultId,
-            myDeviceId: identity.deviceId,
-            vault,
-            objectStore: ports.objectStore,
-            localStore: ports.localStore,
-            verifier,
-            logger: ports.logger,
-          });
+          await runCatchUpVault();
         } catch (err) {
+          if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return; }
           ports.logger.warn('Initial catch-up failed; continuing with regular poll', {
             error: err instanceof Error ? err.message : String(err),
           });
@@ -680,13 +949,14 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       // Compute initial view (no transition notices on initial load)
       await reconcileView(false);
 
-      if (currentVaultId.length > 0) {
-        await uploader.start();
-        poller.start();
-        await poller.pollNow();
-        if (keepFullCopy) {
-          contentFetcher.setKeepFullCopy(true);
+      if (selfRemoved) { handleSyncHalted('removed'); return; }
+      if (pendingJoinActive) { if (isForeground) await runPendingJoinCheck(); return; }
+      if (currentVaultId.length > 0 && !halted) {
+        if (r2Mode && ports.platform.isOnline()) {
+          if (cachedOwnerView === null) await refreshOwnerView();
+          await refreshLatestGcLog();
         }
+        await startActiveSyncLoop();
       }
     },
 
@@ -695,12 +965,15 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         return;
       }
       started = false;
+      pendingJoinActive = false; clearPendingJoinTimer();
       poller.stop();
       uploader.stop();
+      compactor.stop(); gc.stop();
       if (unsubVaultUpdates) {
         unsubVaultUpdates();
         unsubVaultUpdates = null;
       }
+      unsubMembers?.(); unsubMembers = null; unsubQuarantine(); unsubStatus();
       await outbox.drain();
       await persistVaultSnapshot();
       await noteStore.close();
@@ -734,12 +1007,17 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         await noteStore.close();
         vault = new VaultModel(identity.mainPeer);
         bindVaultLocalUpdates();
+        members = createMembers(currentVaultId, identity);
+        r2Mode = members.state() !== null || members.getKeyRing() !== null;
+        cachedOwnerView = null; lastGcLog = null; memberLogLoaded = false;
         noteStore = createNoteStore(identity.mainPeer);
         diskBridge = createDiskBridge(currentVaultId, identity.deviceId);
         uploader = createUploader(currentVaultId, identity);
         poller = createPoller(currentVaultId, identity.deviceId);
         compactor = createCompactor(currentVaultId, identity);
         contentFetcher = createContentFetcher(currentVaultId);
+        gc = createGc(currentVaultId, identity);
+        bindMembersSubscription();
       }
 
       await diskBridge.startupScan();
@@ -782,42 +1060,53 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     },
 
     async onAppBackground(): Promise<void> {
+      isForeground = false; clearPendingJoinTimer();
       contentFetcher.onAppBackground();
       poller.onAppBackground();
-      await uploader.onAppBackground();
+      if (!pendingJoinActive && !halted) {
+        await uploader.onAppBackground();
+      }
       await persistVaultSnapshot();
       await noteStore.flush();
       await logBuffer.flush(ports.localStore);
     },
 
     async onAppForeground(): Promise<void> {
+      isForeground = true;
+      if (halted) return;
+      if (pendingJoinActive) { await runPendingJoinCheck(); return; }
       contentFetcher.onAppForeground();
       if (currentVaultId.length === 0) {
         return;
       }
-      await poller.onAppForeground();
+      await runPollerPollNow(true);
+      if (halted) return;
       if ((await outbox.count()) > 0) {
         await uploader.flushNow();
       }
-      void compactor.maybeCompact().catch((err) => {
-        ports.logger.warn('Foreground compaction check failed', {
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
+      if (!r2Mode) void maybeCompactOwner();
+      else if (!members.state()?.owners.has(identity.deviceId)) await refreshLatestGcLog();
     },
 
     async flushNow(): Promise<UploadResult> {
       await outbox.drain();
       await persistVaultSnapshot();
       await noteStore.flush();
+      if (halted || pendingJoinActive) return { uploaded: false, entryCount: 0, blobCount: 0 };
       return uploader.flushNow();
     },
 
     async pollNow(): Promise<PollResult> {
-      return poller.pollNow();
+      if (halted || pendingJoinActive) {
+        return { batchesImported: 0, vaultChanged: false, changedDocIds: [], discoveredDevices: [], hadError: false };
+      }
+      return runPollerPollNow(false);
     },
 
     async compactNow(): Promise<CompactionResult> {
+      if (halted || pendingJoinActive) {
+        return { compacted: false, reason: halted ? 'halted' : 'pending-join', compactedDocIds: [] };
+      }
       if (currentVaultId.length === 0) {
         return {
           compacted: false,
@@ -867,7 +1156,28 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           };
         }
       }
-      return compactor.compact({ force: true });
+      if (r2Mode) await refreshAdoptedCutoffs();
+      const res = await compactor.compact({ force: true });
+      if (res.compacted && r2Mode) await refreshOwnerView();
+      return res;
+    },
+
+    async retryQuarantine(): Promise<void> {
+      if (!r2Mode || halted || pendingJoinActive || !currentVaultId || !ports.platform.isOnline()) return;
+      try {
+        handleMemberRefresh(await members.refreshMemberLog());
+        if (halted) return;
+        await poller.recheckQuarantine();
+        if (!halted) await poller.retryMissing();
+        await refreshAdoptedCutoffs();
+      } catch (err) {
+        if (isAuthDenied(err)) { handleSyncHalted('auth-denied'); return; }
+        throw err;
+      }
+    },
+
+    resolveAuthor(peer: bigint): HistoryAuthor {
+      return authorResolver(peer);
     },
 
     async onDiskChange(path: string): Promise<void> {
@@ -891,6 +1201,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       if (!docId) {
         return;
       }
+      if (r2Mode) await refreshAdoptedCutoffs();
       await contentFetcher.fetch(docId);
     },
 
@@ -1017,6 +1328,13 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     async exportDiagnostics(redact = true): Promise<string> {
       const currentStatus = statusObservable.get();
       const outboxCount = await outbox.count();
+      const st = members.state();
+      const quarantineReasonCounts: Record<string, number> = {};
+      for (const e of quarantine.list()) quarantineReasonCounts[e.reason] = (quarantineReasonCounts[e.reason] ?? 0) + 1;
+      const ignoredManifests = Array.from(warningsMap.values())
+        .filter((w) => w.kind === 'ignored-manifest')
+        .map((w) => ({ id: w.id, ...(w.key ? { key: w.key } : {}), detectedAt: w.detectedAt }));
+      const gcEntry = lastGcLog ?? (await ports.localStore.get<VerifiedGcLogEntry>('meta', META_LAST_GC_LOG_KEY)) ?? null;
       return logBuffer.export(redact, {
         deviceId: identity.deviceId,
         vaultId: currentVaultId,
@@ -1029,6 +1347,23 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         lastPollAt: currentStatus.lastPollAt,
         lastError: currentStatus.lastError,
         readOnlyReason: currentStatus.readOnlyReason ?? null,
+        syncHaltedReason: currentStatus.syncHaltedReason ?? null,
+        quarantineCount: currentStatus.quarantineCount ?? 0,
+        lastOwnerSnapshotAt: currentStatus.lastOwnerSnapshotAt ?? null,
+        storage: currentStatus.storage ?? null,
+        memberCounts: st ? {
+          persons: st.persons.size, knownDevices: st.knownDevices.size, activeDevices: st.activeDevices.size,
+          owners: st.owners.size, removedDevices: Object.keys(st.removed).length, epoch: st.epoch.n,
+          hasRecoveryKey: st.recoveryPublicKey !== undefined,
+        } : null,
+        quarantineReasonCounts,
+        ignoredManifests,
+        lastCleanup: gcEntry ? {
+          key: gcEntry.key, ownerDeviceId: gcEntry.ownerDeviceId, at: gcEntry.at,
+          deletedCountsByPrefix: { ...gcEntry.payload.deletedCountsByPrefix },
+          deletedBytes: gcEntry.payload.deletedBytes, usage: { ...gcEntry.payload.usage },
+          ...(gcEntry.payload.usageTruncated ? { usageTruncated: true } : {}),
+        } : null,
       });
     },
 
