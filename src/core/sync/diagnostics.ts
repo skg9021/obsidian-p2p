@@ -24,6 +24,41 @@ export interface ExportedDiagnostics {
   entries: LogEntry[];
 }
 
+export type SyncWarningKind =
+  | 'missing-member-log'
+  | 'invalid-member-log'
+  | 'missing-update'
+  | 'overwritten-update'
+  | 'ignored-manifest'
+  | 'divergence'
+  | 'storage-quota';
+
+export interface SyncWarning {
+  id: string;
+  kind: SyncWarningKind;
+  message: string;
+  helpPath?: string;
+  key?: string;
+  detectedAt: number;
+}
+
+export type QuarantineDisplayReason =
+  | 'unknown-device'
+  | 'removed'
+  | 'foreign-peer'
+  | 'bad-signature'
+  | 'no-key';
+
+export interface QuarantineDisplayEntry {
+  key: string;
+  deviceId: string;
+  seq: number;
+  reason: QuarantineDisplayReason;
+  firstSeenAt: number;
+}
+
+export type SyncHaltedReason = 'removed' | 'auth-denied';
+
 export interface BackupStatus {
   lastConfirmedUploadAt: number | null;
   pending: number;
@@ -31,6 +66,7 @@ export interface BackupStatus {
   lastPollAt: number | null;
   lastError: string | null;
   readOnlyReason?: string;
+  syncHaltedReason?: SyncHaltedReason;
 }
 
 export type BackupStatusListener = (status: BackupStatus) => void;
@@ -321,6 +357,9 @@ export class BackupStatusObservable {
     this.status = { ...this.status, ...patch };
     if (patch.readOnlyReason === undefined && 'readOnlyReason' in patch) {
       delete this.status.readOnlyReason;
+    }
+    if (patch.syncHaltedReason === undefined && 'syncHaltedReason' in patch) {
+      delete this.status.syncHaltedReason;
     }
     this.emit();
   }
