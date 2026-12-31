@@ -1,7 +1,8 @@
-import { App, ButtonComponent, Modal, Notice, Setting } from 'obsidian';
+import { App, ButtonComponent, Modal, Notice, Setting, type TextComponent } from 'obsidian';
+import { type BucketCredential, parseRecoveryCode } from '../../core/members/crypto';
 import type { MemberRole } from '../../core/members/log';
-import type { CreateInviteOptions, CreateInviteResult } from '../../core/members/service';
-import { ShowInviteQrModal } from '../link-modals';
+import { type BucketAddress, type CreateInviteOptions, type CreateInviteResult, decodeQrPayload, type RelinkQrPayload } from '../../core/members/service';
+import { ScanLinkQrModal, ShowInviteQrModal } from '../link-modals';
 
 export type RecoveryCodeOutcome = 'confirmed' | 'skipped' | 'cancelled';
 
@@ -190,6 +191,234 @@ export class ApprovalModal extends Modal {
     new Setting(contentEl)
       .addButton((btn) => { rejectBtn = btn; btn.setButtonText('Reject').setWarning().onClick(() => void run(this.opts.onReject, 'reject request')); })
       .addButton((btn) => { approveBtn = btn; btn.setButtonText('Approve').setCta().onClick(() => void run(this.opts.onApprove, 'approve request')); });
+  }
+  onClose(): void { this.contentEl.empty(); }
+}
+
+export type RemoveModalTargetKind = 'person' | 'device';
+export interface RemoveModalOptions {
+  targetKind: RemoveModalTargetKind;
+  targetName: string;
+  deviceName?: string;
+  remainingDeviceCount: number;
+  isLastOwner?: boolean;
+  hasRecoveryKey?: boolean;
+  onConfirm: () => Promise<number | void> | number | void;
+}
+export interface RecoveryModalInput {
+  recoveryCode: string; displayName: string; relinkQr?: string;
+  s3Endpoint?: string; s3Region?: string; s3BucketName?: string;
+  accessKeyId?: string; secretAccessKey?: string; vaultId?: string; genesisHash?: string;
+}
+export interface RecoverOwnerInput {
+  code: string; displayName: string; address: BucketAddress; credential: BucketCredential; vaultId: string; genesisHash: string;
+}
+export type ValidateRecoveryModalResult = { ok: true; value: RecoverOwnerInput } | { ok: false; error: string };
+export interface RecoverOwnerModalOptions {
+  initial?: Partial<RecoveryModalInput>;
+  onRecover: (input: RecoverOwnerInput) => Promise<void> | void;
+}
+
+const GENESIS_HASH_RE = /^[0-9a-f]{64}$/;
+type BucketFieldKey = 's3Endpoint' | 's3Region' | 's3BucketName' | 'accessKeyId' | 'secretAccessKey' | 'vaultId' | 'genesisHash';
+const RECOVERY_BUCKET_FIELDS: ReadonlyArray<[BucketFieldKey, string, string, boolean?]> = [
+  ['s3Endpoint', 'S3 endpoint', 'https://s3.us-west-004.backblazeb2.com'],
+  ['s3Region', 'Region', 'us-west-004'],
+  ['s3BucketName', 'Bucket name', 'my-obsidian-vault'],
+  ['accessKeyId', 'Access key ID', 'Access key ID'],
+  ['secretAccessKey', 'Secret access key', 'Secret access key', true],
+  ['vaultId', 'Vault ID', 'Vault ID from vault.json'],
+  ['genesisHash', 'Genesis hash', '64-character SHA-256 hex from vault.json'],
+];
+
+/** Formats the post-removal notice shown after rotating the vault key (Item 26). */
+export function formatRemovalSuccessMessage(name: string, remainingDeviceCount: number): string {
+  const label = name.trim() || 'Member';
+  const count = Number.isFinite(remainingDeviceCount) ? Math.max(0, Math.floor(remainingDeviceCount)) : 0;
+  return `${label} was removed. The vault key was rotated for the remaining ${count} ${count === 1 ? 'device' : 'devices'}.`;
+}
+
+/** Confirms removing a person or single device, blocks last-owner removal without a recovery key, and notifies on completion. */
+export class RemoveModal extends Modal {
+  private submitting = false;
+  constructor(app: App, private readonly opts: RemoveModalOptions) { super(app); }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    const personName = this.opts.targetName.trim() || 'this member';
+    const deviceName = this.opts.deviceName?.trim() ?? '';
+    const isDevice = this.opts.targetKind === 'device';
+    const removedLabel = isDevice ? (deviceName || personName) : personName;
+    const remaining = Number.isFinite(this.opts.remainingDeviceCount) ? Math.max(0, Math.floor(this.opts.remainingDeviceCount)) : 0;
+    const blocked = Boolean(this.opts.isLastOwner) && !this.opts.hasRecoveryKey;
+
+    contentEl.empty();
+    contentEl.createEl('h2', { text: blocked ? `Cannot remove ${removedLabel}` : `Remove ${removedLabel}`, cls: 'p2p-modal-title' });
+    if (blocked) {
+      const warn = contentEl.createEl('p', {
+        text: 'Cannot remove the last owner device without a recovery key. Add another owner device first so this encrypted vault remains accessible.',
+        cls: 'p2p-modal-warning mod-warning',
+      });
+      Object.assign(warn.style, { fontWeight: '600', color: 'var(--text-warning, var(--text-error))' });
+    } else {
+      const detail = isDevice
+        ? (deviceName && this.opts.targetName.trim() && deviceName !== this.opts.targetName.trim()
+          ? `Remove device "${deviceName}" (${personName}) from this vault? Other devices belonging to ${personName} will keep syncing.`
+          : `Remove device "${removedLabel}" from this vault? Other devices belonging to this person will keep syncing.`)
+        : `Remove ${personName} and all of their devices from this vault?`;
+      contentEl.createEl('p', { text: detail, cls: 'p2p-modal-desc' });
+      const rotationWarn = contentEl.createEl('p', {
+        text: `The vault key will rotate for the remaining ${remaining} ${remaining === 1 ? 'device' : 'devices'}. Removed devices will not decrypt future changes, and their later edits will be held back.`,
+        cls: 'p2p-modal-warning mod-warning',
+      });
+      rotationWarn.style.color = 'var(--text-warning, var(--text-error))';
+      if (this.opts.isLastOwner && this.opts.hasRecoveryKey) {
+        contentEl.createEl('p', { text: 'This removes the last active owner device. You will need your recovery key to recover owner access later.', cls: 'p2p-modal-desc' });
+      }
+    }
+
+    let cancelBtn: ButtonComponent | null = null, removeBtn: ButtonComponent | null = null;
+    new Setting(contentEl)
+      .addButton((btn) => { cancelBtn = btn; btn.setButtonText(blocked ? 'Close' : 'Cancel').onClick(() => this.close()); })
+      .addButton((btn) => {
+        removeBtn = btn;
+        btn.setButtonText('Remove').setWarning().setDisabled(blocked).onClick(async () => {
+          if (blocked || this.submitting) return;
+          this.submitting = true; cancelBtn?.setDisabled(true); removeBtn?.setDisabled(true);
+          try {
+            const updated = await this.opts.onConfirm();
+            this.close();
+            new Notice(formatRemovalSuccessMessage(removedLabel, typeof updated === 'number' ? updated : remaining));
+          } catch (err) {
+            this.submitting = false; cancelBtn?.setDisabled(false); removeBtn?.setDisabled(false);
+            new Notice(`Failed to remove ${removedLabel}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        });
+      });
+  }
+  onClose(): void { this.contentEl.empty(); }
+}
+
+/** Validates recovery code, display name, and bucket details (from Re-link QR or manual inputs). */
+export function validateRecoveryModalInput(input: RecoveryModalInput): ValidateRecoveryModalResult {
+  const rawCode = (input.recoveryCode ?? '').trim();
+  if (!rawCode) return { ok: false, error: 'Recovery code is required.' };
+  if (!parseRecoveryCode(rawCode)) return { ok: false, error: 'Invalid recovery code. Enter all 14 groups of 4 characters and verify the checksum.' };
+  const compact = rawCode.replace(/[-\s]+/g, '').toUpperCase();
+  const groups: string[] = [];
+  for (let i = 0; i < compact.length; i += GROUP_LEN) groups.push(compact.slice(i, i + GROUP_LEN));
+  const displayName = (input.displayName ?? '').trim();
+  if (!displayName) return { ok: false, error: 'Display name is required.' };
+
+  const vals: Record<BucketFieldKey, string> = {
+    s3Endpoint: (input.s3Endpoint ?? '').trim(), s3Region: (input.s3Region ?? '').trim(), s3BucketName: (input.s3BucketName ?? '').trim(),
+    accessKeyId: (input.accessKeyId ?? '').trim(), secretAccessKey: (input.secretAccessKey ?? '').trim(),
+    vaultId: (input.vaultId ?? '').trim(), genesisHash: (input.genesisHash ?? '').trim(),
+  };
+  const relinkRaw = (input.relinkQr ?? '').trim();
+  if (relinkRaw) {
+    let decoded: ReturnType<typeof decodeQrPayload>;
+    try { decoded = decodeQrPayload(relinkRaw); }
+    catch (err) { return { ok: false, error: err instanceof Error ? err.message : 'Invalid re-link QR code.' }; }
+    if (decoded.type !== 'relink') return { ok: false, error: 'Expected a re-link QR code, not an invite code.' };
+    for (const [k] of RECOVERY_BUCKET_FIELDS) vals[k] = vals[k] || decoded[k];
+  }
+
+  for (const [k, label] of RECOVERY_BUCKET_FIELDS) if (!vals[k]) return { ok: false, error: `${label} is required.` };
+  const genesisHash = vals.genesisHash.toLowerCase();
+  if (!GENESIS_HASH_RE.test(genesisHash)) return { ok: false, error: 'Genesis hash must be a 64-character SHA-256 hex string.' };
+  return {
+    ok: true,
+    value: {
+      code: groups.join('-'), displayName,
+      address: { endpoint: vals.s3Endpoint, region: vals.s3Region, bucket: vals.s3BucketName },
+      credential: { accessKeyId: vals.accessKeyId, secretAccessKey: vals.secretAccessKey },
+      vaultId: vals.vaultId, genesisHash,
+    },
+  };
+}
+
+/** Collects the 14-group recovery code, display name, and Re-link QR or manual bucket details (§11, Item 26). */
+export class RecoverOwnerModal extends Modal {
+  private submitting = false;
+  constructor(app: App, private readonly opts: RecoverOwnerModalOptions) { super(app); }
+
+  onOpen(): void {
+    const { contentEl } = this, init = this.opts.initial;
+    const draft: RecoveryModalInput = {
+      recoveryCode: init?.recoveryCode ?? '', displayName: init?.displayName ?? '',
+      s3Endpoint: init?.s3Endpoint ?? '', s3Region: init?.s3Region ?? '', s3BucketName: init?.s3BucketName ?? '',
+      accessKeyId: init?.accessKeyId ?? '', secretAccessKey: init?.secretAccessKey ?? '',
+      vaultId: init?.vaultId ?? '', genesisHash: init?.genesisHash ?? '',
+    };
+    let relinkRaw = init?.relinkQr ?? '', unappliedRelinkQr = relinkRaw;
+    const inputs: Partial<Record<BucketFieldKey, TextComponent>> = {};
+
+    contentEl.empty();
+    contentEl.createEl('h2', { text: 'Recover owner access', cls: 'p2p-modal-title' });
+    contentEl.createEl('p', { text: 'Enter your 14-group recovery code and either apply a re-link QR code from an active member or enter bucket details manually.', cls: 'p2p-modal-desc' });
+    const statusEl = contentEl.createEl('p', { cls: 'p2p-recovery-status' });
+    Object.assign(statusEl.style, { fontSize: 'var(--font-ui-small)', color: 'var(--text-warning)' });
+
+    const setStatus = (msg: string, isError: boolean): void => {
+      statusEl.style.color = isError ? 'var(--text-warning, var(--text-error))' : 'var(--text-success, var(--text-muted))';
+      statusEl.setText(msg);
+    };
+    const applyRelinkPayload = (payload: RelinkQrPayload): void => {
+      for (const [k] of RECOVERY_BUCKET_FIELDS) { draft[k] = payload[k]; inputs[k]?.setValue(payload[k]); }
+      unappliedRelinkQr = '';
+      setStatus('Bucket details populated from re-link code.', false);
+    };
+    const applyRelinkRaw = (raw: string): void => {
+      const trimmed = raw.trim();
+      if (!trimmed) { const msg = 'Paste a re-link code first.'; setStatus(msg, true); new Notice(msg); return; }
+      try {
+        const decoded = decodeQrPayload(trimmed);
+        if (decoded.type !== 'relink') throw new Error('Expected a re-link QR code, not an invite code.');
+        applyRelinkPayload(decoded);
+      } catch (err) { const msg = err instanceof Error ? err.message : String(err); setStatus(msg, true); new Notice(msg); }
+    };
+
+    new Setting(contentEl).setName('Recovery code').setDesc('14 groups of 4 characters (case-insensitive).')
+      .addText((t) => t.setPlaceholder('XXXX-XXXX-XXXX-...').setValue(draft.recoveryCode).onChange((v) => { draft.recoveryCode = v; }));
+    new Setting(contentEl).setName('Display name').setDesc('Your name shown in edit history for the recovered owner account.')
+      .addText((t) => t.setPlaceholder('e.g. Alice').setValue(draft.displayName).onChange((v) => { draft.displayName = v; }));
+    new Setting(contentEl).setName('Re-link code (optional)').setDesc('Paste or scan a re-link QR code from an active member to autofill bucket details.')
+      .addText((t) => t.setPlaceholder('Paste re-link code...').setValue(relinkRaw).onChange((v) => { relinkRaw = v; unappliedRelinkQr = v; }))
+      .addButton((btn) => btn.setButtonText('Apply code').onClick(() => applyRelinkRaw(relinkRaw)))
+      .addButton((btn) => btn.setButtonText('Scan QR').onClick(() => {
+        new ScanLinkQrModal(this.app, {
+          onInvite: () => { const msg = 'Expected a re-link QR code, not an invite code.'; setStatus(msg, true); new Notice(msg); },
+          onRelink: (payload) => applyRelinkPayload(payload),
+        }).open();
+      }));
+
+    for (const [key, label, placeholder, isPassword] of RECOVERY_BUCKET_FIELDS) {
+      new Setting(contentEl).setName(label).addText((t) => {
+        inputs[key] = t;
+        if (isPassword) t.inputEl.type = 'password';
+        t.setPlaceholder(placeholder).setValue(draft[key] ?? '').onChange((v) => { draft[key] = v; });
+      });
+    }
+
+    let cancelBtn: ButtonComponent | null = null, submitBtn: ButtonComponent | null = null;
+    new Setting(contentEl)
+      .addButton((btn) => { cancelBtn = btn; btn.setButtonText('Cancel').onClick(() => this.close()); })
+      .addButton((btn) => {
+        submitBtn = btn;
+        btn.setButtonText('Recover owner access').setCta().onClick(async () => {
+          if (this.submitting) return;
+          const validated = validateRecoveryModalInput({ ...draft, ...(unappliedRelinkQr.trim() ? { relinkQr: unappliedRelinkQr } : {}) });
+          if ('error' in validated) { setStatus(validated.error, true); new Notice(validated.error); return; }
+          this.submitting = true; cancelBtn?.setDisabled(true); submitBtn?.setDisabled(true); setStatus('', false);
+          try { await this.opts.onRecover(validated.value); this.close(); }
+          catch (err) {
+            this.submitting = false; cancelBtn?.setDisabled(false); submitBtn?.setDisabled(false);
+            const msg = err instanceof Error ? err.message : String(err);
+            setStatus(msg, true); new Notice(`Failed to recover owner access: ${msg}`);
+          }
+        });
+      });
   }
   onClose(): void { this.contentEl.empty(); }
 }
