@@ -1,11 +1,17 @@
+import { LoroDoc } from 'loro-crdt';
 import { OpenBlobResult, openBlob } from '../members/crypto';
 import { NoteStore } from '../model/note-store';
 import { computeView } from '../model/tree-view';
 import { VaultModel } from '../model/vault-model';
-import { LocalStore, Logger, ObjectStore, PlatformEnv } from '../ports';
-import { R2SyncOptions, createKeyRingReadSession, loadMergedManifest, verifyAndOpenBatch } from './compactor';
+import { Clock, LocalStore, Logger, ObjectStore, PlatformEnv } from '../ports';
+import {
+  ManifestDocEntry, R2SyncOptions, createKeyRingReadSession, emitIgnoredManifestWarning,
+  loadMergedManifest, textSha256Hex, verifyAndOpenBatch, versionVectorToRecord, vvEqual,
+} from './compactor';
+import type { SyncWarning } from './diagnostics';
 import {
   DecodedEnvelope,
+  VAULT_DOC_ID,
   blobKey,
   decodeEnvelope,
   parseSeq,
@@ -26,12 +32,35 @@ import {
   extractSegmentAfterPrefix,
   listAllKeys,
   listAllPrefixes,
+  sha256Hex,
 } from './store-utils';
 import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
 
 export const OFFLINE_FETCH_NOTICE = 'Connect to fetch.';
 export const FULL_COPY_CONCURRENCY = 2;
 const CONTIGUOUS_ACCEPTED_SEQ_META_KEY = 'contiguousAcceptedSeq';
+
+export type OwnerViewEntries = ReadonlyMap<string, readonly ManifestDocEntry[] | { readonly entries: readonly ManifestDocEntry[] }>;
+export interface CheckDivergenceOptions {
+  docId: string; doc: LoroDoc; ownerView: OwnerViewEntries | null | undefined;
+  vault?: VaultModel; logger?: Logger; onWarning?: (warning: SyncWarning) => void; now?: number;
+}
+export function checkDivergence(opts: CheckDivergenceOptions): SyncWarning | null {
+  if (opts.docId === VAULT_DOC_ID || !opts.ownerView) return null;
+  const raw = opts.ownerView.get(opts.docId);
+  const entries: readonly ManifestDocEntry[] = !raw ? [] : Array.isArray(raw) ? raw : (raw as { readonly entries: readonly ManifestDocEntry[] }).entries;
+  const localVv = entries.length > 0 ? versionVectorToRecord(opts.doc.version()) : null;
+  const matching = localVv ? entries.filter((e) => typeof e.textHash === 'string' && e.textHash.length > 0 && vvEqual(localVv, e.vv)) : [];
+  if (matching.length === 0) return null;
+  const localTextHash = textSha256Hex(opts.doc.getText('text').toString());
+  const mismatch = matching.find((e) => e.textHash !== localTextHash);
+  if (!mismatch) return null;
+  const name = opts.vault?.getTreeNodes().find((n) => n.kind === 'file' && n.docId === opts.docId && n.name.length > 0)?.name ?? opts.docId;
+  const warning: SyncWarning = { id: `divergence:${opts.docId}`, kind: 'divergence', message: `This device's copy of \`${name}\` differs from the owner snapshot`, detectedAt: opts.now ?? Date.now() };
+  opts.logger?.warn('Note text diverged from owner snapshot', { docId: opts.docId, name, localTextHash, expectedTextHash: mismatch.textHash, snapshot: mismatch.snapshot });
+  opts.onWarning?.(warning);
+  return warning;
+}
 
 export interface DownloadQueueState {
   active: number;
@@ -68,6 +97,7 @@ export interface ContentFetcherOptions extends R2SyncOptions {
   onViewInvalidated: () => Promise<void>;
   onQueueChange?: (state: DownloadQueueState) => void;
   onNotice?: (notice: ContentFetcherNotice) => void;
+  clock?: Clock;
   concurrency?: number;
 }
 
@@ -91,6 +121,7 @@ export class ContentFetcher {
   private readonly onViewInvalidated: () => Promise<void>;
   private readonly onQueueChange?: (state: DownloadQueueState) => void;
   private readonly onNotice?: (notice: ContentFetcherNotice) => void;
+  private readonly clock?: Clock;
   private readonly concurrency: number;
   private readonly r2: R2SyncOptions;
 
@@ -122,6 +153,7 @@ export class ContentFetcher {
     this.onViewInvalidated = opts.onViewInvalidated;
     this.onQueueChange = opts.onQueueChange;
     this.onNotice = opts.onNotice;
+    this.clock = opts.clock;
     this.concurrency = Math.max(1, opts.concurrency ?? FULL_COPY_CONCURRENCY);
     this.r2 = opts;
   }
@@ -254,6 +286,8 @@ export class ContentFetcher {
 
       // Markdown note fetch:
       // 1. Load merged manifest to locate snapshot(s) and `covered` vector
+      const memberState = this.r2.getMemberState?.() ?? null, adoptedCutoffs = this.r2.getAdoptedCutoffs?.() ?? {};
+      const allowedSigners = memberState ? memberState.owners : undefined;
       const ringSession = this.r2.getKeyRing ? createKeyRingReadSession(this.r2.getKeyRing, this.r2.refreshKeyRing) : null;
       const merged = await loadMergedManifest({
         vaultId: this.vaultId,
@@ -261,7 +295,9 @@ export class ContentFetcher {
         verifier: this.verifier,
         logger: this.logger,
         ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
+        ...(allowedSigners ? { allowedSigners, onIgnoredManifest: (d) => emitIgnoredManifestWarning(d, memberState, this.r2.onWarning, this.clock?.now() ?? Date.now()) } : {}),
       });
+      this.r2.onOwnerViewUpdated?.(merged, merged.lastOwnerSnapshotAt);
       if (this.verifier.isReadOnly()) {
         return false;
       }
@@ -276,14 +312,17 @@ export class ContentFetcher {
           const wire = await this.objectStore.get(snapKey);
           if (wire === null) {
             this.logger.warn('Note snapshot referenced by manifest missing', { docId, snapKey });
+            if (memberState !== null) return false;
             continue;
           }
+          if (allowedSigners && sha256Hex(wire) !== entry.snapshot) { this.verifier.reportInvalidBatch(snapKey, 'snapshot wire hash mismatch'); return false; }
           let decoded: DecodedEnvelope;
           try {
             decoded = decodeEnvelope(wire);
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             this.verifier.reportInvalidBatch(snapKey, `snapshot decode failed: ${msg}`);
+            if (memberState !== null) return false;
             continue;
           }
           const vRes = verifyEnvelope(decoded);
@@ -293,12 +332,15 @@ export class ContentFetcher {
           }
           if (vRes !== 'ok') {
             this.verifier.reportInvalidBatch(snapKey, vRes.invalid);
+            if (memberState !== null) return false;
             continue;
           }
           if (decoded.header.kind !== 'snapshot' || decoded.header.vaultId !== this.vaultId) {
             this.verifier.reportInvalidBatch(snapKey, 'snapshot header mismatch');
+            if (memberState !== null) return false;
             continue;
           }
+          if (allowedSigners && !allowedSigners.has(decoded.header.deviceId)) { this.verifier.reportInvalidBatch(snapKey, 'snapshot signer is not an owner'); return false; }
           const snapBytes = ringSession
             ? await ringSession.openOrReport(decoded, snapKey, 'snapshot', this.verifier, this.logger)
             : decoded.payload;
@@ -312,7 +354,6 @@ export class ContentFetcher {
       const docBatches =
         (await this.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
       const indexedRefs = docBatches[docId] ?? [];
-      const memberState = this.r2.getMemberState?.() ?? null, adoptedCutoffs = this.r2.getAdoptedCutoffs?.() ?? {};
       const contiguousMap = memberState ? ((await this.localStore.get<Record<string, number>>('meta', CONTIGUOUS_ACCEPTED_SEQ_META_KEY)) ?? {}) : null;
       const polledDevices = new Set<string>(
         memberState ? [] : ((await this.localStore.get<string[]>('meta', POLLER_DEVICES_META_KEY)) ?? []),
@@ -524,10 +565,10 @@ export class ContentFetcher {
       const allBatches = [...snapshotsToImport, ...tailPartsToImport];
       if (allBatches.length > 0) {
         await this.noteStore.importBatch(docId, allBatches);
-      } else {
-        await this.noteStore.get(docId);
       }
+      const fetchedDoc = await this.noteStore.get(docId);
       await this.noteStore.flush();
+      checkDivergence({ docId, doc: fetchedDoc, ownerView: merged, vault: this.vault, logger: this.logger, onWarning: this.r2.onWarning, now: this.clock?.now() ?? Date.now() });
 
       // 5. Mark fetched and let DiskBridge replace the placeholder safely
       this.markFetched(docId);

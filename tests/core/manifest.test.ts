@@ -142,4 +142,17 @@ describe('Manifest helpers (mergeManifests & buildCumulativeManifest)', () => {
     expect(vvDominates({ a: 2 }, { a: 2, b: 1 })).toBe(false);
     expect(vvEqual({ a: 2, b: 0 }, { a: 2 })).toBe(true);
   });
+
+  it('preserves textHash through mergeManifests and buildCumulativeManifest while omitting it on VAULT_DOC_ID', () => {
+    const merged = mergeManifests([
+      { docs: { [VAULT_DOC_ID]: { snapshot: 'v1', vv: { '1': 1 }, covered: { devA: 1 } }, 'doc-keep': { snapshot: 'k1', vv: { '1': 1 }, covered: { devA: 1 }, textHash: 'hash-keep' }, 'doc-dom': { snapshot: 'd1', vv: { '1': 1 }, covered: { devA: 1 }, textHash: 'hash-old' } } },
+      { docs: { [VAULT_DOC_ID]: { snapshot: 'v2', vv: { '1': 2 }, covered: { devA: 2 } }, 'doc-dom': { snapshot: 'd2', vv: { '1': 2 }, covered: { devA: 2 }, textHash: 'hash-new' } } },
+    ]);
+    expect([merged.get('doc-keep')?.entries[0].textHash, merged.get('doc-dom')?.entries[0].textHash, merged.get(VAULT_DOC_ID)?.entries[0].textHash]).toEqual(['hash-keep', 'hash-new', undefined]);
+    const next = buildCumulativeManifest(merged, new Map([
+      [VAULT_DOC_ID, { snapshot: 'v3', vv: { '1': 3 }, covered: { devA: 3 } }],
+      ['doc-upd', { snapshot: 'u1', vv: { '1': 3 }, covered: { devA: 3 }, textHash: 'hash-upd' }],
+    ]));
+    expect([next.docs[VAULT_DOC_ID].textHash, next.docs['doc-keep'].textHash, next.docs['doc-dom'].textHash, next.docs['doc-upd'].textHash]).toEqual([undefined, 'hash-keep', 'hash-new', 'hash-upd']);
+  });
 });
