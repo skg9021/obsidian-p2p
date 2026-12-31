@@ -12,18 +12,25 @@
   $: isSession = !!session.nestedEdits;
   $: itemKey = isSession ? session.id : getHistoryKey(session);
   $: isSelected = selectedKey !== null && selectedKey === itemKey;
+  $: memberAuthor = session.author?.kind === 'member' ? session.author : null;
   $: editors = session.editors || [{
-    id: session.peerId,
+    id: memberAuthor?.personId ?? session.peerId,
     name: session.peerName,
-    initials: getInitials(session.peerName),
-    color: getColor(session.peerId),
-    platform: session.peerPlatform
+    initials: getInitials(memberAuthor ? memberAuthor.displayName : session.peerName),
+    color: getColor(memberAuthor?.personId ?? session.peerId),
+    platform: session.peerPlatform,
+    ...(memberAuthor ? { personId: memberAuthor.personId, removed: memberAuthor.removed } : {}),
   }];
+  $: authorSummary = editors.map((e: { name: string }) => e.name).filter(Boolean).join(', ');
+  $: hasRemovedEditor = editors.some((e: { removed?: boolean }) => Boolean(e.removed));
+  $: hasExternalEdit = isSession
+    ? Boolean(session.nestedEdits?.some((e: { message?: string }) => e.message === 'external edit'))
+    : session.message === 'external edit';
 
-  function formatEditorTitle(editor: { name: string; platform?: string }): string {
-    if (editor.platform === 'mobile') return `${editor.name} · Mobile`;
-    if (editor.platform === 'desktop') return `${editor.name} · Desktop`;
-    return editor.name;
+  function formatEditorTitle(editor: { name: string; platform?: string; removed?: boolean }): string {
+    const base = editor.platform === 'mobile' ? `${editor.name} · Mobile`
+      : editor.platform === 'desktop' ? `${editor.name} · Desktop` : editor.name;
+    return editor.removed ? `${base} (removed)` : base;
   }
   $: timestamp = session.timestamp;
   $: label = session.label || formatTime(session.timestamp);
@@ -68,15 +75,24 @@
 
     <div class="tree-item-inner">
       <span class="timestamp">{label}</span>
+      {#if authorSummary}
+        <span class="author-name" title={authorSummary}>{authorSummary}</span>
+      {/if}
+      {#if hasRemovedEditor}
+        <span class="removed-badge">removed</span>
+      {/if}
       <span class="message-text">{message}</span>
+      {#if hasExternalEdit && message !== 'external edit'}
+        <span class="external-edit-badge">external edit</span>
+      {/if}
     </div>
 
     {#if editors.length > 0}
       <div class="avatar-group">
         {#each editors.slice(0, 3) as editor, i}
           <div
-            class="avatar {editor.platform ? 'avatar-pill' : ''}"
-            style="background-color: {editor.color}; z-index: {10 - i};"
+            class="avatar {editor.platform ? 'avatar-pill' : ''} {editor.removed ? 'is-removed' : ''}"
+            style="background-color: {getColor(editor.personId ?? editor.id)}; z-index: {10 - i};"
             title={formatEditorTitle(editor)}
           >
             {#if editor.platform}
@@ -128,6 +144,11 @@
   .timestamp {
     font-size: var(--font-ui-small);
   }
+  .author-name { font-size: var(--font-smallest); color: var(--text-normal); overflow: hidden; text-overflow: ellipsis; }
+  .removed-badge, .external-edit-badge { font-size: 10px; padding: 0 4px; border-radius: 3px; flex-shrink: 0; }
+  .removed-badge { color: var(--text-error); background-color: var(--background-modifier-error-hover, var(--background-modifier-hover)); }
+  .external-edit-badge { color: var(--text-muted); border: 1px solid var(--background-modifier-border); }
+  .avatar.is-removed { opacity: 0.65; }
   .label-text, .message-text {
     font-size: var(--font-smallest);
     color: var(--text-muted);
