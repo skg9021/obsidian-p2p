@@ -1,3 +1,5 @@
+import { MemberState, needsNewEpoch } from '../members/log';
+import type { MemberService } from '../members/service';
 import { NoteStore } from '../model/note-store';
 import { VaultModel } from '../model/vault-model';
 import {
@@ -8,8 +10,9 @@ import {
   ObjectStoreError,
   PlatformEnv,
 } from '../ports';
-import { BackupStatusObservable } from './diagnostics';
-import { VAULT_DOC_ID, decodeEnvelope, parseSeq } from './envelope';
+import { BackupStatusObservable, SyncHaltedReason, SyncWarning } from './diagnostics';
+import { BatchPart, DecodedEnvelope, VAULT_DOC_ID, decodeEnvelope, parseSeq, updateKey, verifyEnvelope } from './envelope';
+import type { Quarantine, QuarantineEntry, QuarantineRecheckOutcome } from './quarantine';
 import {
   compareLex,
   extractSegmentAfterPrefix,
@@ -18,12 +21,20 @@ import {
 } from './store-utils';
 import { BatchVerifier } from './verifier';
 
-export const DEFAULT_POLL_INTERVAL_SECONDS = 60;
+export const DEFAULT_POLL_INTERVAL_SECONDS = 90;
 export const DEVICE_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
+export const JOIN_REQUESTS_REFRESH_INTERVAL_MS = 15 * 60 * 1000;
 export const DOC_BATCHES_META_KEY = 'docBatches';
 export const POLLER_DEVICES_META_KEY = 'poller:devices';
+export const META_CONTIGUOUS_ACCEPTED_SEQ_KEY = 'contiguousAcceptedSeq';
+export const META_MISSING_SEQS_KEY = 'missingSeqs';
+export const META_ADOPTED_CUTOFFS_KEY = 'adoptedCutoffs';
+export const RESTORE_HIDDEN_FILE_HELP_PATH = 'docs/help/restore-hidden-file.md';
 
+const META_HIGHEST_ACCEPTED_SEQ_KEY = 'poller:highestAcceptedSeq';
 const NOTICE_RATE_LIMIT_MS = 60_000;
+const MAX_GAP_TRACK = 1000;
+const MAX_RECHECK_ROUNDS = 10;
 
 export interface DocBatchRef {
   deviceId: string;
@@ -65,9 +76,40 @@ export interface PollerOptions {
   isFetched: (docId: string) => boolean | Promise<boolean>;
   pollIntervalSeconds?: number;
   discoveryIntervalMs?: number;
+  joinRequestsIntervalMs?: number;
   onRemoteChanged?: (event: RemoteChangedEvent) => Promise<void> | void;
   onNotice?: (notice: PollerNotice) => void;
+  memberService?: MemberService;
+  quarantine?: Quarantine;
+  uploadHeartbeat?: (opts?: { adopts?: Record<string, number> }) => Promise<void>;
+  getGlobalCovered?: () => Record<string, number>;
+  onNeedsNewEpoch?: () => Promise<void>;
+  onSyncHalted?: (reason: SyncHaltedReason) => void;
+  onWarning?: (warning: SyncWarning) => void;
+  onClearWarning?: (id: string) => void;
+  onSnapshotCatchUpNeeded?: () => Promise<void>;
 }
+
+interface PollCycleContext {
+  batchesImported: number; vaultChanged: boolean; changedDocIds: Set<string>;
+  onDemandRefreshed: boolean; stateChanged: boolean; adoptedCutoffsChanged: boolean; halted: boolean;
+}
+const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+const isSafeKey = (k: string): boolean => k.length > 0 && k !== '__proto__' && k !== 'constructor' && k !== 'prototype';
+const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+const readSeqMap = (raw: unknown): Record<string, number> => {
+  const out: Record<string, number> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [k, v] of Object.entries(raw)) if (isSafeKey(k) && isNonNegInt(v)) out[k] = v;
+  return out;
+};
+const readMissingMap = (raw: unknown): Record<string, number[]> => {
+  const out: Record<string, number[]> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [k, v] of Object.entries(raw)) {
+    const s = isSafeKey(k) && Array.isArray(v) ? Array.from(new Set(v.filter((n): n is number => isNonNegInt(n) && n > 0))).sort((a, b) => a - b) : [];
+    if (s.length) out[k] = s;
+  }
+  return out;
+};
 
 export function pollerCursorMetaKey(remoteDeviceId: string): string {
   return `poller:cursor:${remoteDeviceId}`;
@@ -106,6 +148,7 @@ export class Poller {
   private readonly discoveryIntervalMs: number;
   private readonly onRemoteChanged?: (event: RemoteChangedEvent) => Promise<void> | void;
   private readonly onNotice?: (notice: PollerNotice) => void;
+  private readonly opts: PollerOptions;
 
   private running = false;
   private pollTimer: unknown = null;
@@ -114,8 +157,14 @@ export class Poller {
   private devicesLoadedFromMeta = false;
   private inFlightPoll: Promise<PollResult> | null = null;
   private readonly lastNoticeAtByKey = new Map<string, number>();
+  private r2 = {
+    loaded: false, lastJoinAt: null as number | null, lastStateKey: null as string | null,
+    contig: {} as Record<string, number>, highest: {} as Record<string, number>,
+    missing: {} as Record<string, number[]>, adopted: {} as Record<string, number>,
+  };
 
   constructor(opts: PollerOptions) {
+    this.opts = opts;
     this.vaultId = opts.vaultId;
     this.deviceId = opts.deviceId;
     this.vault = opts.vault;
@@ -287,6 +336,238 @@ export class Poller {
     }
   }
 
+  private async runR2Action<T>(fallback: T, fn: (ctx: PollCycleContext) => Promise<T>): Promise<T> {
+    const ms = this.opts.memberService;
+    if (!ms || this.verifier.isReadOnly() || !this.platform.isOnline()) return fallback;
+    const ctx: PollCycleContext = { batchesImported: 0, vaultChanged: false, changedDocIds: new Set(), onDemandRefreshed: false, stateChanged: false, adoptedCutoffsChanged: false, halted: false };
+    try {
+      await this.ensureR2StateLoaded();
+      const state = ms.state() ?? (await ms.load());
+      if (!state || this.haltIfSelfRemoved(state, ctx)) return fallback;
+      const res = await fn(ctx);
+      if (!ctx.halted && (ctx.stateChanged || ctx.adoptedCutoffsChanged)) await this.handleStateOrAdoptionChange(ctx);
+      if (!ctx.halted && (ctx.vaultChanged || ctx.changedDocIds.size > 0)) await this.onRemoteChanged?.({ vaultChanged: ctx.vaultChanged, docIds: Array.from(ctx.changedDocIds) });
+      return res;
+    } catch (err) { this.handlePollError(err); return fallback; }
+  }
+  retryMissing(): Promise<number> { return this.runR2Action(0, async (ctx) => { await this.runRetryMissing(ctx); return ctx.batchesImported; }); }
+  recheckQuarantine(): Promise<string[]> { return this.opts.quarantine ? this.runR2Action([], (ctx) => this.runRecheckQuarantine(ctx)) : Promise.resolve([]); }
+  private async ensureR2StateLoaded(): Promise<void> {
+    if (this.r2.loaded) return;
+    const [c, h, m, a] = await Promise.all([META_CONTIGUOUS_ACCEPTED_SEQ_KEY, META_HIGHEST_ACCEPTED_SEQ_KEY, META_MISSING_SEQS_KEY, META_ADOPTED_CUTOFFS_KEY].map((k) => this.localStore.get('meta', k)));
+    this.r2.contig = readSeqMap(c); this.r2.highest = readSeqMap(h);
+    for (const [d, seq] of Object.entries(this.r2.contig)) this.r2.highest[d] = Math.max(this.r2.highest[d] ?? 0, seq);
+    this.r2.missing = readMissingMap(m); this.r2.adopted = readSeqMap(a); await this.opts.quarantine?.load(); this.r2.loaded = true;
+  }
+  private effectiveCutoff(state: MemberState, id: string): number | null {
+    return hasOwn(state.removed, id) ? Math.max(state.removed[id].cutoff, hasOwn(this.r2.adopted, id) ? this.r2.adopted[id] : 0) : null;
+  }
+  private getTargetDevices(state: MemberState): string[] {
+    const targets = new Set<string>();
+    for (const id of state.activeDevices) if (id !== this.deviceId) targets.add(id);
+    for (const id of Object.keys(state.removed)) { const eff = id !== this.deviceId ? this.effectiveCutoff(state, id) : null; if (eff !== null && (this.r2.contig[id] ?? 0) < eff) targets.add(id); }
+    return Array.from(targets).sort(compareLex);
+  }
+  private computeStateKey(state: MemberState | null): string | null {
+    const ms = this.opts.memberService; if (!state || !ms) return null;
+    const rm = Object.keys(state.removed).sort(compareLex).map((d) => `${d}:${state.removed[d].cutoff}:${state.removed[d].removalEpoch}`).join(',');
+    const ep = (ms.getKeyRing()?.secrets ?? []).map((s) => s.epoch).sort((a, b) => a - b).join(',');
+    return `${state.genesisHash}|${state.epoch.n}|${state.epoch.entryHash}|${ms.heads().join(',')}|${Array.from(state.activeDevices).sort(compareLex).join(',')}|${rm}|${ep}`;
+  }
+  private haltIfSelfRemoved(state: MemberState | null, ctx: PollCycleContext): boolean {
+    if (!state || !hasOwn(state.removed, this.deviceId)) return false;
+    ctx.halted = true; this.stop(); this.opts.onSyncHalted?.('removed'); return true;
+  }
+  private emitWarn(kind: SyncWarning['kind'], id: string, message: string, key?: string, helpPath?: string): void {
+    this.opts.onWarning?.({ id, kind, message, ...(key ? { key } : {}), ...(helpPath ? { helpPath } : {}), detectedAt: this.clock.now() });
+  }
+  private async recomputeContiguous(deviceIds: Iterable<string>, persistHighest = false): Promise<void> {
+    const lowestQ = this.opts.quarantine?.lowestSeqByDevice() ?? {}; let dirty = false;
+    for (const d of deviceIds) {
+      let next = this.r2.highest[d] ?? 0;
+      if (hasOwn(lowestQ, d)) next = Math.min(next, Math.max(0, lowestQ[d] - 1));
+      if (this.r2.missing[d]?.length) next = Math.min(next, Math.max(0, this.r2.missing[d][0] - 1));
+      if (this.r2.contig[d] !== next) { this.r2.contig[d] = next; dirty = true; }
+    }
+    if (dirty) await this.localStore.put('meta', META_CONTIGUOUS_ACCEPTED_SEQ_KEY, { ...this.r2.contig });
+    if (persistHighest) await this.localStore.put('meta', META_HIGHEST_ACCEPTED_SEQ_KEY, { ...this.r2.highest });
+  }
+  private async refreshMemberLogForPoll(ctx: PollCycleContext): Promise<MemberState | null> {
+    const res = await this.opts.memberService!.refreshMemberLog();
+    if (this.haltIfSelfRemoved(res.state, ctx)) return res.state;
+    for (const inv of res.invalid) if (inv.reason !== 'no-key') this.emitWarn('invalid-member-log', `invalid-member-log:${inv.hash || inv.reason}`, `Ignored invalid member-log entry (${inv.reason})`);
+    const k = this.computeStateKey(res.state); if (res.changed || k !== this.r2.lastStateKey) { this.r2.lastStateKey = k; ctx.stateChanged = true; }
+    return res.state;
+  }
+  private async importBatchParts(parts: readonly BatchPart[], payload: Uint8Array, remoteId: string, seq: number, ctx: PollCycleContext): Promise<void> {
+    const byDoc = new Map<string, Uint8Array[]>();
+    for (const p of parts) { const s = payload.subarray(p.offset, p.offset + p.length), l = byDoc.get(p.docId); if (l) l.push(s); else byDoc.set(p.docId, [s]); }
+    if (byDoc.size > 0) await this.recordDocBatches(byDoc.keys(), remoteId, seq);
+    const vs = byDoc.get(VAULT_DOC_ID); if (vs?.length) { this.vault.importBatch(vs); ctx.vaultChanged = true; }
+    for (const [docId, slices] of byDoc) if (docId !== VAULT_DOC_ID && slices.length > 0 && (await this.isFetched(docId))) { await this.noteStore.importBatch(docId, slices); ctx.changedDocIds.add(docId); }
+  }
+  private async handleCoveredGap(remoteId: string, covered: number): Promise<void> {
+    await this.opts.onSnapshotCatchUpNeeded?.();
+    if (this.r2.missing[remoteId]) {
+      const kept = this.r2.missing[remoteId].filter((s) => (s <= covered ? (this.opts.onClearWarning?.(`missing-update:${updateKey(this.vaultId, remoteId, s)}`), false) : true));
+      if (kept.length !== this.r2.missing[remoteId].length) { if (kept.length) this.r2.missing[remoteId] = kept; else delete this.r2.missing[remoteId]; await this.localStore.put('meta', META_MISSING_SEQS_KEY, { ...this.r2.missing }); }
+    }
+    const ck = pollerCursorMetaKey(remoteId), cur = await this.localStore.get<string>('meta', ck), covKey = updateKey(this.vaultId, remoteId, covered);
+    if (cur === undefined || compareLex(cur, covKey) < 0) await this.localStore.put('meta', ck, covKey);
+    const saved = readSeqMap(await this.localStore.get('meta', META_CONTIGUOUS_ACCEPTED_SEQ_KEY));
+    const nextHigh = Math.max(this.r2.highest[remoteId] ?? 0, covered, saved[remoteId] ?? 0), ch = nextHigh > (this.r2.highest[remoteId] ?? 0);
+    this.r2.highest[remoteId] = nextHigh; await this.recomputeContiguous([remoteId], ch);
+  }
+  private async quarantineBatch(key: string, deviceId: string, seq: number, reason: QuarantineEntry['reason'], isRedownload: boolean): Promise<'quarantined'> {
+    if (isRedownload && reason === 'bad-signature') this.emitWarn('overwritten-update', `overwritten-update:${key}`, `Update file \`${key}\` was overwritten`, key, RESTORE_HIDDEN_FILE_HELP_PATH);
+    await this.opts.quarantine?.add({ key, deviceId, seq, reason, firstSeenAt: this.clock.now() }); return 'quarantined';
+  }
+  private async processR2Batch(remoteId: string, key: string, seq: number, wire: Uint8Array, ctx: PollCycleContext, isRedownload: boolean): Promise<'accepted' | 'quarantined' | 'unsupported' | 'halted'> {
+    let decoded: DecodedEnvelope;
+    try { decoded = decodeEnvelope(wire); } catch (err) { this.verifier.reportInvalidBatch(key, `envelope decode failed: ${err instanceof Error ? err.message : String(err)}`); return this.quarantineBatch(key, remoteId, seq, 'bad-signature', isRedownload); }
+    const envRes = verifyEnvelope(decoded, { expectedKind: 'batch', expectedVaultId: this.vaultId, expectedDeviceId: remoteId });
+    if (envRes === 'unsupported') { this.verifier.enterReadOnly(); return 'unsupported'; }
+    if (envRes !== 'ok') return this.quarantineBatch(key, remoteId, seq, 'bad-signature', isRedownload);
+    const ms = this.opts.memberService!;
+    if (decoded.header.seq === seq) {
+      const heads = Array.isArray(decoded.header.memberHeads) ? decoded.header.memberHeads.filter((h): h is string => typeof h === 'string' && h.length > 0) : [];
+      const ring = ms.getKeyRing(), ep = decoded.header.epoch;
+      if (!ctx.onDemandRefreshed && ((heads.length > 0 && ms.missingHeads(heads).length > 0) || (ep !== undefined && (!ring || !ring.secrets.some((s) => s.epoch === ep))))) {
+        ctx.onDemandRefreshed = true; await this.refreshMemberLogForPoll(ctx); if (ctx.halted) return 'halted';
+      }
+      if (heads.length > 0 && ctx.onDemandRefreshed) for (const h of ms.missingHeads(heads)) this.emitWarn('missing-member-log', `missing-member-log:${h}`, 'A member-log entry is missing from the bucket', undefined, RESTORE_HIDDEN_FILE_HELP_PATH);
+    }
+    const state = ms.state(); if (!state) return 'quarantined';
+    const vRes = this.verifier.verify(decoded, { expectedVaultId: this.vaultId, expectedDeviceId: remoteId, expectedSeq: seq }, state, this.r2.adopted, ms.getKeyRing());
+    if (vRes === 'unsupported') return 'unsupported';
+    if (vRes.status === 'quarantine') return this.quarantineBatch(key, remoteId, seq, vRes.reason, isRedownload);
+    await this.importBatchParts(decoded.header.parts ?? [], vRes.plaintext, remoteId, seq, ctx);
+    if (decoded.header.adopts && state.activeDevices.has(remoteId)) {
+      let dirty = false;
+      for (const [t, c] of Object.entries(decoded.header.adopts)) if (isSafeKey(t) && isNonNegInt(c) && c > (hasOwn(this.r2.adopted, t) ? this.r2.adopted[t] : 0)) { this.r2.adopted[t] = c; dirty = true; }
+      if (dirty) { ctx.adoptedCutoffsChanged = true; await this.localStore.put('meta', META_ADOPTED_CUTOFFS_KEY, { ...this.r2.adopted }); }
+    }
+    const highChanged = seq > (this.r2.highest[remoteId] ?? 0); if (highChanged) this.r2.highest[remoteId] = seq;
+    ctx.batchesImported += 1; this.opts.onClearWarning?.(`overwritten-update:${key}`);
+    if (!isRedownload) await this.recomputeContiguous([remoteId], highChanged);
+    return 'accepted';
+  }
+  private async runRetryMissing(ctx: PollCycleContext): Promise<void> {
+    const gc = this.opts.getGlobalCovered?.() ?? {};
+    for (const remoteId of Object.keys(this.r2.missing).sort(compareLex)) {
+      if (ctx.halted || this.verifier.isReadOnly()) break;
+      const covered = gc[remoteId] ?? 0; let touched = false;
+      for (const seq of [...(this.r2.missing[remoteId] ?? [])]) {
+        if (ctx.halted || this.verifier.isReadOnly()) break;
+        const key = updateKey(this.vaultId, remoteId, seq);
+        const drop = async () => {
+          const next = (this.r2.missing[remoteId] ?? []).filter((s) => s !== seq);
+          if (next.length) this.r2.missing[remoteId] = next; else delete this.r2.missing[remoteId];
+          await this.localStore.put('meta', META_MISSING_SEQS_KEY, { ...this.r2.missing }); this.opts.onClearWarning?.(`missing-update:${key}`); touched = true;
+        };
+        if (seq <= covered) { await drop(); if ((this.r2.contig[remoteId] ?? 0) < covered) await this.handleCoveredGap(remoteId, covered); continue; }
+        const wire = await this.objectStore.get(key); if (wire === null) continue;
+        const outcome = await this.processR2Batch(remoteId, key, seq, wire, ctx, true);
+        if (outcome === 'unsupported' || outcome === 'halted') break;
+        if (outcome === 'accepted' || this.opts.quarantine) await drop();
+      }
+      if (touched) await this.recomputeContiguous([remoteId], true);
+    }
+  }
+  private async runRecheckQuarantine(ctx: PollCycleContext): Promise<string[]> {
+    const q = this.opts.quarantine; if (!q) return [];
+    const all: string[] = [];
+    for (let r = 0; r < MAX_RECHECK_ROUNDS && !ctx.halted && !this.verifier.isReadOnly(); r++) {
+      const touched = new Set<string>(), prevAdopted = ctx.adoptedCutoffsChanged; ctx.adoptedCutoffsChanged = false;
+      all.push(...await q.recheck(async (e): Promise<QuarantineRecheckOutcome> => {
+        if (ctx.halted || this.verifier.isReadOnly()) return 'still-quarantined';
+        const wire = await this.objectStore.get(e.key); if (wire === null) { touched.add(e.deviceId); return 'missing'; }
+        return (await this.processR2Batch(e.deviceId, e.key, e.seq, wire, ctx, true)) === 'accepted' ? (touched.add(e.deviceId), 'accepted') : 'still-quarantined';
+      }));
+      if (touched.size > 0) await this.recomputeContiguous(touched, true);
+      if (!ctx.adoptedCutoffsChanged) { ctx.adoptedCutoffsChanged = prevAdopted; break; }
+    }
+    return all;
+  }
+  private async handleStateOrAdoptionChange(ctx: PollCycleContext): Promise<void> {
+    ctx.stateChanged = false; ctx.adoptedCutoffsChanged = false;
+    const ms = this.opts.memberService!, state = ms.state();
+    if (!state || this.haltIfSelfRemoved(state, ctx)) return;
+    if (state.activeDevices.has(this.deviceId) && this.opts.uploadHeartbeat) {
+      const adopts: Record<string, number> = {};
+      for (const [d, rem] of Object.entries(state.removed)) { const c = d !== this.deviceId ? (this.r2.contig[d] ?? 0) : 0; if (c > (this.effectiveCutoff(state, d) ?? rem.cutoff)) adopts[d] = c; }
+      if (Object.keys(adopts).length > 0) { await this.opts.uploadHeartbeat({ adopts }); Object.assign(this.r2.adopted, adopts); await this.localStore.put('meta', META_ADOPTED_CUTOFFS_KEY, { ...this.r2.adopted }); }
+    }
+    await this.runRecheckQuarantine(ctx);
+    const latest = !ctx.halted && !this.verifier.isReadOnly() ? ms.state() : null;
+    if (latest && latest.owners.has(this.deviceId) && needsNewEpoch(latest)) { await this.opts.onNeedsNewEpoch?.(); this.r2.lastStateKey = this.computeStateKey(ms.state()); }
+  }
+  private handlePollError(err: unknown): void {
+    const isAuth = err instanceof ObjectStoreError && err.status === 403;
+    if (isAuth) { this.stop(); this.opts.onSyncHalted?.('auth-denied'); }
+    const status = err instanceof ObjectStoreError ? err.status : undefined, op = err instanceof ObjectStoreError ? err.op : 'list';
+    const message = err instanceof Error ? err.message : String(err), errorText = `Poll failed${status !== undefined ? ` (HTTP ${status})` : ''}: ${message}`;
+    this.logger.error('Poll failed', { op, status, error: message }); this.status.update({ lastError: errorText });
+    if (!isAuth || !this.opts.onSyncHalted) this.emitRateLimitedError(`poll:${status ?? op}`, errorText);
+  }
+  private async executeR2Poll(isForced: boolean): Promise<PollResult> {
+    const ms = this.opts.memberService!, ctx: PollCycleContext = { batchesImported: 0, vaultChanged: false, changedDocIds: new Set(), onDemandRefreshed: false, stateChanged: false, adoptedCutoffsChanged: false, halted: false };
+    let polledTargets: string[] = [], hadError = false;
+    try {
+      await this.ensureR2StateLoaded();
+      const state = isForced ? await this.refreshMemberLogForPoll(ctx) : (ms.state() ?? (await ms.load()) ?? (await this.refreshMemberLogForPoll(ctx)));
+      if (!isForced && state && !ctx.halted && !this.haltIfSelfRemoved(state, ctx)) { const k = this.computeStateKey(state); if (k !== this.r2.lastStateKey) { this.r2.lastStateKey = k; ctx.stateChanged = true; } }
+      if (ctx.halted || !state) return { batchesImported: 0, vaultChanged: false, changedDocIds: [], discoveredDevices: [], hadError: false };
+      if (state.owners.has(this.deviceId) && (isForced || this.r2.lastJoinAt === null || this.clock.now() - this.r2.lastJoinAt >= (this.opts.joinRequestsIntervalMs ?? JOIN_REQUESTS_REFRESH_INTERVAL_MS))) {
+        await ms.refreshJoinRequests(); this.r2.lastJoinAt = this.clock.now();
+      }
+      if (isForced) await this.runRetryMissing(ctx);
+      if (!ctx.halted && (ctx.stateChanged || ctx.adoptedCutoffsChanged)) await this.handleStateOrAdoptionChange(ctx);
+      const polled = new Set<string>();
+      for (;;) {
+        const cur = ms.state(); if (!cur || ctx.halted || this.verifier.isReadOnly()) break;
+        const nextTargets = this.getTargetDevices(cur).filter((id) => !polled.has(id)); if (nextTargets.length === 0) break;
+        for (const remoteId of nextTargets) {
+          polled.add(remoteId); if (ctx.halted || this.verifier.isReadOnly()) break;
+          const ck = pollerCursorMetaKey(remoteId), cursor = await this.localStore.get<string>('meta', ck);
+          if (cursor === undefined && (await this.localStore.get<number>('meta', pollerIndexedFromMetaKey(remoteId))) === undefined) await this.localStore.put('meta', pollerIndexedFromMetaKey(remoteId), 0);
+          let cursorSeq = 0; if (cursor !== undefined) { try { cursorSeq = parseSeq(cursor); } catch { cursorSeq = 0; } }
+          let expectedSeq = Math.max(cursorSeq, this.r2.contig[remoteId] ?? 0) + 1;
+          for (const key of await this.listDeviceKeys(remoteId, cursor)) {
+            if (ctx.halted || this.verifier.isReadOnly()) break;
+            let seq: number; try { seq = parseSeq(key); } catch { await this.localStore.put('meta', ck, key); continue; }
+            if (seq > expectedSeq) {
+              const covered = (this.opts.getGlobalCovered?.() ?? {})[remoteId] ?? 0;
+              if (expectedSeq <= covered) { await this.handleCoveredGap(remoteId, covered); expectedSeq = Math.max(expectedSeq, covered + 1); }
+              const latest = ms.state(), eff = latest ? this.effectiveCutoff(latest, remoteId) : null, gapEnd = eff !== null ? Math.min(seq - 1, eff) : seq - 1;
+              if (expectedSeq <= gapEnd) {
+                const limit = Math.min(gapEnd, expectedSeq + MAX_GAP_TRACK - 1), existing = new Set(this.r2.missing[remoteId] ?? []); let missDirty = false;
+                for (let s = expectedSeq; s <= limit; s++) {
+                  if (!existing.has(s)) { existing.add(s); missDirty = true; }
+                  const mKey = updateKey(this.vaultId, remoteId, s);
+                  this.emitWarn('missing-update', `missing-update:${mKey}`, `Update file \`${mKey}\` is missing from the bucket`, mKey, RESTORE_HIDDEN_FILE_HELP_PATH);
+                }
+                if (missDirty) { this.r2.missing[remoteId] = Array.from(existing).sort((a, b) => a - b); await this.localStore.put('meta', META_MISSING_SEQS_KEY, { ...this.r2.missing }); }
+                await this.recomputeContiguous([remoteId]);
+              }
+            }
+            const wire = await this.objectStore.get(key); if (wire === null) break;
+            const outcome = await this.processR2Batch(remoteId, key, seq, wire, ctx, false);
+            if (outcome === 'unsupported' || outcome === 'halted') break;
+            await this.localStore.put('meta', ck, key); if (outcome === 'quarantined') await this.recomputeContiguous([remoteId]); expectedSeq = seq + 1;
+          }
+        }
+        if (!ctx.halted && (ctx.stateChanged || ctx.adoptedCutoffsChanged)) await this.handleStateOrAdoptionChange(ctx);
+      }
+      polledTargets = Array.from(polled).sort(compareLex);
+      if (!ctx.halted) {
+        this.status.update({ lastPollAt: this.clock.now(), lastError: null });
+        if (ctx.vaultChanged || ctx.changedDocIds.size > 0) await this.onRemoteChanged?.({ vaultChanged: ctx.vaultChanged, docIds: Array.from(ctx.changedDocIds) });
+      }
+    } catch (err) { hadError = true; this.handlePollError(err); }
+    return { batchesImported: ctx.batchesImported, vaultChanged: ctx.vaultChanged, changedDocIds: Array.from(ctx.changedDocIds), discoveredDevices: polledTargets, hadError };
+  }
+
   private async executePoll(forceDiscovery: boolean): Promise<PollResult> {
     const emptyResult: PollResult = {
       batchesImported: 0,
@@ -298,6 +579,9 @@ export class Poller {
 
     if (this.verifier.isReadOnly() || !this.platform.isOnline()) {
       return emptyResult;
+    }
+    if (this.opts.memberService) {
+      return this.executeR2Poll(forceDiscovery);
     }
 
     await this.ensureDevicesLoaded();
@@ -441,6 +725,8 @@ export class Poller {
       }
     } catch (err) {
       hadError = true;
+      const isAuthDenied = err instanceof ObjectStoreError && err.status === 403;
+      if (isAuthDenied) { this.stop(); this.opts.onSyncHalted?.('auth-denied'); }
       const statusSuffix =
         err instanceof ObjectStoreError && err.status !== undefined
           ? ` (HTTP ${err.status})`
@@ -455,10 +741,12 @@ export class Poller {
       });
 
       this.status.update({ lastError: errorText });
-      this.emitRateLimitedError(
-        `poll:${err instanceof ObjectStoreError ? err.status ?? err.op : 'error'}`,
-        errorText,
-      );
+      if (!isAuthDenied || !this.opts.onSyncHalted) {
+        this.emitRateLimitedError(
+          `poll:${err instanceof ObjectStoreError ? err.status ?? err.op : 'error'}`,
+          errorText,
+        );
+      }
     }
 
     return {
