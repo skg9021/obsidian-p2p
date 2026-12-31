@@ -17,10 +17,30 @@ interface PendingFault {
   status: number | undefined;
 }
 
+const textEncoder = new TextEncoder();
+
 function compareLex(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
+}
+
+function containsBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
+  if (needle.length === 0 || needle.length > haystack.length) return false;
+  const first = needle[0];
+  const limit = haystack.length - needle.length;
+  for (let i = 0; i <= limit; i++) {
+    if (haystack[i] !== first) continue;
+    let matched = true;
+    for (let j = 1; j < needle.length; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
 }
 
 function mulberry32(seed: number): () => number {
@@ -52,12 +72,14 @@ export interface InMemoryObjectStoreOptions {
 
 /**
  * Map-backed in-memory ObjectStore for Node tests and the simulation harness.
- * Supports lexicographic listing (`startAfter`, `delimiter`, `max`),
- * `ifNoneMatch` create-only puts, configurable bucket metadata, and fault
- * injection hooks. Intentionally has no `delete` method.
+ * Supports lexicographic listing (`startAfter`, `delimiter`, `max`) with
+ * `ObjectEntry` metadata, `ifNoneMatch` create-only puts, versioned `delete`
+ * hiding, configurable bucket metadata, fault injection hooks, a `rogue()`
+ * view, and raw-byte `plaintextScan()`.
  */
 export class InMemoryObjectStore implements ObjectStore {
   private readonly objects = new Map<string, StoredObject>();
+  private readonly hiddenVersions = new Map<string, StoredObject[]>();
   private readonly now: () => number;
   private metadata: BucketMetadata;
 
@@ -76,7 +98,10 @@ export class InMemoryObjectStore implements ObjectStore {
     };
   }
 
-  /** Inject failures for the next `n` calls to `op`. */
+  /**
+   * Inject failures for the next `n` calls to `op`. For `'delete'`, the next
+   * call returns every requested key in `failed` instead of throwing.
+   */
   failNext(op: ObjectStoreOp, n = 1, status: number | undefined = 503): void {
     if (n <= 0) {
       this.pendingFaults.delete(op);
@@ -90,13 +115,13 @@ export class InMemoryObjectStore implements ObjectStore {
     this.visibilityDelayMs = Math.max(0, ms);
   }
 
-  /** When enabled, duplicate returned keys in `list()` results. */
+  /** When enabled, duplicate returned entries in `list()` results. */
   setDuplicateListResults(enabled: boolean): void {
     this.duplicateListResults = enabled;
   }
 
   /**
-   * When set to a non-null seed, deterministically reorder `list()` key results.
+   * When set to a non-null seed, deterministically reorder `list()` entry results.
    * Pass `null` to restore canonical lexicographic order.
    */
   setReorderListResults(seed: number | null): void {
@@ -109,14 +134,110 @@ export class InMemoryObjectStore implements ObjectStore {
     this.metadata = { ...this.metadata, ...metadata };
   }
 
-  private consumeFault(op: ObjectStoreOp): void {
+  /** Hide the current live version of `key`, retaining it for `simulateRestore`. */
+  simulateHide(key: string): void {
+    const existing = this.objects.get(key);
+    if (!existing) return;
+    this.pushHiddenVersion(key, existing);
+    this.objects.delete(key);
+  }
+
+  /** Restore the most recently hidden or overwritten version of `key`, if any. */
+  simulateRestore(key: string): void {
+    const stack = this.hiddenVersions.get(key);
+    if (!stack || stack.length === 0) return;
+    const restored = stack.pop();
+    if (!restored) return;
+    if (stack.length === 0) {
+      this.hiddenVersions.delete(key);
+    }
+    this.objects.set(key, {
+      body: restored.body,
+      lastModified: restored.lastModified,
+      visibleAt: Math.min(restored.visibleAt, this.now()),
+    });
+  }
+
+  /**
+   * Overwrite `key` directly on the store (bypassing `ifNoneMatch`), retaining
+   * any previous live version for `simulateRestore`.
+   */
+  simulateOverwrite(key: string, bytes: Uint8Array): void {
+    const existing = this.objects.get(key);
+    if (existing) {
+      this.pushHiddenVersion(key, existing);
+    }
+    const now = this.now();
+    this.objects.set(key, {
+      body: new Uint8Array(bytes),
+      visibleAt: now,
+      lastModified: now,
+    });
+  }
+
+  /**
+   * Return an `ObjectStore` view backed by the same storage that ignores
+   * `ifNoneMatch` on `put()`, simulating a rogue client holding bucket credentials.
+   */
+  rogue(): ObjectStore {
+    return {
+      put: (key, body) => this.put(key, body),
+      get: (key) => this.get(key),
+      list: (prefix, opts) => this.list(prefix, opts),
+      head: (key) => this.head(key),
+      delete: (keys) => this.delete(keys),
+      getBucketMetadata: (prefix) => this.getBucketMetadata(prefix),
+    };
+  }
+
+  /**
+   * Scan the raw stored bytes of every live object for any UTF-8 string in
+   * `strings`, throwing an `Error` naming the first key and string found.
+   */
+  plaintextScan(strings: string[]): void {
+    const needles: Array<{ text: string; bytes: Uint8Array }> = [];
+    for (const text of strings) {
+      if (text.length === 0) continue;
+      needles.push({ text, bytes: textEncoder.encode(text) });
+    }
+    if (needles.length === 0) return;
+
+    const keys = Array.from(this.objects.keys()).sort(compareLex);
+    for (const key of keys) {
+      const stored = this.objects.get(key);
+      if (!stored) continue;
+      for (const needle of needles) {
+        if (containsBytes(stored.body, needle.bytes)) {
+          throw new Error(`Plaintext leak detected in "${key}": found "${needle.text}"`);
+        }
+      }
+    }
+  }
+
+  private pushHiddenVersion(key: string, entry: StoredObject): void {
+    let stack = this.hiddenVersions.get(key);
+    if (!stack) {
+      stack = [];
+      this.hiddenVersions.set(key, stack);
+    }
+    stack.push(entry);
+  }
+
+  private takeFault(op: ObjectStoreOp): { status: number | undefined } | null {
     const fault = this.pendingFaults.get(op);
-    if (!fault || fault.remaining <= 0) return;
+    if (!fault || fault.remaining <= 0) return null;
     fault.remaining -= 1;
     if (fault.remaining <= 0) {
       this.pendingFaults.delete(op);
     }
-    throw new ObjectStoreError(op, fault.status, `Injected fault on ${op}`);
+    return { status: fault.status };
+  }
+
+  private consumeFault(op: ObjectStoreOp): void {
+    const fault = this.takeFault(op);
+    if (fault) {
+      throw new ObjectStoreError(op, fault.status, `Injected fault on ${op}`);
+    }
   }
 
   private isVisible(entry: StoredObject): boolean {
@@ -130,8 +251,12 @@ export class InMemoryObjectStore implements ObjectStore {
   ): Promise<'created' | 'exists'> {
     this.consumeFault('put');
 
-    if (opts?.ifNoneMatch && this.objects.has(key)) {
+    const existing = this.objects.get(key);
+    if (opts?.ifNoneMatch && existing !== undefined) {
       return 'exists';
+    }
+    if (existing !== undefined && this.metadata.versioning === 'enabled') {
+      this.pushHiddenVersion(key, existing);
     }
 
     const now = this.now();
@@ -223,7 +348,7 @@ export class InMemoryObjectStore implements ObjectStore {
       .map((item) => item.value);
 
     if (this.duplicateListResults && entries.length > 0) {
-      entries = [...entries, ...entries];
+      entries = [...entries, ...entries.map((entry) => ({ ...entry }))];
     }
 
     if (this.reorderListSeed !== null && entries.length > 1) {
@@ -237,9 +362,25 @@ export class InMemoryObjectStore implements ObjectStore {
   async delete(
     keys: string[],
   ): Promise<{ deleted: string[]; failed: Array<{ key: string; status?: number }> }> {
-    this.consumeFault('delete');
+    const fault = this.takeFault('delete');
+    if (fault) {
+      return {
+        deleted: [],
+        failed: keys.map((key) =>
+          fault.status !== undefined ? { key, status: fault.status } : { key },
+        ),
+      };
+    }
+
+    const versioned = this.metadata.versioning === 'enabled';
     for (const key of keys) {
-      this.objects.delete(key);
+      const existing = this.objects.get(key);
+      if (existing) {
+        if (versioned) {
+          this.pushHiddenVersion(key, existing);
+        }
+        this.objects.delete(key);
+      }
     }
     return { deleted: keys.slice(), failed: [] };
   }
