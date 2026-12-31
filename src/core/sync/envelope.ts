@@ -16,7 +16,32 @@ const MIN_ENVELOPE_LEN = HEADER_PREFIX_LEN + SIG_TRAILER_LEN;
 
 const BASE32_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 
-export type EnvelopeKind = 'batch' | 'snapshot' | 'manifest';
+export type EnvelopeEncryption = 'data-key' | 'sealed' | 'none';
+
+export type EnvelopeKind =
+  | 'batch'
+  | 'snapshot'
+  | 'manifest'
+  | 'member'
+  | 'invite'
+  | 'join-request'
+  | 'grant'
+  | 'sealed-key'
+  | 'gc-log';
+
+const MAX_EPOCH = 0xffffffff;
+
+const EXPECTED_ENCRYPTION_BY_KIND: Record<EnvelopeKind, EnvelopeEncryption> = {
+  batch: 'data-key',
+  snapshot: 'data-key',
+  manifest: 'data-key',
+  member: 'data-key',
+  invite: 'data-key',
+  'gc-log': 'data-key',
+  grant: 'sealed',
+  'sealed-key': 'sealed',
+  'join-request': 'none',
+};
 
 export interface BatchPart {
   docId: string;
@@ -30,22 +55,37 @@ export interface EnvelopeHeader {
   minReaderVersion: number;
   pluginVersion: string;
   loroVersion: string;
-  encrypted: false;
+  encryption: EnvelopeEncryption;
+  epoch?: number;
   vaultId: string;
   deviceId: string;
   publicKey: Uint8Array;
   seq?: number;
   createdAt: number;
   parts?: BatchPart[];
+  memberHeads?: string[];
+  bridgeKs?: number[];
+  adopts?: Record<string, number>;
 }
 
 export interface DecodedEnvelope {
   envelopeVersion: number;
   header: EnvelopeHeader;
+  headerBytes: Uint8Array;
   payload: Uint8Array;
   signature: Uint8Array;
   signedBytes: Uint8Array;
 }
+
+export interface VerifyEnvelopeExpectations {
+  expectedVaultId?: string;
+  expectedDeviceId?: string;
+  expectedKind?: EnvelopeKind;
+}
+
+export type EnvelopePayloadInput =
+  | Uint8Array
+  | ((rawHeaderBytes: Uint8Array) => Uint8Array);
 
 export type VerifyEnvelopeResult = 'ok' | 'unsupported' | { invalid: string };
 
@@ -95,11 +135,13 @@ export function deriveDeviceId(publicKey: Uint8Array): string {
  */
 export function encodeEnvelope(
   header: EnvelopeHeader,
-  payload: Uint8Array,
+  payload: EnvelopePayloadInput,
   sign: (bytes: Uint8Array) => Uint8Array,
 ): Uint8Array {
   const headerBytes = msgpackEncode(header, { ignoreUndefined: true });
-  const signedLen = HEADER_PREFIX_LEN + headerBytes.length + payload.length;
+  const resolvedPayload =
+    typeof payload === 'function' ? payload(headerBytes.slice()) : payload;
+  const signedLen = HEADER_PREFIX_LEN + headerBytes.length + resolvedPayload.length;
   const totalLen = signedLen + SIG_TRAILER_LEN;
 
   const out = new Uint8Array(totalLen);
@@ -109,7 +151,7 @@ export function encodeEnvelope(
   out[4] = ENVELOPE_VERSION;
   view.setUint32(5, headerBytes.length, false);
   out.set(headerBytes, HEADER_PREFIX_LEN);
-  out.set(payload, HEADER_PREFIX_LEN + headerBytes.length);
+  out.set(resolvedPayload, HEADER_PREFIX_LEN + headerBytes.length);
 
   const signature = sign(out.subarray(0, signedLen));
   if (signature.length !== ED25519_SIGNATURE_LEN) {
@@ -156,7 +198,7 @@ export function decodeEnvelope(bytes: Uint8Array): DecodedEnvelope {
     throw new Error(`Invalid signature length field: ${sigLen}`);
   }
 
-  const headerBytes = bytes.subarray(HEADER_PREFIX_LEN, payloadStart);
+  const headerBytes = bytes.slice(HEADER_PREFIX_LEN, payloadStart);
   const rawHeader = msgpackDecode(headerBytes);
   if (rawHeader === null || typeof rawHeader !== 'object' || Array.isArray(rawHeader)) {
     throw new Error('Envelope header must decode to an object');
@@ -170,14 +212,18 @@ export function decodeEnvelope(bytes: Uint8Array): DecodedEnvelope {
   return {
     envelopeVersion,
     header,
+    headerBytes,
     payload,
     signature,
     signedBytes,
   };
 }
 
-export function verifyEnvelope(envelope: DecodedEnvelope): VerifyEnvelopeResult {
-  const { header, payload, signature, signedBytes } = envelope;
+export function verifyEnvelope(
+  envelope: DecodedEnvelope,
+  expectations?: VerifyEnvelopeExpectations,
+): VerifyEnvelopeResult {
+  const { header, signature, signedBytes } = envelope;
 
   if (!Number.isInteger(header.minReaderVersion) || header.minReaderVersion < 1) {
     return { invalid: 'invalid minReaderVersion' };
@@ -187,37 +233,43 @@ export function verifyEnvelope(envelope: DecodedEnvelope): VerifyEnvelopeResult 
     return 'unsupported';
   }
 
-  if (header.kind !== 'batch' && header.kind !== 'snapshot' && header.kind !== 'manifest') {
+  if (
+    typeof header.kind !== 'string' ||
+    !Object.prototype.hasOwnProperty.call(EXPECTED_ENCRYPTION_BY_KIND, header.kind)
+  ) {
     return { invalid: 'invalid envelope kind' };
   }
 
-  if (header.encrypted !== false) {
-    return { invalid: 'encrypted envelopes are not supported in R1' };
+  if (
+    header.encryption !== 'data-key' &&
+    header.encryption !== 'sealed' &&
+    header.encryption !== 'none'
+  ) {
+    return { invalid: 'invalid envelope encryption mode' };
+  }
+
+  const expectedEncryption = EXPECTED_ENCRYPTION_BY_KIND[header.kind];
+  if (header.encryption !== expectedEncryption) {
+    return {
+      invalid: `encryption '${header.encryption}' is not allowed for kind '${header.kind}'`,
+    };
+  }
+
+  if (header.encryption === 'data-key') {
+    if (
+      typeof header.epoch !== 'number' ||
+      !Number.isInteger(header.epoch) ||
+      header.epoch < 1 ||
+      header.epoch > MAX_EPOCH
+    ) {
+      return { invalid: 'invalid or missing epoch for data-key envelope' };
+    }
+  } else if (header.epoch !== undefined) {
+    return { invalid: `epoch must be omitted for ${header.encryption} envelope` };
   }
 
   if (typeof header.vaultId !== 'string' || header.vaultId.length === 0) {
     return { invalid: 'missing vaultId' };
-  }
-
-  if (header.parts !== undefined) {
-    if (!Array.isArray(header.parts)) {
-      return { invalid: 'invalid parts field' };
-    }
-    for (const part of header.parts) {
-      if (
-        part === null ||
-        typeof part !== 'object' ||
-        typeof part.docId !== 'string' ||
-        part.docId.length === 0 ||
-        !Number.isInteger(part.offset) ||
-        part.offset < 0 ||
-        !Number.isInteger(part.length) ||
-        part.length < 0 ||
-        part.offset + part.length > payload.length
-      ) {
-        return { invalid: 'invalid batch part bounds' };
-      }
-    }
   }
 
   if (!(header.publicKey instanceof Uint8Array) || header.publicKey.length !== ED25519_PUBLIC_KEY_LEN) {
@@ -247,6 +299,24 @@ export function verifyEnvelope(envelope: DecodedEnvelope): VerifyEnvelopeResult 
     return { invalid: `signature verification error: ${message}` };
   }
 
+  if (expectations?.expectedKind !== undefined && header.kind !== expectations.expectedKind) {
+    return { invalid: `expected ${expectations.expectedKind} envelope, got ${header.kind}` };
+  }
+
+  if (
+    expectations?.expectedVaultId !== undefined &&
+    header.vaultId !== expectations.expectedVaultId
+  ) {
+    return { invalid: 'vaultId does not match expected vault' };
+  }
+
+  if (
+    expectations?.expectedDeviceId !== undefined &&
+    header.deviceId !== expectations.expectedDeviceId
+  ) {
+    return { invalid: 'deviceId does not match key prefix' };
+  }
+
   return 'ok';
 }
 
@@ -255,12 +325,20 @@ export function verifyEnvelope(envelope: DecodedEnvelope): VerifyEnvelopeResult 
 // ---------------------------------------------------------------------------
 
 const MAX_SEQ = 999_999_999_999;
+const MAX_TIME_MS = 9_999_999_999_999;
 
 export function pad12(n: number): string {
   if (!Number.isInteger(n) || n < 0 || n > MAX_SEQ) {
     throw new RangeError(`Sequence number out of range [0, ${MAX_SEQ}]: ${n}`);
   }
   return String(n).padStart(12, '0');
+}
+
+export function pad13(n: number): string {
+  if (!Number.isInteger(n) || n < 0 || n > MAX_TIME_MS) {
+    throw new RangeError(`Timestamp out of range [0, ${MAX_TIME_MS}]: ${n}`);
+  }
+  return String(n).padStart(13, '0');
 }
 
 export function parseSeq(key: string): number {
@@ -295,4 +373,31 @@ export function mirrorKey(vaultId: string, diskPath: string): string {
 
 export function vaultJsonKey(vaultId: string): string {
   return `${vaultId}/vault.json`;
+}
+
+export function memberLogKey(vaultId: string, seq: number, hash16: string): string {
+  return `${vaultId}/members/log/${pad12(seq)}-${hash16}`;
+}
+
+export function inviteKey(vaultId: string, inviteId: string): string {
+  return `${vaultId}/join-requests/${inviteId}/invite`;
+}
+
+export function joinRequestKey(vaultId: string, inviteId: string): string {
+  return `${vaultId}/join-requests/${inviteId}/request`;
+}
+
+export function grantKey(vaultId: string, inviteId: string, ownerDeviceId: string): string {
+  return `${vaultId}/join-requests/${inviteId}/grant/${ownerDeviceId}`;
+}
+
+export function secretKeyRingKey(vaultId: string, epoch: number, recipientId: string): string {
+  if (!Number.isInteger(epoch) || epoch < 1 || epoch > MAX_SEQ) {
+    throw new RangeError(`Epoch out of range [1, ${MAX_SEQ}]: ${epoch}`);
+  }
+  return `${vaultId}/keys/secret/${pad12(epoch)}/${recipientId}`;
+}
+
+export function gcLogKey(vaultId: string, timeMs: number, ownerDeviceId: string): string {
+  return `${vaultId}/gc-log/${pad13(timeMs)}-${ownerDeviceId}`;
 }

@@ -135,7 +135,7 @@ function createHarness(opts?: {
   const localStore = opts?.localStore ?? new InMemoryLocalStore();
   const objectStore = opts?.objectStore ?? new InMemoryObjectStore({ now: () => clock.now() });
   const secureStore = opts?.secureStore ?? makeSecureStore();
-  const identity = loadOrCreate(secureStore, vaultId, makeRandom(opts?.seed ?? 42));
+  const identity = loadOrCreate(secureStore, makeRandom(opts?.seed ?? 42));
   const vault = new VaultModel(identity.mainPeer);
   const outbox = new Outbox(localStore, clock);
   const status = new BackupStatusObservable();
@@ -304,7 +304,8 @@ describe('Uploader', () => {
         minReaderVersion: 1,
         pluginVersion: '0.2.0',
         loroVersion: '1.21.1',
-        encrypted: false,
+        encryption: 'data-key',
+        epoch: 1,
         vaultId: h.vaultId,
         deviceId: h.identity.deviceId,
         publicKey: h.identity.publicKey,

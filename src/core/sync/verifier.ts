@@ -34,30 +34,11 @@ export function verifyBatch(
   env: DecodedEnvelope,
   expectations?: VerifyBatchExpectations,
 ): VerifyEnvelopeResult {
-  const baseResult = verifyEnvelope(env);
-  if (baseResult !== 'ok') {
-    return baseResult;
-  }
-
-  if (env.header.kind !== 'batch') {
-    return { invalid: `expected batch envelope, got ${env.header.kind}` };
-  }
-
-  if (
-    expectations?.expectedVaultId !== undefined &&
-    env.header.vaultId !== expectations.expectedVaultId
-  ) {
-    return { invalid: 'vaultId does not match expected vault' };
-  }
-
-  if (
-    expectations?.expectedDeviceId !== undefined &&
-    env.header.deviceId !== expectations.expectedDeviceId
-  ) {
-    return { invalid: 'deviceId does not match key prefix' };
-  }
-
-  return 'ok';
+  return verifyEnvelope(env, {
+    expectedKind: 'batch',
+    expectedVaultId: expectations?.expectedVaultId,
+    expectedDeviceId: expectations?.expectedDeviceId,
+  });
 }
 
 /**
