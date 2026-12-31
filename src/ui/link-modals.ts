@@ -1,197 +1,91 @@
-import { decode, encode } from '@msgpack/msgpack';
 import { Html5Qrcode } from 'html5-qrcode';
 import { App, Modal, Notice, Setting } from 'obsidian';
 import * as QRCode from 'qrcode';
-import type P2PSyncPlugin from '../main';
+import type { MemberRole } from '../core/members/log';
+import { decodeQrPayload, encodeQrPayload, type InviteQrPayload, type QrPayload, type RelinkQrPayload } from '../core/members/service';
 import { logger } from '../utils/logger';
 
+export { decodeQrPayload, encodeQrPayload, type InviteQrPayload, type QrPayload, type RelinkQrPayload };
+
 export const LINK_QR_WARNING =
-  'Anyone who sees this code can read and change your vault.';
+  'Anyone with this code can read encrypted objects and object names, but not their contents.';
 
-export interface LinkQrPayload {
-  v: 1;
-  vaultId: string;
-  s3Endpoint: string;
-  s3Region: string;
-  s3BucketName: string;
-  s3AccessKeyId: string;
-  s3SecretAccessKey: string;
+export interface ScannedQrHandlers {
+  onInvite: (payload: InviteQrPayload, raw: string) => Promise<void> | void;
+  onRelink: (payload: RelinkQrPayload, raw: string) => Promise<void> | void;
+}
+export interface ShowInviteQrOptions { payload: InviteQrPayload | string; displayName?: string; role?: MemberRole; expiresAt?: number; }
+export type RelinkQrSource = RelinkQrPayload | string | (() => RelinkQrPayload | string);
+
+function resolveTypedQr<T extends QrPayload['type']>(
+  input: QrPayload | string,
+  expectedType: T,
+): { encoded: string; decoded: Extract<QrPayload, { type: T }> } {
+  const encoded = typeof input === 'string' ? input.trim() : encodeQrPayload(input);
+  const decoded = decodeQrPayload(encoded);
+  if (decoded.type !== expectedType) throw new Error(`Expected a "${expectedType}" QR code, got "${decoded.type}".`);
+  return { encoded, decoded: decoded as Extract<QrPayload, { type: T }> };
 }
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** Validates a v1 QR payload (raw base64url string or object) and dispatches on `type`. */
+export async function dispatchScannedQr(payload: string | QrPayload, handlers: ScannedQrHandlers): Promise<QrPayload> {
+  const encoded = typeof payload === 'string' ? payload.trim() : encodeQrPayload(payload);
+  const decoded = decodeQrPayload(encoded);
+  if (decoded.type === 'invite') await handlers.onInvite(decoded, encoded);
+  else await handlers.onRelink(decoded, encoded);
+  return decoded;
 }
 
-function base64UrlToBytes(input: string): Uint8Array {
-  const cleaned = input.trim().replace(/-/g, '+').replace(/_/g, '/');
-  const pad = cleaned.length % 4 === 0 ? '' : '='.repeat(4 - (cleaned.length % 4));
-  const binary = atob(cleaned + pad);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    out[i] = binary.charCodeAt(i);
+async function renderQrModal(
+  contentEl: HTMLElement,
+  opts: { title: string; subtitle?: string; encoded?: string; error?: string; alt?: string; copyLabel?: string; copyNotice?: string },
+): Promise<void> {
+  contentEl.empty();
+  contentEl.createEl('h2', { text: opts.title, cls: 'p2p-modal-title' });
+  const warn = contentEl.createEl('p', { text: LINK_QR_WARNING, cls: 'p2p-modal-warning mod-warning' });
+  Object.assign(warn.style, { fontWeight: '600', color: 'var(--text-warning, var(--text-error))' });
+  if (opts.error || !opts.encoded) { contentEl.createEl('p', { text: opts.error ?? 'QR code is unavailable.', cls: 'p2p-modal-desc' }); return; }
+  if (opts.subtitle) contentEl.createEl('p', { text: opts.subtitle, cls: 'p2p-modal-desc' });
+  const img = contentEl.createDiv({ cls: 'p2p-qr-wrap' }).createEl('img');
+  img.alt = opts.alt ?? 'Vault QR code';
+  try { img.src = await QRCode.toDataURL(opts.encoded, { width: 300, margin: 2 }); }
+  catch (err) {
+    logger.error('Failed to render QR code', { error: err instanceof Error ? err.message : String(err) });
+    contentEl.createEl('p', { text: 'Failed to generate QR code.' });
   }
-  return out;
+  const encoded = opts.encoded;
+  new Setting(contentEl).setName(opts.copyLabel ?? 'Copy code').setDesc('Use this if camera scanning is unavailable.')
+    .addButton((btn) => btn.setButtonText('Copy').onClick(async () => { await navigator.clipboard.writeText(encoded); new Notice(opts.copyNotice ?? 'Code copied to clipboard.'); }));
 }
 
-export function encodeLinkPayload(payload: LinkQrPayload): string {
-  return bytesToBase64Url(encode(payload));
-}
-
-export function decodeLinkPayload(raw: string): LinkQrPayload {
-  let decoded: unknown;
-  try {
-    decoded = decode(base64UrlToBytes(raw));
-  } catch {
-    throw new Error('Invalid link code: could not decode payload.');
-  }
-
-  if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
-    throw new Error('Invalid link code: expected an object payload.');
-  }
-
-  const obj = decoded as Record<string, unknown>;
-  if (obj.v !== 1) {
-    throw new Error(`Unsupported link code version: ${String(obj.v)}`);
-  }
-
-  const requiredFields = [
-    'vaultId',
-    's3Endpoint',
-    's3Region',
-    's3BucketName',
-    's3AccessKeyId',
-    's3SecretAccessKey',
-  ] as const;
-
-  for (const field of requiredFields) {
-    const val = obj[field];
-    if (typeof val !== 'string' || val.trim().length === 0) {
-      throw new Error(`Invalid link code: missing required field "${field}".`);
-    }
-  }
-
-  return {
-    v: 1,
-    vaultId: (obj.vaultId as string).trim(),
-    s3Endpoint: (obj.s3Endpoint as string).trim(),
-    s3Region: (obj.s3Region as string).trim(),
-    s3BucketName: (obj.s3BucketName as string).trim(),
-    s3AccessKeyId: (obj.s3AccessKeyId as string).trim(),
-    s3SecretAccessKey: (obj.s3SecretAccessKey as string).trim(),
-  };
-}
-
-export class ShowLinkQrModal extends Modal {
-  constructor(
-    app: App,
-    private readonly plugin: P2PSyncPlugin,
-  ) {
-    super(app);
-  }
-
+export class ShowInviteQrModal extends Modal {
+  constructor(app: App, private readonly input: ShowInviteQrOptions | InviteQrPayload | string) { super(app); }
   async onOpen(): Promise<void> {
-    const { contentEl } = this;
-    contentEl.empty();
-
-    contentEl.createEl('h2', { text: 'Link another device', cls: 'p2p-modal-title' });
-
-    const warningEl = contentEl.createEl('p', {
-      text: LINK_QR_WARNING,
-      cls: 'p2p-modal-warning mod-warning',
-    });
-    warningEl.style.fontWeight = '600';
-    warningEl.style.color = 'var(--text-warning, var(--text-error))';
-
-    const { settings } = this.plugin;
-    const credential = this.plugin.getBucketCredential();
-    if (!settings.vaultId || !settings.s3Endpoint || !settings.s3BucketName || !credential) {
-      contentEl.createEl('p', {
-        text: 'Configure your bucket settings and create or join a vault first.',
-      });
-      return;
-    }
-
-    const encoded = encodeLinkPayload({
-      v: 1,
-      vaultId: settings.vaultId,
-      s3Endpoint: settings.s3Endpoint,
-      s3Region: settings.s3Region || 'us-east-1',
-      s3BucketName: settings.s3BucketName,
-      s3AccessKeyId: credential.accessKeyId,
-      s3SecretAccessKey: credential.secretAccessKey,
-    });
-
-    const qrContainer = contentEl.createDiv({ cls: 'p2p-qr-wrap' });
-    const img = qrContainer.createEl('img');
-    img.alt = 'Vault link QR code';
-
+    const opts: ShowInviteQrOptions = typeof this.input === 'string' || ('v' in this.input && 'type' in this.input) ? { payload: this.input } : this.input;
+    const title = opts.displayName ? `Invite ${opts.displayName}` : 'Invite code';
     try {
-      img.src = await QRCode.toDataURL(encoded, { width: 300, margin: 2 });
-    } catch (err) {
-      logger.error('Failed to render link QR code', {
-        error: err instanceof Error ? err.message : String(err),
+      const { encoded, decoded } = resolveTypedQr(opts.payload, 'invite');
+      await renderQrModal(this.contentEl, {
+        title, encoded, alt: 'Vault invite QR code', copyLabel: 'Copy invite code', copyNotice: 'Invite code copied to clipboard.',
+        subtitle: `Single-use invite${opts.role ? ` (${opts.role})` : ''}. Expires ${new Date(opts.expiresAt ?? decoded.expiresAt).toLocaleString()}.`,
       });
-      contentEl.createEl('p', { text: 'Failed to generate QR code.' });
-    }
-
-    new Setting(contentEl)
-      .setName('Copy link code')
-      .setDesc('Use this if camera scanning is unavailable.')
-      .addButton((btn) =>
-        btn.setButtonText('Copy').onClick(async () => {
-          await navigator.clipboard.writeText(encoded);
-          new Notice('Link code copied to clipboard.');
-        }),
-      );
+    } catch (err) { await renderQrModal(this.contentEl, { title, error: err instanceof Error ? err.message : String(err) }); }
   }
-
-  onClose(): void {
-    this.contentEl.empty();
-  }
+  onClose(): void { this.contentEl.empty(); }
 }
 
-class ConfirmOverwriteVaultModal extends Modal {
-  constructor(
-    app: App,
-    private readonly currentVaultId: string,
-    private readonly nextVaultId: string,
-    private readonly onConfirm: () => Promise<void>,
-  ) {
-    super(app);
+export class ShowRelinkQrModal extends Modal {
+  constructor(app: App, private readonly source: RelinkQrSource) { super(app); }
+  async onOpen(): Promise<void> {
+    try {
+      const { encoded } = resolveTypedQr(typeof this.source === 'function' ? this.source() : this.source, 'relink');
+      await renderQrModal(this.contentEl, {
+        title: 'Re-link code', encoded, alt: 'Vault re-link QR code', copyLabel: 'Copy re-link code', copyNotice: 'Re-link code copied to clipboard.',
+        subtitle: 'Scan on an existing member device to update bucket settings and credentials.',
+      });
+    } catch (err) { await renderQrModal(this.contentEl, { title: 'Re-link code', error: err instanceof Error ? err.message : String(err) }); }
   }
-
-  onOpen(): void {
-    const { contentEl } = this;
-    contentEl.empty();
-    contentEl.createEl('h2', { text: 'Replace existing vault configuration?' });
-    contentEl.createEl('p', {
-      text: `This device is already linked to vault "${this.currentVaultId}". Replace it with "${this.nextVaultId}"?`,
-    });
-
-    new Setting(contentEl)
-      .addButton((btn) =>
-        btn.setButtonText('Cancel').onClick(() => {
-          this.close();
-        }),
-      )
-      .addButton((btn) =>
-        btn
-          .setButtonText('Replace and sync')
-          .setWarning()
-          .onClick(async () => {
-            this.close();
-            await this.onConfirm();
-          }),
-      );
-  }
-
-  onClose(): void {
-    this.contentEl.empty();
-  }
+  onClose(): void { this.contentEl.empty(); }
 }
 
 export class ScanLinkQrModal extends Modal {
@@ -203,7 +97,7 @@ export class ScanLinkQrModal extends Modal {
 
   constructor(
     app: App,
-    private readonly plugin: P2PSyncPlugin,
+    private readonly handlers: ScannedQrHandlers,
   ) {
     super(app);
   }
@@ -363,48 +257,21 @@ export class ScanLinkQrModal extends Modal {
   }
 
   private async handlePayloadString(raw: string): Promise<void> {
-    if (this.handled) {
-      return;
-    }
-
-    let payload: LinkQrPayload;
+    if (this.handled) return;
     try {
-      payload = decodeLinkPayload(raw);
+      decodeQrPayload(raw);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      new Notice(msg);
+      new Notice(err instanceof Error ? err.message : String(err));
       return;
     }
-
     this.handled = true;
     await this.stopCameraScanner();
     this.close();
-
-    const applySettings = async (): Promise<void> => {
-      this.plugin.settings.vaultId = payload.vaultId;
-      this.plugin.settings.s3Endpoint = payload.s3Endpoint;
-      this.plugin.settings.s3Region = payload.s3Region;
-      this.plugin.settings.s3BucketName = payload.s3BucketName;
-      await this.plugin.saveSettings();
-      await this.plugin.saveBucketCredentialsAndReconnect({
-        accessKeyId: payload.s3AccessKeyId,
-        secretAccessKey: payload.s3SecretAccessKey,
-      });
-      new Notice(`Linked to vault ${payload.vaultId}.`);
-    };
-
-    const existingVaultId = this.plugin.settings.vaultId.trim();
-    if (existingVaultId.length > 0 && existingVaultId !== payload.vaultId) {
-      new ConfirmOverwriteVaultModal(
-        this.app,
-        existingVaultId,
-        payload.vaultId,
-        applySettings,
-      ).open();
-      return;
+    try {
+      await dispatchScannedQr(raw, this.handlers);
+    } catch (err) {
+      new Notice(err instanceof Error ? err.message : String(err));
     }
-
-    await applySettings();
   }
 
   onClose(): void {

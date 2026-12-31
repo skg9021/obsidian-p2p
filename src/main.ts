@@ -12,7 +12,7 @@ import { type BucketCredential, loadBucketCredential } from './core/members/cryp
 import type { BucketCheckResult, SyncCore } from './core/sync-core';
 import { P2PSettingTab } from './settings';
 import { DEFAULT_SETTINGS, type P2PSettings } from './settings-types';
-import { ShowLinkQrModal } from './ui/link-modals';
+import { ShowRelinkQrModal } from './ui/link-modals';
 import { updateLoroState } from './ui/loroStore';
 import { HistoryDiffView, VIEW_TYPE_HISTORY_DIFF } from './ui/views/HistoryDiffView';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
@@ -48,7 +48,7 @@ export default class P2PSyncPlugin extends Plugin {
       plugin: this,
       getCore: () => this.getSyncCore(),
       showLinkQr: () => {
-        new ShowLinkQrModal(this.app, this).open();
+        new ShowRelinkQrModal(this.app, () => { throw new Error('Re-link code unavailable.'); }).open();
       },
       toggleSidebar: () => this.toggleSidebar(),
     });
