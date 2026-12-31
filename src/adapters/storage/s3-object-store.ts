@@ -1,8 +1,10 @@
 import {
+  DeleteObjectsCommand,
   GetBucketLifecycleConfigurationCommand,
   GetBucketVersioningCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  type LifecycleRule,
   ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
@@ -61,6 +63,35 @@ function extractErrorInfo(err: unknown): {
   return { status: undefined, name: undefined, message: String(err) };
 }
 
+const DELETE_CHUNK_SIZE = 1000;
+
+const S3_ERROR_STATUS: Record<string, number> = {
+  AccessDenied: 403,
+  AccountProblem: 403,
+  InvalidAccessKeyId: 403,
+  SignatureDoesNotMatch: 403,
+  NoSuchKey: 404,
+  NoSuchBucket: 404,
+  NotFound: 404,
+  PreconditionFailed: 412,
+  MalformedXML: 400,
+  InvalidArgument: 400,
+  InvalidRequest: 400,
+  BadDigest: 400,
+  TooManyRequests: 429,
+  SlowDown: 503,
+  ServiceUnavailable: 503,
+  InternalError: 500,
+};
+
+function s3ErrorCodeToStatus(code: string | undefined): number | undefined {
+  return code !== undefined ? S3_ERROR_STATUS[code] : undefined;
+}
+
+function extractRulePrefix(rule: LifecycleRule): string {
+  return rule.Filter?.Prefix ?? rule.Filter?.And?.Prefix ?? rule.Prefix ?? '';
+}
+
 function toObjectStoreError(op: ObjectStoreOp, err: unknown): ObjectStoreError {
   if (err instanceof ObjectStoreError) {
     return err;
@@ -71,8 +102,7 @@ function toObjectStoreError(op: ObjectStoreOp, err: unknown): ObjectStoreError {
 
 /**
  * S3-compatible ObjectStore adapter built on `@aws-sdk/client-s3` and
- * `ObsidianHttpHandler` (`requestUrl`). Intentionally omits `delete` and
- * never writes `.probe` objects.
+ * `ObsidianHttpHandler` (`requestUrl`). Never writes `.probe` objects.
  */
 export class S3ObjectStore implements ObjectStore {
   private readonly client: S3Client;
@@ -162,8 +192,11 @@ export class S3ObjectStore implements ObjectStore {
         .filter((item): item is typeof item & { Key: string } => typeof item.Key === 'string')
         .map((item) => ({
           key: item.Key,
-          size: item.Size ?? 0,
-          lastModified: item.LastModified ? item.LastModified.getTime() : 0,
+          size: typeof item.Size === 'number' && Number.isFinite(item.Size) ? item.Size : 0,
+          lastModified:
+            item.LastModified instanceof Date && !Number.isNaN(item.LastModified.getTime())
+              ? item.LastModified.getTime()
+              : 0,
         }));
       const prefixes = (response.CommonPrefixes ?? [])
         .map((cp) => cp.Prefix)
@@ -223,17 +256,62 @@ export class S3ObjectStore implements ObjectStore {
   }
 
   async delete(
-    _keys: string[],
+    keys: string[],
   ): Promise<{ deleted: string[]; failed: Array<{ key: string; status?: number }> }> {
-    throw new ObjectStoreError('delete', undefined, 'delete not implemented yet');
+    if (keys.length === 0) {
+      return { deleted: [], failed: [] };
+    }
+
+    const deleted: string[] = [];
+    const failed: Array<{ key: string; status?: number }> = [];
+
+    for (let i = 0; i < keys.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = keys.slice(i, i + DELETE_CHUNK_SIZE);
+      try {
+        const response = await this.client.send(
+          new DeleteObjectsCommand({
+            Bucket: this.bucket,
+            Delete: {
+              Objects: chunk.map((key) => ({ Key: key })),
+              Quiet: false,
+            },
+          }),
+        );
+        for (const item of response.Deleted ?? []) {
+          if (typeof item.Key === 'string') {
+            deleted.push(item.Key);
+          }
+        }
+        for (const errItem of response.Errors ?? []) {
+          if (typeof errItem.Key === 'string') {
+            const status = s3ErrorCodeToStatus(errItem.Code);
+            failed.push(
+              status !== undefined ? { key: errItem.Key, status } : { key: errItem.Key },
+            );
+          }
+        }
+      } catch (err: unknown) {
+        const { status, name } = extractErrorInfo(err);
+        const mappedStatus = status ?? s3ErrorCodeToStatus(name);
+        for (const key of chunk) {
+          failed.push(mappedStatus !== undefined ? { key, status: mappedStatus } : { key });
+        }
+      }
+    }
+
+    return { deleted, failed };
   }
 
-  async getBucketMetadata(_prefix?: string): Promise<BucketMetadata> {
-    const [versioning, lifecycle] = await Promise.all([
+  async getBucketMetadata(prefix?: string): Promise<BucketMetadata> {
+    const [versioning, lifecycleInfo] = await Promise.all([
       this.fetchVersioning(),
-      this.fetchLifecycle(),
+      this.fetchLifecycle(prefix),
     ]);
-    return { versioning, lifecycle, hiddenVersionDays: null };
+    return {
+      versioning,
+      lifecycle: lifecycleInfo.lifecycle,
+      hiddenVersionDays: lifecycleInfo.hiddenVersionDays,
+    };
   }
 
   destroy(): void {
@@ -257,18 +335,42 @@ export class S3ObjectStore implements ObjectStore {
     }
   }
 
-  private async fetchLifecycle(): Promise<BucketMetadata['lifecycle']> {
+  private async fetchLifecycle(
+    prefix?: string,
+  ): Promise<{ lifecycle: BucketMetadata['lifecycle']; hiddenVersionDays: number | null }> {
     try {
       const response = await this.client.send(
         new GetBucketLifecycleConfigurationCommand({ Bucket: this.bucket }),
       );
-      return (response.Rules?.length ?? 0) > 0 ? 'configured' : 'none';
+      const applicableRules = (response.Rules ?? []).filter((rule) => {
+        if (rule.Status !== 'Enabled') {
+          return false;
+        }
+        const rulePrefix = extractRulePrefix(rule);
+        return (
+          rulePrefix.length === 0 || (prefix !== undefined && prefix.startsWith(rulePrefix))
+        );
+      });
+
+      if (applicableRules.length === 0) {
+        return { lifecycle: 'none', hiddenVersionDays: null };
+      }
+
+      let minDays: number | null = null;
+      for (const rule of applicableRules) {
+        const days = rule.NoncurrentVersionExpiration?.NoncurrentDays;
+        if (typeof days === 'number' && Number.isFinite(days)) {
+          minDays = minDays === null ? days : Math.min(minDays, days);
+        }
+      }
+
+      return { lifecycle: 'configured', hiddenVersionDays: minDays };
     } catch (err: unknown) {
       const { status, name } = extractErrorInfo(err);
       if (status === 404 || name === 'NoSuchLifecycleConfiguration') {
-        return 'none';
+        return { lifecycle: 'none', hiddenVersionDays: null };
       }
-      return 'unknown';
+      return { lifecycle: 'unknown', hiddenVersionDays: null };
     }
   }
 }

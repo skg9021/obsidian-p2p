@@ -90,6 +90,8 @@ export interface CreateVaultResult {
   alreadyExisted: boolean;
 }
 
+export const MIN_HIDDEN_VERSION_DAYS = 30;
+
 export interface BucketCheckResult {
   ok: boolean;
   list: 'pass' | 'fail';
@@ -97,7 +99,27 @@ export interface BucketCheckResult {
   vaultJson: 'found' | 'missing' | 'invalid' | 'skipped';
   conditionalPut: 'supported' | 'fallback' | 'unknown';
   metadata: BucketMetadata;
+  warnings: string[];
   errors: string[];
+}
+
+export function computeBucketWarnings(metadata: BucketMetadata): string[] {
+  const warnings: string[] = [];
+  if (metadata.versioning !== 'enabled') {
+    warnings.push(
+      `Bucket versioning is ${metadata.versioning}: overwritten or hidden files cannot be restored.`,
+    );
+  }
+  if (metadata.hiddenVersionDays === null) {
+    warnings.push(
+      'No enabled lifecycle rule for hidden versions: deleted files will never free space.',
+    );
+  } else if (metadata.hiddenVersionDays < MIN_HIDDEN_VERSION_DAYS) {
+    warnings.push(
+      `Lifecycle rule purges hidden versions after ${metadata.hiddenVersionDays} day(s) (minimum recommended: ${MIN_HIDDEN_VERSION_DAYS} days).`,
+    );
+  }
+  return warnings;
 }
 
 export interface SyncCorePorts {
@@ -977,7 +999,9 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         hiddenVersionDays: null,
       };
       try {
-        metadata = await ports.objectStore.getBucketMetadata();
+        metadata = await ports.objectStore.getBucketMetadata(
+          currentVaultId.length > 0 ? `${currentVaultId}/` : undefined,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         ports.logger.debug('getBucketMetadata failed during checkBucket', { error: msg });
@@ -986,6 +1010,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       const cachedCond = await ports.localStore.get<boolean>('meta', META_CONDITIONAL_PUT_KEY);
       const conditionalPut: 'supported' | 'fallback' | 'unknown' =
         cachedCond === true ? 'supported' : cachedCond === false ? 'fallback' : 'unknown';
+      const warnings = computeBucketWarnings(metadata);
 
       return {
         ok: listStatus === 'pass' && getStatus !== 'fail' && vaultJsonStatus !== 'invalid',
@@ -994,6 +1019,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
         vaultJson: vaultJsonStatus,
         conditionalPut,
         metadata,
+        warnings,
         errors,
       };
     },

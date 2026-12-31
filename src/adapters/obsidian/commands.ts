@@ -69,12 +69,23 @@ export function registerCommands(deps: CommandDeps): void {
       if (!core) return;
       new Notice('Checking bucket...');
       const res = await core.checkBucket();
+      const warningSuffix =
+        res.warnings.length > 0 ? `\nWarnings:\n- ${res.warnings.join('\n- ')}` : '';
+      const lifecycleText =
+        res.metadata.hiddenVersionDays !== null
+          ? `${res.metadata.lifecycle} (${res.metadata.hiddenVersionDays}d)`
+          : res.metadata.lifecycle;
+      const noticeTimeout = res.warnings.length > 0 ? 10000 : undefined;
       if (res.ok) {
         new Notice(
-          `Bucket OK (vault.json: ${res.vaultJson}, versioning: ${res.metadata.versioning}, lifecycle: ${res.metadata.lifecycle})`,
+          `Bucket OK (vault.json: ${res.vaultJson}, versioning: ${res.metadata.versioning}, lifecycle: ${lifecycleText})${warningSuffix}`,
+          noticeTimeout,
         );
       } else {
-        new Notice(`Bucket check failed: ${res.errors.join('; ') || 'unknown error'}`);
+        new Notice(
+          `Bucket check failed: ${res.errors.join('; ') || 'unknown error'}${warningSuffix}`,
+          noticeTimeout,
+        );
       }
     },
   });

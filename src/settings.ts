@@ -134,16 +134,32 @@ export class P2PSettingTab extends PluginSettingTab {
             return;
           }
           const res = await core.checkBucket();
+          const lifecycleText =
+            res.metadata.hiddenVersionDays !== null
+              ? `${res.metadata.lifecycle} (${res.metadata.hiddenVersionDays}d)`
+              : res.metadata.lifecycle;
           const summary = [
             `List: ${res.list}`,
             `vault.json: ${res.vaultJson}`,
             `Versioning: ${res.metadata.versioning}`,
-            `Lifecycle: ${res.metadata.lifecycle}`,
+            `Lifecycle: ${lifecycleText}`,
             `Conditional PUT: ${res.conditionalPut}`,
           ].join(' · ');
-          checkResultEl.setText(
-            res.ok ? `OK — ${summary}` : `Failed — ${res.errors.join('; ') || summary}`,
-          );
+          checkResultEl.empty();
+          checkResultEl.createDiv({
+            text: res.ok ? `OK — ${summary}` : `Failed — ${res.errors.join('; ') || summary}`,
+          });
+          if (res.warnings.length > 0) {
+            const warningsEl = checkResultEl.createEl('ul', {
+              cls: 'p2p-bucket-check-warnings',
+            });
+            warningsEl.style.margin = '4px 0 0';
+            warningsEl.style.paddingLeft = '18px';
+            warningsEl.style.color = 'var(--text-warning)';
+            for (const warning of res.warnings) {
+              warningsEl.createEl('li', { text: `Warning: ${warning}` });
+            }
+          }
         }),
       )
       .addButton((btn) =>
