@@ -1,8 +1,11 @@
 import { App, Notice, PluginSettingTab, Setting, TextComponent } from 'obsidian';
 import { exportDiagnosticsToVault } from './adapters/obsidian/commands';
+import { LocalSecureStore } from './adapters/obsidian/local-secure-store';
+import type { BucketAddress } from './bootstrapper';
 import { generateNatureDeviceName } from './core/history/device-names';
+import { type BucketCredential, SECURE_KEY_BUCKET_CREDENTIAL } from './core/members/crypto';
+import { generateVaultId } from './core/sync-core';
 import type P2PSyncPlugin from './main';
-import { hasCompleteS3Settings } from './settings-types';
 import { ScanLinkQrModal, ShowLinkQrModal } from './ui/link-modals';
 
 export { DEFAULT_SETTINGS, type P2PSettings } from './settings-types';
@@ -72,31 +75,36 @@ export class P2PSettingTab extends PluginSettingTab {
           }),
       );
 
+    const hasVault = this.plugin.settings.vaultId.trim().length > 0;
+    const storedCredential = this.plugin.getBucketCredential();
+    let draftAccessKeyId = '';
+    let draftSecretAccessKey = '';
+
+    const getBucketAddress = (): BucketAddress => ({
+      endpoint: this.plugin.settings.s3Endpoint.trim(),
+      region: this.plugin.settings.s3Region.trim() || 'us-east-1',
+      bucket: this.plugin.settings.s3BucketName.trim(),
+    });
+    const getDraftCred = (): BucketCredential | null =>
+      draftAccessKeyId && draftSecretAccessKey ? { accessKeyId: draftAccessKeyId, secretAccessKey: draftSecretAccessKey } : null;
+
     new Setting(containerEl)
       .setName('Access key ID')
-      .setDesc('S3 access key ID with read/write access to the bucket.')
+      .setDesc('S3 access key ID stored locally on this device (never written to data.json).')
       .addText((text) =>
-        text
-          .setPlaceholder('Access key ID')
-          .setValue(this.plugin.settings.s3AccessKeyId)
-          .onChange(async (value) => {
-            this.plugin.settings.s3AccessKeyId = value.trim();
-            await this.plugin.saveSettings();
-          }),
+        text.setPlaceholder(storedCredential ? '(saved on this device)' : 'Access key ID').setValue('').onChange((value) => {
+          draftAccessKeyId = value.trim();
+        }),
       );
 
     new Setting(containerEl)
       .setName('Secret access key')
-      .setDesc('S3 secret access key.')
+      .setDesc('S3 secret access key (held in memory until you save credentials or create a vault).')
       .addText((text) => {
         text.inputEl.type = 'password';
-        text
-          .setPlaceholder('Secret access key')
-          .setValue(this.plugin.settings.s3SecretAccessKey)
-          .onChange(async (value) => {
-            this.plugin.settings.s3SecretAccessKey = value.trim();
-            await this.plugin.saveSettings();
-          });
+        text.setPlaceholder(storedCredential ? '(saved on this device)' : 'Secret access key').setValue('').onChange((value) => {
+          draftSecretAccessKey = value.trim();
+        });
       });
 
     new Setting(containerEl)
@@ -117,23 +125,27 @@ export class P2PSettingTab extends PluginSettingTab {
     checkResultEl.style.fontSize = 'var(--font-ui-small)';
     checkResultEl.style.color = 'var(--text-muted)';
 
-    new Setting(containerEl)
+    const actionsSetting = new Setting(containerEl)
       .setName('Bucket actions')
-      .setDesc('Verify bucket connectivity or initialize a new vault in this bucket.')
+      .setDesc('Verify bucket connectivity, save credentials, or initialize a new vault.')
       .addButton((btn) =>
         btn.setButtonText('Check bucket').onClick(async () => {
-          if (!hasCompleteS3Settings(this.plugin.settings)) {
+          const address = getBucketAddress();
+          const draftCred = getDraftCred();
+          if ((draftAccessKeyId || draftSecretAccessKey) && !draftCred) {
+            new Notice('Please enter both Access key ID and Secret access key.');
+            return;
+          }
+          const cred = draftCred ?? storedCredential;
+          if (!address.endpoint || !address.bucket || !cred) {
             new Notice('Please fill in S3 endpoint, bucket name, and credentials first.');
             return;
           }
           checkResultEl.setText('Checking bucket...');
-          await this.plugin.reinitializeSync();
           const core = this.plugin.getSyncCore();
-          if (!core) {
-            checkResultEl.setText('Sync engine could not be initialized.');
-            return;
-          }
-          const res = await core.checkBucket();
+          const res = hasVault && !draftCred && core
+            ? await core.checkBucket()
+            : await this.plugin.checkBucketWithConfig(address, cred);
           const lifecycleText =
             res.metadata.hiddenVersionDays !== null
               ? `${res.metadata.lifecycle} (${res.metadata.hiddenVersionDays}d)`
@@ -161,39 +173,71 @@ export class P2PSettingTab extends PluginSettingTab {
             }
           }
         }),
-      )
-      .addButton((btn) =>
-        btn
-          .setButtonText('Create vault in this bucket')
-          .setCta()
-          .onClick(async () => {
-            if (!hasCompleteS3Settings(this.plugin.settings)) {
-              new Notice('Please fill in S3 endpoint, bucket name, and credentials first.');
-              return;
-            }
-            await this.plugin.reinitializeSync();
-            const core = this.plugin.getSyncCore();
-            if (!core) {
-              new Notice('Sync engine could not be initialized.');
-              return;
-            }
-            try {
-              const created = await core.createVault(this.plugin.settings.vaultId || undefined);
-              this.plugin.settings.vaultId = created.vaultId;
-              await this.plugin.saveSettings();
-              await this.plugin.reinitializeSync();
-              new Notice(
-                created.alreadyExisted
-                  ? `Connected to existing vault ${created.vaultId}.`
-                  : `Created vault ${created.vaultId} in bucket.`,
-              );
-              this.display();
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              new Notice(`Failed to create vault: ${msg}`);
-            }
-          }),
       );
+
+    if (hasVault) {
+      actionsSetting.addButton((btn) =>
+        btn.setButtonText('Save credentials & reconnect').setCta().onClick(async () => {
+          const draftCred = getDraftCred();
+          if (!draftCred) { new Notice('Please enter both Access key ID and Secret access key.'); return; }
+          try {
+            await this.plugin.saveBucketCredentialsAndReconnect(draftCred);
+            new Notice('Credentials saved on this device. Reconnecting...');
+            this.display();
+          } catch (err) {
+            new Notice(`Failed to save credentials: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }),
+      );
+    } else {
+      actionsSetting.addButton((btn) =>
+        btn.setButtonText('Create vault in this bucket').setCta().onClick(async () => {
+          const address = getBucketAddress();
+          const draftCred = getDraftCred();
+          if (!address.endpoint || !address.bucket || !draftCred) {
+            new Notice('Please fill in S3 endpoint, bucket name, and credentials first.');
+            return;
+          }
+          const prevVaultId = this.plugin.settings.vaultId.trim();
+          const nextVaultId = prevVaultId || generateVaultId({ bytes: (n) => crypto.getRandomValues(new Uint8Array(n)) });
+          try {
+            this.plugin.settings.vaultId = nextVaultId;
+            await this.plugin.saveSettings();
+            await this.plugin.saveBucketCredentialsAndReconnect(draftCred);
+            const core = this.plugin.getSyncCore();
+            if (!core) throw new Error('Sync engine could not be initialized.');
+            const created = await core.createVault(nextVaultId);
+            new Notice(created.alreadyExisted ? `Connected to existing vault ${created.vaultId}.` : `Created vault ${created.vaultId} in bucket.`);
+            this.display();
+          } catch (err) {
+            this.plugin.settings.vaultId = prevVaultId;
+            await this.plugin.saveSettings();
+            if (!prevVaultId) new LocalSecureStore(this.app, nextVaultId).delete(SECURE_KEY_BUCKET_CREDENTIAL);
+            await this.plugin.reinitializeSync();
+            new Notice(`Failed to create vault: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }),
+      );
+    }
+
+    const gcFields: Array<['gcGraceDays' | 'gcIntervalDays' | 'storageQuotaGb', string, string, string]> = [
+      ['gcGraceDays', 'Cleanup grace period (days)', 'Minimum age before covered update files are reclaimed (default 180).', '180'],
+      ['gcIntervalDays', 'Cleanup interval (days)', 'How often owner devices run bucket cleanup (default 7).', '7'],
+      ['storageQuotaGb', 'Storage quota (GB)', 'Bucket quota in GB; warns at 75% usage (default 10).', '10'],
+    ];
+    for (const [key, name, desc, placeholder] of gcFields) {
+      new Setting(containerEl).setName(name).setDesc(desc).addText((text) => {
+        text.inputEl.type = 'number';
+        text.inputEl.min = '1';
+        text.setPlaceholder(placeholder).setValue(String(this.plugin.settings[key])).onChange(async (value) => {
+          const parsed = Number.parseInt(value.trim(), 10);
+          if (Number.isFinite(parsed) && parsed >= 1) {
+            this.plugin.settings[key] = parsed;
+            await this.plugin.saveSettings();
+          }
+        });
+      });
+    }
 
     new Setting(containerEl)
       .setName('Link devices')
@@ -298,10 +342,10 @@ export class P2PSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName('Poll interval (seconds)')
-      .setDesc('How often to check the bucket for changes from other devices (default 60 s).')
+      .setDesc('How often to check the bucket for changes from other devices (default 90 s).')
       .addText((text) =>
         text
-          .setPlaceholder('60')
+          .setPlaceholder('90')
           .setValue(String(this.plugin.settings.pollIntervalSeconds))
           .onChange(async (value) => {
             const parsed = Number.parseInt(value, 10);

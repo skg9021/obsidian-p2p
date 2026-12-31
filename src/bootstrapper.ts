@@ -12,10 +12,11 @@ import { attachStatusBar, type StatusBarController } from './adapters/obsidian/s
 import { IndexedDBLocalStore } from './adapters/storage/indexed-db.provider';
 import { S3ObjectStore } from './adapters/storage/s3-object-store';
 import { HistoryService } from './core/history/history.service';
-import type { Clock, PlatformEnv, Random } from './core/ports';
+import { type BucketCredential, loadBucketCredential, saveBucketCredential } from './core/members/crypto';
+import { type BucketMetadata, type Clock, type ObjectStore, ObjectStoreError, type PlatformEnv, type Random } from './core/ports';
 import { LogBuffer } from './core/sync/diagnostics';
-import { createSyncCore, type HistoryProvider, type SyncCore } from './core/sync-core';
-import { hasCompleteS3Settings, type P2PSettings } from './settings-types';
+import { type BucketCheckResult, computeBucketWarnings, createSyncCore, type HistoryProvider, type SyncCore } from './core/sync-core';
+import type { P2PSettings } from './settings-types';
 import { downloadQueue, syncStatus } from './ui/loroStore';
 import { attachLogBuffer, logger } from './utils/logger';
 
@@ -67,6 +68,50 @@ function createRandom(): Random {
   };
 }
 
+export interface BucketAddress { endpoint: string; region: string; bucket: string; }
+
+/** Runs a read-only bucket check against `store` without requiring a `vaultId`. */
+export async function checkBucketWithStore(store: ObjectStore, vaultId = ''): Promise<BucketCheckResult> {
+  const errors: string[] = [];
+  let list: 'pass' | 'fail' = 'pass';
+  const prefix = vaultId.trim() ? `${vaultId.trim()}/` : '';
+  try {
+    await store.list(prefix, { max: 1 });
+  } catch (err) {
+    list = 'fail';
+    const status = err instanceof ObjectStoreError ? err.status : undefined;
+    errors.push(`list failed${status !== undefined ? ` (HTTP ${status})` : ''}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  let metadata: BucketMetadata = { versioning: 'unknown', lifecycle: 'unknown', hiddenVersionDays: null };
+  try {
+    metadata = await store.getBucketMetadata(prefix || undefined);
+  } catch (err) {
+    logger.debug('getBucketMetadata failed during checkBucketWithConfig', { error: err instanceof Error ? err.message : String(err) });
+  }
+  return {
+    ok: list === 'pass', list, get: 'skipped', vaultJson: 'skipped', conditionalPut: 'unknown',
+    metadata, warnings: computeBucketWarnings(metadata), errors,
+  };
+}
+
+/** Checks bucket connectivity and lifecycle using a transient `S3ObjectStore`. */
+export async function checkBucketWithConfig(address: BucketAddress, credential: BucketCredential, vaultId = ''): Promise<BucketCheckResult> {
+  const store = new S3ObjectStore({
+    endpoint: address.endpoint.trim(), region: address.region.trim() || 'us-east-1',
+    bucket: address.bucket.trim(), accessKeyId: credential.accessKeyId.trim(), secretAccessKey: credential.secretAccessKey.trim(),
+  });
+  try { return await checkBucketWithStore(store, vaultId); } finally { store.destroy(); }
+}
+
+export function saveBucketCredentialForVault(app: App, vaultId: string, credential: BucketCredential): void {
+  const id = vaultId.trim();
+  if (!id) throw new Error('Cannot save bucket credentials before a vault ID is set.');
+  const accessKeyId = credential.accessKeyId.trim();
+  const secretAccessKey = credential.secretAccessKey.trim();
+  if (!accessKeyId || !secretAccessKey) throw new Error('Access key ID and secret access key are required.');
+  saveBucketCredential(new LocalSecureStore(app, id), { accessKeyId, secretAccessKey });
+}
+
 export interface BootstrapperCallbacks {
   onOpenSyncTab: () => void;
   onRefreshHistory: () => void;
@@ -100,11 +145,30 @@ export class P2PBootstrapper {
     return this.historyService;
   }
 
+  checkBucketWithConfig(address: BucketAddress, credential: BucketCredential, vaultId = ''): Promise<BucketCheckResult> {
+    return checkBucketWithConfig(address, credential, vaultId);
+  }
+
+  async saveBucketCredentialsAndReconnect(settings: P2PSettings, credential: BucketCredential): Promise<void> {
+    saveBucketCredentialForVault(this.app, settings.vaultId, credential);
+    await this.start(settings);
+  }
+
   async start(settings: P2PSettings): Promise<void> {
     await this.destroy();
 
-    if (!hasCompleteS3Settings(settings)) {
-      logger.info('[Bootstrapper] Bucket settings incomplete; sync core idle.');
+    const vaultId = settings.vaultId.trim();
+    const endpoint = settings.s3Endpoint.trim();
+    const bucket = settings.s3BucketName.trim();
+    if (!vaultId || !endpoint || !bucket) {
+      logger.info('[Bootstrapper] Bucket address or vaultId incomplete; sync core idle.');
+      return;
+    }
+
+    const secureStore = new LocalSecureStore(this.app, vaultId);
+    const credential = loadBucketCredential(secureStore);
+    if (!credential) {
+      logger.info('[Bootstrapper] Bucket credentials missing from LocalSecureStore; sync core idle.');
       return;
     }
 
@@ -119,21 +183,20 @@ export class P2PBootstrapper {
     const logBuffer = new LogBuffer({ clock });
     attachLogBuffer(logBuffer);
 
-    const localStore = new IndexedDBLocalStore(settings.vaultId || 'default');
+    const localStore = new IndexedDBLocalStore(vaultId);
     await localStore.initialize();
     this.localStore = localStore;
 
     const objectStore = new S3ObjectStore({
-      endpoint: settings.s3Endpoint,
-      region: settings.s3Region || 'us-east-1',
-      bucket: settings.s3BucketName,
-      accessKeyId: settings.s3AccessKeyId,
-      secretAccessKey: settings.s3SecretAccessKey,
+      endpoint,
+      region: settings.s3Region.trim() || 'us-east-1',
+      bucket,
+      accessKeyId: credential.accessKeyId,
+      secretAccessKey: credential.secretAccessKey,
     });
     this.objectStore = objectStore;
 
     const disk = new ObsidianFileSystem(this.app);
-    const secureStore = new LocalSecureStore(this.app, settings.vaultId || 'default');
     const watcher = new ObsidianVaultWatcher(this.app);
     this.watcher = watcher;
 
@@ -159,7 +222,7 @@ export class P2PBootstrapper {
         random,
         logger,
       },
-      vaultId: settings.vaultId,
+      vaultId,
       settings: {
         pollIntervalSeconds: settings.pollIntervalSeconds,
         maxLruNoteDocs: settings.maxLruNoteDocs,
