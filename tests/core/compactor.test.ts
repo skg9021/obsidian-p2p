@@ -27,7 +27,6 @@ import {
   VAULT_DOC_ID,
   encodeEnvelope,
   manifestKey,
-  mirrorKey,
   updateKey,
 } from '../../src/core/sync/envelope';
 import { Outbox } from '../../src/core/sync/outbox';
@@ -176,20 +175,15 @@ describe('Compactor', () => {
     expect(res.compacted).toBe(true);
     expect(res.manifestNum).toBe(1);
     expect(res.compactedDocIds).toEqual([VAULT_DOC_ID, 'doc-a']);
-    expect(res.mirrorWrittenPaths).toEqual(['NoteA.md']);
 
-    // Verify order: doc snapshots FIRST, manifest NEXT, mirror AFTER manifest
     const vaultSnapIdx = putOrder.findIndex((k) => k.includes('/snapshots/docs/vault/'));
     const docASnapIdx = putOrder.findIndex((k) => k.includes('/snapshots/docs/doc-a/'));
     const manifestIdx = putOrder.findIndex((k) => k.includes('/snapshots/manifest/'));
-    const mirrorIdx = putOrder.findIndex((k) => k === mirrorKey(h.vaultId, 'NoteA.md'));
-    const mirrorIndexIdx = putOrder.findIndex((k) => k === mirrorKey(h.vaultId, '_index.json'));
 
     expect(vaultSnapIdx).toBeGreaterThanOrEqual(0);
     expect(docASnapIdx).toBeGreaterThan(vaultSnapIdx);
     expect(manifestIdx).toBeGreaterThan(docASnapIdx);
-    expect(mirrorIdx).toBeGreaterThan(manifestIdx);
-    expect(mirrorIndexIdx).toBeGreaterThan(mirrorIdx);
+    expect(putOrder.some((k) => k.includes('/mirror/'))).toBe(false);
 
     // Compactor never deletes bucket objects
     expect(deleteCalls).toBe(0);
@@ -437,17 +431,7 @@ describe('Compactor', () => {
     expect(forced1.compacted).toBe(true);
     expect(forced1.manifestNum).toBe(1);
     expect(forced1.compactedDocIds).toEqual([VAULT_DOC_ID, 'doc-manual']);
-    expect(forced1.mirrorWrittenPaths).toEqual(['Manual.md']);
-
-    // Verify mirror markdown and _index.json were written
-    const decoder = new TextDecoder();
-    const mirrorBytes = await backing.get(mirrorKey(h.vaultId, 'Manual.md'));
-    expect(mirrorBytes).not.toBeNull();
-    expect(decoder.decode(mirrorBytes!)).toBe('Manual compaction content');
-
-    const indexBytes = await backing.get(mirrorKey(h.vaultId, '_index.json'));
-    expect(indexBytes).not.toBeNull();
-    expect(JSON.parse(decoder.decode(indexBytes!)).paths).toEqual(['Manual.md']);
+    expect((await backing.list(`${h.vaultId}/mirror/`)).entries).toEqual([]);
 
     // Immediately forcing again (< 24h, 0 new batches) still succeeds
     const forced2 = await compactor.compact({ force: true });
@@ -498,7 +482,6 @@ describe('Compactor', () => {
 
     // Write a note to disk and notify SyncCore without calling flushNow() first
     const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
     await disk.write('Notes/Hello.md', encoder.encode('# Hello\nFrom manual compact!'));
     await core.onDiskChange('Notes/Hello.md');
 
@@ -512,27 +495,17 @@ describe('Compactor', () => {
     expect(offlineRes.reason).toBe('offline');
     expect(await core.outbox.count()).toBeGreaterThan(0);
 
-    // Online -> compactNow flushes pending outbox, then writes snapshots + manifest + mirror/
     online = true;
     const res = await core.compactNow();
     expect(res.compacted).toBe(true);
     expect(res.manifestNum).toBe(1);
     expect(res.compactedDocIds).toContain(VAULT_DOC_ID);
     expect(res.compactedDocIds.length).toBe(2);
-    expect(res.mirrorWrittenPaths).toEqual(['Notes/Hello.md']);
     expect(await core.outbox.count()).toBe(0);
 
-    // Verify manifest, snapshots, and mirror/ exist in the bucket
     const manifestObj = await objectStore.get(manifestKey(vaultId, core.deviceId, 1));
     expect(manifestObj).not.toBeNull();
-
-    const mirrorBytes = await objectStore.get(mirrorKey(vaultId, 'Notes/Hello.md'));
-    expect(mirrorBytes).not.toBeNull();
-    expect(decoder.decode(mirrorBytes!)).toBe('# Hello\nFrom manual compact!');
-
-    const indexBytes = await objectStore.get(mirrorKey(vaultId, '_index.json'));
-    expect(indexBytes).not.toBeNull();
-    expect(JSON.parse(decoder.decode(indexBytes!)).paths).toEqual(['Notes/Hello.md']);
+    expect((await objectStore.list(`${vaultId}/mirror/`)).entries).toEqual([]);
 
     await core.stop();
   });
@@ -599,15 +572,13 @@ describe('Compactor', () => {
     expect(failedRes.compacted).toBe(false);
     expect(failedRes.reason).toBe('upload-failed');
     expect(await backing.get(manifestKey(vaultId, core.deviceId, 1))).toBeNull();
-    expect(await backing.get(mirrorKey(vaultId, 'Notes/Doc.md'))).toBeNull();
 
     // Once bucket recovers, compactNow flushes and compacts v2 cleanly
     failUpdatesPut = false;
     const okRes = await core.compactNow();
     expect(okRes.compacted).toBe(true);
     expect(okRes.manifestNum).toBe(1);
-    const mirrorBytes = await backing.get(mirrorKey(vaultId, 'Notes/Doc.md'));
-    expect(new TextDecoder().decode(mirrorBytes!)).toBe('v2-unflushed');
+    expect(await backing.get(manifestKey(vaultId, core.deviceId, 1))).not.toBeNull();
 
     await core.stop();
   });
@@ -743,8 +714,27 @@ describe('Compactor', () => {
     expect(forcedRes.compacted).toBe(true);
     expect(forcedRes.manifestNum).toBe(2);
     expect(forcedRes.compactedDocIds).toContain('doc-second');
-    expect(await backing.get(mirrorKey(h.vaultId, 'Second.md'))).not.toBeNull();
+    expect(await backing.get(manifestKey(h.vaultId, h.identity.deviceId, 2))).not.toBeNull();
 
+    await h.noteStore.close();
+  });
+
+  it('halts in-flight and future compactions once stop() is called', async () => {
+    const backing = new InMemoryObjectStore();
+    const origList = backing.list.bind(backing);
+    const h = createCompactorHarness({ objectStore: backing });
+    backing.list = async (p, o) => {
+      if (p.includes('/snapshots/manifest/')) h.compactor.stop();
+      return origList(p, o);
+    };
+    h.vault.createFile('Stop.md', 'md', 'doc-stop');
+    await h.compactor.recordBatches(COMPACTION_BATCH_THRESHOLD + 1);
+    const stopped = { compacted: false, reason: 'stopped', compactedDocIds: [] };
+    expect(await h.compactor.compactNow()).toEqual(stopped);
+    expect(await h.compactor.shouldCompact()).toBe(false);
+    expect(await h.compactor.maybeCompact()).toEqual(stopped);
+    expect(await h.compactor.compactNow()).toEqual(stopped);
+    expect(await backing.get(manifestKey(h.vaultId, h.identity.deviceId, 1))).toBeNull();
     await h.noteStore.close();
   });
 });

@@ -1,7 +1,6 @@
 import { decode as msgpackDecode, encode as msgpackEncode } from '@msgpack/msgpack';
 import { LoroDoc, VersionVector } from 'loro-crdt';
 import { NoteStore } from '../model/note-store';
-import { ComputedView, computeView } from '../model/tree-view';
 import { VaultModel } from '../model/vault-model';
 import {
   Clock,
@@ -20,7 +19,6 @@ import {
   decodeEnvelope,
   encodeEnvelope,
   manifestKey,
-  mirrorKey,
   parseSeq,
   snapshotKey,
   updateKey,
@@ -50,11 +48,8 @@ export const COMPACTION_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const META_LAST_COMPACTION_AT_KEY = 'compactor:lastAt';
 export const META_LAST_MANIFEST_NUM_KEY = 'compactor:lastManifestN';
 export const META_BATCHES_SINCE_MANIFEST_KEY = 'compactor:batchesSinceManifest';
-export const META_MIRROR_HASHES_KEY = 'mirror:hashes';
-export const MIRROR_INDEX_PATH = '_index.json';
 
 const MAX_MANIFEST_RETRY_ATTEMPTS = 8;
-const textEncoder = new TextEncoder();
 
 export type VersionVectorRecord = Record<string, number>;
 
@@ -85,16 +80,6 @@ export interface PolledBatchHeaderSummary {
   touchedDocIds: readonly string[];
 }
 
-export interface MirrorIndexPayload {
-  updatedAt: number;
-  paths: string[];
-}
-
-export interface MirrorWriteResult {
-  writtenPaths: string[];
-  livePaths: string[];
-}
-
 export interface CatchUpResult {
   mergedManifest: MergedManifestMap;
   vaultSnapshotCount: number;
@@ -106,7 +91,6 @@ export interface CompactionResult {
   reason?: string;
   manifestNum?: number;
   compactedDocIds: string[];
-  mirrorWrittenPaths: string[];
 }
 
 export interface CompactOptions {
@@ -705,67 +689,7 @@ export async function catchUpVault(opts: {
 }
 
 /**
- * Plain-markdown `mirror/` writer (§8 / G7 / D11):
- * - Plain `PUT` (overwrites allowed under `mirror/` only) for fetched notes
- *   whose text changed since last mirror write.
- * - Never mirrors placeholders.
- * - Rewrites `mirror/_index.json` with the current sorted list of live paths.
- * - Never deletes bucket objects.
- */
-export async function writeMirror(opts: {
-  vaultId: string;
-  view: ComputedView;
-  textByDocId: ReadonlyMap<string, string>;
-  objectStore: ObjectStore;
-  localStore: LocalStore;
-  clock: Clock;
-}): Promise<MirrorWriteResult> {
-  const prevHashes =
-    (await opts.localStore.get<Record<string, string>>('meta', META_MIRROR_HASHES_KEY)) ?? {};
-  const nextHashes: Record<string, string> = { ...prevHashes };
-  const writtenPaths: string[] = [];
-  const livePaths: string[] = [];
-
-  for (const [diskPath, entry] of opts.view.entries.entries()) {
-    if (entry.kind !== 'md' || !entry.fetched) {
-      // Never mirror placeholders or binary attachments
-      continue;
-    }
-    livePaths.push(diskPath);
-
-    const text = opts.textByDocId.get(entry.docId);
-    if (text === undefined) {
-      continue;
-    }
-
-    const bytes = textEncoder.encode(text);
-    const hash = sha256Hex(bytes);
-    if (prevHashes[diskPath] === hash) {
-      continue;
-    }
-
-    // Overwrites are explicitly allowed under mirror/ only
-    await opts.objectStore.put(mirrorKey(opts.vaultId, diskPath), bytes);
-    nextHashes[diskPath] = hash;
-    writtenPaths.push(diskPath);
-  }
-
-  livePaths.sort(compareLex);
-  const indexPayload: MirrorIndexPayload = {
-    updatedAt: opts.clock.now(),
-    paths: livePaths,
-  };
-  await opts.objectStore.put(
-    mirrorKey(opts.vaultId, MIRROR_INDEX_PATH),
-    textEncoder.encode(JSON.stringify(indexPayload, null, 2)),
-  );
-  await opts.localStore.put('meta', META_MIRROR_HASHES_KEY, nextHashes);
-
-  return { writtenPaths, livePaths };
-}
-
-/**
- * Sequential compactor and mirror writer (Item 40 / §8).
+ * Sequential compactor (Item 40 / §8).
  *
  * - Runs when > 200 batches have accumulated since the newest manifest or once
  *   per day, while foreground and `PlatformEnv.isWifiOrDesktop()`.
@@ -773,9 +697,8 @@ export async function writeMirror(opts: {
  * - Compacts docs sequentially one at a time (without polluting NoteStore LRU)
  *   to bound mobile WASM RAM.
  * - Uploads `snapshots/docs/<docId>/<sha256>` create-only (skip if `'exists'`),
- *   writes cumulative manifest `<n>` LAST with `ifNoneMatch` retry, and only
- *   then writes `mirror/<diskPath>` and `mirror/_index.json`.
- * - Skips when read-only. Never deletes bucket objects.
+ *   and writes cumulative manifest `<n>` LAST with `ifNoneMatch` retry.
+ * - Skips when read-only or stopped. Never deletes bucket objects.
  */
 export class Compactor {
   private readonly vaultId: string;
@@ -798,6 +721,7 @@ export class Compactor {
   private readonly conditionalPutState: { conditionalPut?: boolean } = {};
   private inFlight: Promise<CompactionResult> | null = null;
   private inFlightForced = false;
+  private stopped = false;
 
   constructor(opts: CompactorOptions) {
     this.vaultId = opts.vaultId;
@@ -825,8 +749,10 @@ export class Compactor {
     await this.localStore.put('meta', META_BATCHES_SINCE_MANIFEST_KEY, prev + count);
   }
 
+  stop(): void { this.stopped = true; }
+
   async shouldCompact(): Promise<boolean> {
-    if (this.verifier.isReadOnly()) {
+    if (this.stopped || this.verifier.isReadOnly()) {
       return false;
     }
     if (!this.platform.isOnline() || !this.platform.isWifiOrDesktop()) {
@@ -855,13 +781,13 @@ export class Compactor {
    * outbox-empty preconditions.
    */
   async compact(opts?: CompactOptions): Promise<CompactionResult> {
+    if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
     const force = opts?.force === true;
     if (!force && !(await this.shouldCompact())) {
       return {
         compacted: false,
         reason: 'threshold-not-met',
         compactedDocIds: [],
-        mirrorWrittenPaths: [],
       };
     }
     if (this.inFlight) {
@@ -871,6 +797,7 @@ export class Compactor {
       // A non-forced background compaction is in flight; wait for it to settle
       // (preserving single-flight) and then execute a fresh forced pass.
       await this.inFlight.catch(() => undefined);
+      if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
       if (this.inFlight) {
         return this.inFlight;
       }
@@ -952,28 +879,28 @@ export class Compactor {
     polledBatchHeaders: readonly PolledBatchHeaderSummary[],
     force: boolean,
   ): Promise<CompactionResult> {
+    if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
     if (this.vaultId.length === 0) {
-      return { compacted: false, reason: 'vault-not-configured', compactedDocIds: [], mirrorWrittenPaths: [] };
+      return { compacted: false, reason: 'vault-not-configured', compactedDocIds: [] };
     }
     if (this.verifier.isReadOnly()) {
-      return { compacted: false, reason: 'read-only', compactedDocIds: [], mirrorWrittenPaths: [] };
+      return { compacted: false, reason: 'read-only', compactedDocIds: [] };
     }
     if (!this.platform.isOnline()) {
       return {
         compacted: false,
         reason: force ? 'offline' : 'offline-or-metered',
         compactedDocIds: [],
-        mirrorWrittenPaths: [],
       };
     }
     if (!force && !this.platform.isWifiOrDesktop()) {
-      return { compacted: false, reason: 'offline-or-metered', compactedDocIds: [], mirrorWrittenPaths: [] };
+      return { compacted: false, reason: 'offline-or-metered', compactedDocIds: [] };
     }
 
     // Precondition: vault doc must have no pending outbox entries
     await this.outbox.drain();
     if (await this.outbox.hasPending(VAULT_DOC_ID)) {
-      return { compacted: false, reason: 'vault-outbox-pending', compactedDocIds: [], mirrorWrittenPaths: [] };
+      return { compacted: false, reason: 'vault-outbox-pending', compactedDocIds: [] };
     }
 
     // Flush dirty note docs to LocalStore('notes') so sequential reads are current
@@ -985,14 +912,14 @@ export class Compactor {
       verifier: this.verifier,
       logger: this.logger,
     });
+    if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
     if (this.verifier.isReadOnly()) {
-      return { compacted: false, reason: 'read-only', compactedDocIds: [], mirrorWrittenPaths: [] };
+      return { compacted: false, reason: 'read-only', compactedDocIds: [] };
     }
 
     const covered = await this.currentCoveredVector();
     const updatedDocs = new Map<string, ManifestDocEntry>();
     const compactedDocIds: string[] = [];
-    const textByDocId = new Map<string, string>();
 
     // 1. Compact vault doc first
     const vaultSnapshotBytes = this.vault.export('snapshot');
@@ -1018,10 +945,10 @@ export class Compactor {
 
     // 2. Compact each fetched markdown doc sequentially (one at a time to bound WASM RAM)
     const fetchedDocs = this.getFetchedDocs();
-    const view = computeView(this.vault, fetchedDocs);
     const candidateDocIds = Array.from(fetchedDocs).sort(compareLex);
 
     for (const docId of candidateDocIds) {
+      if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
       if (docId === VAULT_DOC_ID) continue;
       if (await this.outbox.hasPending(docId)) {
         // Outbox-empty precondition: skip docs with unuploaded local edits
@@ -1038,7 +965,6 @@ export class Compactor {
       tempDoc.import(storedBytes);
       const snapBytes = tempDoc.export({ mode: 'snapshot' });
       const vvRecord = versionVectorToRecord(tempDoc.version());
-      const noteText = tempDoc.getText('text').toString();
 
       const snapHash = sha256Hex(snapBytes);
       const snapWire = encodeSnapshotEnvelope({
@@ -1058,7 +984,6 @@ export class Compactor {
         covered,
       });
       compactedDocIds.push(docId);
-      textByDocId.set(docId, noteText);
     }
 
     // 3. Build cumulative manifest and write it LAST with ifNoneMatch retry on <n>
@@ -1070,6 +995,7 @@ export class Compactor {
     let writtenNum: number | undefined;
 
     for (let attempt = 0; attempt < MAX_MANIFEST_RETRY_ATTEMPTS; attempt++) {
+      if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
       const key = manifestKey(this.vaultId, this.identity.deviceId, manifestNum);
       const wire = encodeManifestEnvelope({
         vaultId: this.vaultId,
@@ -1103,27 +1029,15 @@ export class Compactor {
     await this.localStore.put('meta', META_LAST_COMPACTION_AT_KEY, this.clock.now());
     await this.localStore.put('meta', META_BATCHES_SINCE_MANIFEST_KEY, 0);
 
-    // 4. Write plain-markdown mirror/ projection ONLY AFTER manifest succeeds
-    const mirrorRes = await writeMirror({
-      vaultId: this.vaultId,
-      view,
-      textByDocId,
-      objectStore: this.objectStore,
-      localStore: this.localStore,
-      clock: this.clock,
-    });
-
     this.logger.info('Compaction complete', {
       manifestNum: writtenNum,
       compactedDocs: compactedDocIds.length,
-      mirrorWritten: mirrorRes.writtenPaths.length,
     });
 
     return {
       compacted: true,
       manifestNum: writtenNum,
       compactedDocIds,
-      mirrorWrittenPaths: mirrorRes.writtenPaths,
     };
   }
 }

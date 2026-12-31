@@ -366,11 +366,6 @@ export function blobKey(vaultId: string, sha256Hex: string): string {
   return `${vaultId}/blobs/${sha256Hex}`;
 }
 
-export function mirrorKey(vaultId: string, diskPath: string): string {
-  const normalized = diskPath.replace(/^\/+/, '');
-  return `${vaultId}/mirror/${normalized}`;
-}
-
 export function vaultJsonKey(vaultId: string): string {
   return `${vaultId}/vault.json`;
 }

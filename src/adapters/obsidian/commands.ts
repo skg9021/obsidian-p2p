@@ -132,9 +132,7 @@ export function registerCommands(deps: CommandDeps): void {
       try {
         const res = await core.compactNow();
         if (res.compacted) {
-          new Notice(
-            `Compacted ${res.compactedDocIds.length} doc(s), updated ${res.mirrorWrittenPaths.length} mirror file(s).`,
-          );
+          new Notice(`Compacted ${res.compactedDocIds.length} doc(s).`);
         } else {
           new Notice(`Compaction skipped: ${res.reason ?? 'unknown reason'}`);
         }

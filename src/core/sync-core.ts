@@ -822,7 +822,6 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           compacted: false,
           reason: 'vault-not-configured',
           compactedDocIds: [],
-          mirrorWrittenPaths: [],
         };
       }
       if (verifier.isReadOnly()) {
@@ -830,7 +829,6 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           compacted: false,
           reason: 'read-only',
           compactedDocIds: [],
-          mirrorWrittenPaths: [],
         };
       }
       if (!ports.platform.isOnline()) {
@@ -838,7 +836,6 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           compacted: false,
           reason: 'offline',
           compactedDocIds: [],
-          mirrorWrittenPaths: [],
         };
       }
       await outbox.drain();
@@ -853,7 +850,6 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
               compacted: false,
               reason: 'read-only',
               compactedDocIds: [],
-              mirrorWrittenPaths: [],
             };
           }
           if (!ports.platform.isOnline()) {
@@ -861,14 +857,12 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
               compacted: false,
               reason: 'offline',
               compactedDocIds: [],
-              mirrorWrittenPaths: [],
             };
           }
           return {
             compacted: false,
             reason: 'upload-failed',
             compactedDocIds: [],
-            mirrorWrittenPaths: [],
           };
         }
       }
