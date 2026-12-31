@@ -1,38 +1,37 @@
-# UI Subsystem
+# UI Subsystem (`src/ui/`)
 
 ## Overview
-Reactive Svelte state store, local-network pairing modals (QR generation, QR scanning, and manual IP connection), and child UI packages (Svelte components, Obsidian `ItemView` wrappers, and Svelte DOM utilities) for the P2P Sync plugin.
 
-## Interface
-- `[loroStore.ts:CollatedSession]`: Re-exported type from `../core/engine/history-collator` representing a collated history session.
-- `[loroStore.ts:HistoryItem]`: Exported interface with fields `peerId`, `peerName`, `timestamp`, `message`, `lamport`, `frontiers`, and `deps`.
-- `[loroStore.ts:LoroState]`: Exported interface representing reactive UI sync state (`peers`, `status`, `lastUpdate`, `roomName`, `isSyncing`, `history`, `historyTitle`, `currentDoc`, `currentNodeId`, `isDetached`, `currentFrontiers`, `activeTransfers`, `conflicts`).
-- `[loroStore.ts:loroState]`: Exported Svelte `Writable<LoroState>` store holding the plugin's reactive sync state.
-- `[loroStore.ts:docStore]`: Exported Svelte `Writable<LoroDoc | null>` store holding the active `LoroDoc` instance.
-- `[loroStore.ts:updateLoroState]`: Exported bridge function `(patch: Partial<LoroState>) => void` that shallow-merges partial state updates into `loroState`.
-- `[qr-modals.ts:QRCodeModal]`: Exported Obsidian `Modal` subclass (`constructor(app, plugin)`, `onOpen()`, `onClose()`) displaying a scannable QR code for local network connection.
-- `[qr-modals.ts:QRScannerModal]`: Exported Obsidian `Modal` subclass (`constructor(app, plugin)`, `onOpen()`, `startScanner()`, `handleScanSuccess(decodedText)`, `onClose()`) for scanning connection QR codes via camera or image file upload.
-- `[qr-modals.ts:ManualConnectModal]`: Exported Obsidian `Modal` subclass (`constructor(app, plugin)`, `onOpen()`, `onClose()`) for manually entering a Host IP:port and connecting in client mode.
-- [UI Components](./components/README.md): Core Svelte components for sidebar chrome, status panels, icon wrappers, and nested tab/view subpackages.
-- [UI Utilities](./utils/README.md): Shared Svelte action utility (`obsidianIcon`) for rendering Obsidian SVG icons.
-- [Obsidian ItemViews](./views/README.md): Obsidian `ItemView` wrappers (`HistoryDiffView`, `P2PSidebarView`) hosting Svelte views in workspace leaves.
+Reactive Svelte stores bridging `SyncCore` observables into UI views, Obsidian modals for QR pairing, membership, removal, and owner recovery, plus child packages for Svelte components, `ItemView` hosts, and DOM actions.
 
-## Invariants
-- `[loroStore.ts:loroState]`: Initialized with `status: 'disconnected'`, `isSyncing: false`, `isDetached: false`, `historyTitle: 'Global Activity'`, `currentDoc: null`, `currentNodeId: null`, `lastUpdate: Date.now()`, and empty arrays for `peers`, `history`, `currentFrontiers`, `activeTransfers`, and `conflicts`.
-- `[loroStore.ts:updateLoroState]`: Shallow-merges `patch` into existing `loroState` (`{ ...s, ...patch }`) so omitted keys retain their current values.
-- `[qr-modals.ts:QRCodeModal.onOpen]`: Requires `plugin.localHostElection.isLocalHost` to be true before generating the QR code; attempts `promoteToHost(roomName)` if false and aborts with an error message if promotion fails.
-- `[qr-modals.ts:QRCodeModal.onOpen]`: Serializes QR payload strictly as JSON `{ url: discoveredLocalAddress, key: secretKey }` rendered at width `300` and margin `2`.
-- `[qr-modals.ts:QRScannerModal.handleScanSuccess]`: Requires decoded JSON payload to contain truthy `url` and `key` fields; missing fields or JSON parse failures show a `Notice` and restart the camera scanner.
-- `[qr-modals.ts:QRScannerModal.onClose]`: Stops active scanning whenever `html5Qrcode.isScanning` is true before calling `html5Qrcode.clear()` and emptying `contentEl`.
-- `[qr-modals.ts:ManualConnectModal.onOpen]`: Rejects empty `hostAddress` with a `Notice`; normalizes URLs by prepending `'ws://'` if neither `'ws://'` nor `'wss://'` is present and appending `plugin.settings.localSyncPort || 3030` when no `':'` port delimiter is present.
+## Modules
 
-## Side Effects
-- `[loroStore.ts:updateLoroState]`: Mutates the global `loroState` Svelte writable store and notifies subscribed UI components.
-- `[qr-modals.ts:QRCodeModal.onOpen]`: May promote the local peer to LAN signaling host (`plugin.localHostElection.promoteToHost`), generates a QR code data URL via `QRCode.toDataURL`, mutates modal DOM (`contentEl`), and logs errors via `logger.error`.
-- `[qr-modals.ts:QRScannerModal.onOpen]`: Mutates modal DOM (`contentEl`), attaches a file input `'change'` listener calling `html5Qrcode.scanFile(file, true)`, and starts rear-camera video capture via `Html5Qrcode.start({ facingMode: 'environment' })`.
-- `[qr-modals.ts:QRScannerModal.handleScanSuccess]`: Stops camera scanning, mutates `plugin.settings.secretKey` and `plugin.settings.discoveredLocalAddress`, calls `plugin.security.deriveKey(payload.key)`, persists settings via `plugin.saveSettingsDebounced()`, displays Obsidian `Notice`s, connects via `plugin.localHostElection.connectLocalClient(payload.url, roomName)`, and closes the modal (or restarts scanner on error).
-- `[qr-modals.ts:QRScannerModal.onClose]`: Stops active camera stream (`html5Qrcode.stop`), releases scanner resources (`html5Qrcode.clear`), and empties `contentEl`.
-- `[qr-modals.ts:ManualConnectModal.onOpen]`: Mutates modal DOM (`contentEl`); on Connect click, mutates `plugin.settings` (`enableLocalSync = true`, `localNetworkMode = 'client'`, `manualServerAddress`, `manualServerPort`, `discoveredLocalAddress`), persists settings via `plugin.saveSettingsDebounced()`, displays Obsidian `Notice`s, calls `plugin.reloadLocalStrategy()`, logs errors via `logger.error`, and closes the modal.
+### `loroStore.ts` — Reactive UI Stores
+- `loroState` (`Writable<LoroState>`) & `updateLoroState(patch)`: Active note/vault history state (`history`, `historyTitle`, `currentPath`, `currentDocId`, `lastUpdate`).
+- `syncStatus` (`Writable<BackupStatus>`): Live backup state (`pending`, `lastConfirmedUploadAt`, `lastPollAt`, `lastOwnerSnapshotAt`, `storage`, `quarantineCount`, `readOnlyReason`, `syncHaltedReason`, `lastError`).
+- `downloadQueue` (`Writable<DownloadQueueState>`): On-demand and full-copy download progress (`active`, `total`, `completed`, `running`).
+- `quarantineEntries` (`Writable<QuarantineDisplayEntry[]>`): Held-back batches rendered by `Quarantine.svelte`.
+- `syncWarnings` (`Writable<SyncWarning[]>`): Deduplicated sync warnings surfaced in `SyncView.svelte`.
+
+### `link-modals.ts` — `v: 1` Invite & Re-link QR Modals
+Re-exports `encodeQrPayload`, `decodeQrPayload`, `InviteQrPayload`, `RelinkQrPayload`, and `QrPayload` from `src/core/members/service.ts` alongside `LINK_QR_WARNING` (warning that the shared bucket key exposes encrypted objects and object names, never plaintext contents).
+
+- `ShowInviteQrModal`: Validates a `v: 1` `type: 'invite'` payload, renders a 300px QR code (`qrcode`) with role/expiry subtitle, and provides clipboard copy.
+- `ShowRelinkQrModal`: Validates a `v: 1` `type: 'relink'` payload (or lazy factory) and renders a QR code for reconnecting existing devices or owner recovery.
+- `ScanLinkQrModal` & `dispatchScannedQr`: Accepts `v: 1` payloads only via live rear-camera scan (`html5-qrcode`), camera photo capture, gallery image upload, or pasted base64url code; validates with `decodeQrPayload` and dispatches on `type` (`'invite'` → `onInvite`, `'relink'` → `onRelink`). Always stops active camera streams in `onClose()`.
+
+### `members/modals.ts` — Membership, Removal & Recovery Modals
+- `RecoveryCodeModal` / `openRecoveryCodeModal` (`extractRecoveryChecksumGroup`, `isRecoveryGroup14Match`): Displays the 14-group Base32 recovery code once with copy action; requires typing checksum group 14 to confirm or choosing `"Skip (not recommended)"`, resolving `'confirmed' | 'skipped' | 'cancelled'`.
+- `InvitePersonModal`: Creates a single-use 24-hour invite for a new person or `"Add device for…"` (`personId` locks display name and role), then opens `ShowInviteQrModal`.
+- `JoinWaitingModal`: Shows the invitee's key fingerprint (`XXXX-XXXX-XXXX`), pending/expired status, expiry time, and Cancel action while queued edits wait in the outbox.
+- `ApprovalModal`: Displays an incoming join request's display name, role, device name, and key fingerprint with single-flight Approve/Reject buttons.
+- `RemoveModal` (`formatRemovalSuccessMessage`): Confirms removing a person or single device, warns that the vault key rotates for remaining devices, blocks removing the last owner without a recovery key, and displays the post-removal rotation notice.
+- `RecoverOwnerModal` (`validateRecoveryModalInput`): Validates the 14-group recovery code (`parseRecoveryCode`), accepts display name plus either a Re-link QR (`decodeQrPayload`) or manual bucket address, credentials, `vaultId`, and `genesisHash`, and invokes `onRecover`.
+
+## Child Packages
+- [UI Components](./components/README.md): Sidebar chrome, Sync status/quarantine widgets, History views, and Diff view.
+- `views/` (`P2PSidebarView`, `HistoryDiffView`): Obsidian `ItemView` wrappers hosting Svelte views in workspace leaves.
+- `utils/actions.ts` (`obsidianIcon`): Svelte action mounting Obsidian SVG icons via `setIcon`.
 
 ## Verification
-- Run: `npm test`
+- `npm test -- tests/ui/` and `npm run build`.
