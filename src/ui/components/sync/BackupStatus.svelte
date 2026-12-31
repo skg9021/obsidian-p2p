@@ -1,6 +1,10 @@
 <script lang="ts">
   import { syncStatus } from "../../loroStore";
-  import { formatRelativeAge } from "../../../adapters/obsidian/status-bar";
+  import {
+    formatRelativeAge,
+    formatStorageUsage,
+    isStorageWarning,
+  } from "../../../adapters/obsidian/status-bar";
   import type { SyncHaltedReason } from "../../../core/sync/diagnostics";
 
   function formatHaltedMessage(reason: SyncHaltedReason): string {
@@ -11,6 +15,9 @@
   }
 
   $: status = $syncStatus;
+  $: storage = status.storage ?? null;
+  $: storageWarning = isStorageWarning(storage);
+  $: lastOwnerSnapshotAt = status.lastOwnerSnapshotAt ?? null;
 </script>
 
 <div class="p2p-backup-status">
@@ -59,6 +66,24 @@
         {/if}
       </span>
     </div>
+    {#if lastOwnerSnapshotAt !== null}
+      <div class="p2p-status-row">
+        <span class="p2p-status-label">Last owner snapshot</span>
+        <span class="p2p-status-value">{formatRelativeAge(lastOwnerSnapshotAt)}</span>
+      </div>
+    {/if}
+    {#if storage !== null}
+      <div
+        class="p2p-status-row"
+        class:is-warning={storageWarning}
+        title={`Measured ${formatRelativeAge(storage.at)}`}
+      >
+        <span class="p2p-status-label">Storage</span>
+        <span class="p2p-status-value" class:is-warning={storageWarning}>
+          {formatStorageUsage(storage)}
+        </span>
+      </div>
+    {/if}
   </div>
 </div>
 
@@ -106,5 +131,15 @@
   .p2p-status-value {
     color: var(--text-normal);
     font-weight: 500;
+  }
+  .p2p-status-row.is-warning {
+    padding: 4px 6px;
+    margin: 0 -6px;
+    border-radius: 4px;
+    background-color: var(--background-modifier-error-hover, rgba(255, 180, 0, 0.15));
+  }
+  .p2p-status-row.is-warning .p2p-status-label,
+  .p2p-status-value.is-warning {
+    color: var(--text-warning, var(--text-normal));
   }
 </style>

@@ -59,6 +59,13 @@ export interface QuarantineDisplayEntry {
 
 export type SyncHaltedReason = 'removed' | 'auth-denied';
 
+export interface BackupStorageUsage {
+  bytes: number;
+  quotaBytes: number;
+  at: number;
+  truncated?: boolean;
+}
+
 export interface BackupStatus {
   lastConfirmedUploadAt: number | null;
   pending: number;
@@ -67,6 +74,9 @@ export interface BackupStatus {
   lastError: string | null;
   readOnlyReason?: string;
   syncHaltedReason?: SyncHaltedReason;
+  storage?: BackupStorageUsage | null;
+  lastOwnerSnapshotAt?: number | null;
+  quarantineCount?: number;
 }
 
 export type BackupStatusListener = (status: BackupStatus) => void;
@@ -75,7 +85,16 @@ export const MAX_LOG_ENTRIES = 5000;
 export const DEFAULT_FLUSH_INTERVAL_MS = 30_000;
 export const LOG_BUFFER_STORE_KEY = 'ring-buffer';
 
-const REDACTED_KEYS = new Set(['path', 'name', 'text']);
+export const REDACTED_KEYS: ReadonlySet<string> = new Set([
+  'path',
+  'name',
+  'text',
+  'displayName',
+  'deviceName',
+  'secretAccessKey',
+  'accessKeyId',
+  'token',
+]);
 const textEncoder = new TextEncoder();
 
 const defaultClock: Clock = {
@@ -105,9 +124,10 @@ function safeStringify(value: unknown): string {
 }
 
 /**
- * Recursively clones a value for JSON export, replacing any property named
- * `path`, `name`, or `text` with an 8-hex-character SHA-256 prefix when
- * `redact` is enabled.
+ * Recursively clones a value for JSON export, replacing any property listed in
+ * `REDACTED_KEYS` (`path`, `name`, `text`, `displayName`, `deviceName`,
+ * `secretAccessKey`, `accessKeyId`, `token`) with an 8-hex-character SHA-256
+ * prefix when `redact` is enabled.
  */
 export function sanitizeDiagnosticValue(
   value: unknown,
@@ -318,17 +338,26 @@ export class LogBuffer {
   }
 }
 
+function cloneBackupStatus(status: BackupStatus): BackupStatus {
+  return status.storage
+    ? { ...status, storage: { ...status.storage } }
+    : { ...status };
+}
+
 export function createInitialBackupStatus(
   overrides: Partial<BackupStatus> = {},
 ): BackupStatus {
-  return {
+  return cloneBackupStatus({
     lastConfirmedUploadAt: null,
     pending: 0,
     oldestPendingAt: null,
     lastPollAt: null,
     lastError: null,
+    storage: null,
+    lastOwnerSnapshotAt: null,
+    quarantineCount: 0,
     ...overrides,
-  };
+  });
 }
 
 /**
@@ -345,16 +374,16 @@ export class BackupStatusObservable {
   }
 
   get(): BackupStatus {
-    return { ...this.status };
+    return cloneBackupStatus(this.status);
   }
 
   set(next: BackupStatus): void {
-    this.status = { ...next };
+    this.status = cloneBackupStatus(next);
     this.emit();
   }
 
   update(patch: Partial<BackupStatus>): void {
-    this.status = { ...this.status, ...patch };
+    this.status = cloneBackupStatus({ ...this.status, ...patch });
     if (patch.readOnlyReason === undefined && 'readOnlyReason' in patch) {
       delete this.status.readOnlyReason;
     }

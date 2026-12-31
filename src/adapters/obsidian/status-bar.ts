@@ -1,9 +1,50 @@
 import type { Plugin } from 'obsidian';
-import type { BackupStatus } from '../../core/sync/diagnostics';
+import type { BackupStatus, BackupStorageUsage } from '../../core/sync/diagnostics';
 import type { DownloadQueueState, SyncCore } from '../../core/sync-core';
 
 const TEN_MINUTES_MS = 10 * 60 * 1000;
 const REFRESH_TICK_MS = 15_000;
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const;
+
+export const STORAGE_WARNING_RATIO = 0.75;
+
+export function isStorageWarning(storage: BackupStorageUsage | null | undefined): boolean {
+  if (!storage) {
+    return false;
+  }
+  if (storage.truncated) {
+    return true;
+  }
+  return storage.quotaBytes > 0 && storage.bytes >= storage.quotaBytes * STORAGE_WARNING_RATIO;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return '0 B';
+  }
+  let value = Math.round(bytes);
+  let unitIdx = 0;
+  while (value >= 1_000 && unitIdx < BYTE_UNITS.length - 1) {
+    value /= 1_000;
+    unitIdx += 1;
+  }
+  if (unitIdx === 0) {
+    return `${value} B`;
+  }
+  let rounded = Number(value.toFixed(1));
+  if (rounded >= 1_000 && unitIdx < BYTE_UNITS.length - 1) {
+    rounded /= 1_000;
+    unitIdx += 1;
+  }
+  return `${rounded.toFixed(1).replace(/\.0$/, '')} ${BYTE_UNITS[unitIdx]}`;
+}
+
+export function formatStorageUsage(storage: BackupStorageUsage): string {
+  const used = formatByteSize(storage.bytes);
+  const base =
+    storage.quotaBytes > 0 ? `${used} of ${formatByteSize(storage.quotaBytes)}` : used;
+  return storage.truncated ? `${base} (truncated)` : base;
+}
 
 export function formatRelativeAge(timestamp: number, now: number = Date.now()): string {
   const diffSec = Math.max(0, Math.floor((now - timestamp) / 1000));
@@ -38,6 +79,13 @@ export function formatStatusBarText(
 
   if (status.readOnlyReason) {
     return { text: 'Read-only: update the plugin', isWarning: true };
+  }
+
+  if (status.storage && isStorageWarning(status.storage)) {
+    return {
+      text: `⚠ Storage: ${formatStorageUsage(status.storage)}`,
+      isWarning: true,
+    };
   }
 
   if (queue.running && queue.total > queue.completed) {
@@ -109,10 +157,12 @@ export function attachStatusBar(
       el.setAttribute('title', 'You were removed from this vault');
     } else if (latestStatus.syncHaltedReason === 'auth-denied') {
       el.setAttribute('title', 'Bucket access denied');
-    } else if (latestStatus.lastError) {
-      el.setAttribute('title', latestStatus.lastError);
     } else if (latestStatus.readOnlyReason) {
       el.setAttribute('title', latestStatus.readOnlyReason);
+    } else if (latestStatus.storage && isStorageWarning(latestStatus.storage)) {
+      el.setAttribute('title', `Bucket storage warning: ${formatStorageUsage(latestStatus.storage)}`);
+    } else if (latestStatus.lastError) {
+      el.setAttribute('title', latestStatus.lastError);
     } else {
       el.setAttribute('title', 'Click to open Sync panel');
     }

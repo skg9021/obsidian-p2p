@@ -8,6 +8,7 @@ import {
   LogBuffer,
   LogEntry,
   MAX_LOG_ENTRIES,
+  REDACTED_KEYS,
   redactHash8,
 } from '../../src/core/sync/diagnostics';
 import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
@@ -125,6 +126,90 @@ describe('LogBuffer', () => {
     expect(unredacted.redacted).toBe(false);
     expect(unredacted.entries[0].data!.path).toBe('Daily/2026-12-20.md');
     expect(unredacted.entries[0].data!.text).toBe('Super secret journal entry');
+  });
+
+  it('redacts displayName, deviceName, secretAccessKey, accessKeyId, and token', () => {
+    const clock = new FakeClock();
+    const buf = new LogBuffer({ clock });
+
+    for (const key of [
+      'path',
+      'name',
+      'text',
+      'displayName',
+      'deviceName',
+      'secretAccessKey',
+      'accessKeyId',
+      'token',
+    ]) {
+      expect(REDACTED_KEYS.has(key)).toBe(true);
+    }
+
+    buf.append({
+      level: 'info',
+      msg: 'member and credential context',
+      data: {
+        displayName: 'Alice Example',
+        deviceName: "Alice's MacBook",
+        secretAccessKey: 'super-secret-s3-key',
+        accessKeyId: 'AKIAEXAMPLEKEYID',
+        token: 'invite-token-xyz',
+        nested: {
+          credentials: {
+            accessKeyId: 'nested-key-id',
+            secretAccessKey: 'nested-secret',
+          },
+          members: [{ displayName: 'Bob', deviceName: 'Pixel 9', token: 'tok-9' }],
+        },
+        role: 'owner',
+      },
+    });
+
+    const redacted = JSON.parse(
+      buf.export(true, {
+        displayName: 'Meta Alice',
+        deviceName: 'Meta Phone',
+        secretAccessKey: 'meta-secret',
+        accessKeyId: 'meta-key',
+        token: 'meta-token',
+        vaultId: 'v-1',
+      }),
+    ) as ExportedDiagnostics;
+
+    expect(redacted.metadata).toEqual({
+      displayName: redactHash8('Meta Alice'),
+      deviceName: redactHash8('Meta Phone'),
+      secretAccessKey: redactHash8('meta-secret'),
+      accessKeyId: redactHash8('meta-key'),
+      token: redactHash8('meta-token'),
+      vaultId: 'v-1',
+    });
+
+    const data = redacted.entries[0].data!;
+    expect(data.displayName).toBe(redactHash8('Alice Example'));
+    expect(data.deviceName).toBe(redactHash8("Alice's MacBook"));
+    expect(data.secretAccessKey).toBe(redactHash8('super-secret-s3-key'));
+    expect(data.accessKeyId).toBe(redactHash8('AKIAEXAMPLEKEYID'));
+    expect(data.token).toBe(redactHash8('invite-token-xyz'));
+    expect(data.role).toBe('owner');
+    expect(data.nested).toEqual({
+      credentials: {
+        accessKeyId: redactHash8('nested-key-id'),
+        secretAccessKey: redactHash8('nested-secret'),
+      },
+      members: [
+        {
+          displayName: redactHash8('Bob'),
+          deviceName: redactHash8('Pixel 9'),
+          token: redactHash8('tok-9'),
+        },
+      ],
+    });
+
+    const unredacted = JSON.parse(buf.export(false)) as ExportedDiagnostics;
+    expect(unredacted.entries[0].data!.displayName).toBe('Alice Example');
+    expect(unredacted.entries[0].data!.secretAccessKey).toBe('super-secret-s3-key');
+    expect(unredacted.entries[0].data!.token).toBe('invite-token-xyz');
   });
 
   it('handles circular references, BigInt, Error, Date, and Uint8Array values safely during export', () => {
@@ -247,6 +332,9 @@ describe('BackupStatusObservable', () => {
       oldestPendingAt: null,
       lastPollAt: null,
       lastError: null,
+      storage: null,
+      lastOwnerSnapshotAt: null,
+      quarantineCount: 0,
     });
 
     observable.update({ pending: 3, oldestPendingAt: 1000 });
@@ -297,5 +385,36 @@ describe('BackupStatusObservable', () => {
     observable.update({ syncHaltedReason: undefined });
     expect('syncHaltedReason' in snapshots[4]).toBe(false);
     expect(snapshots[4].readOnlyReason).toBe('Unsupported format version');
+  });
+
+  it('tracks storage, lastOwnerSnapshotAt, and quarantineCount with defensive storage copies', () => {
+    const observable = new BackupStatusObservable();
+    const initial = observable.get();
+    expect(initial.storage).toBeNull();
+    expect(initial.lastOwnerSnapshotAt).toBeNull();
+    expect(initial.quarantineCount).toBe(0);
+
+    const storage = { bytes: 1_200_000_000, quotaBytes: 10_000_000_000, at: 5_000, truncated: false };
+    observable.update({ storage, lastOwnerSnapshotAt: 4_000, quarantineCount: 3 });
+
+    // Mutating the input or fetched snapshot must not mutate internal state
+    storage.bytes = 999;
+    const snap = observable.get();
+    expect(snap.storage).toEqual({
+      bytes: 1_200_000_000,
+      quotaBytes: 10_000_000_000,
+      at: 5_000,
+      truncated: false,
+    });
+    expect(snap.lastOwnerSnapshotAt).toBe(4_000);
+    expect(snap.quarantineCount).toBe(3);
+
+    snap.storage!.bytes = 0;
+    expect(observable.get().storage?.bytes).toBe(1_200_000_000);
+
+    observable.update({ storage: null, lastOwnerSnapshotAt: null, quarantineCount: 0 });
+    expect(observable.get().storage).toBeNull();
+    expect(observable.get().lastOwnerSnapshotAt).toBeNull();
+    expect(observable.get().quarantineCount).toBe(0);
   });
 });
