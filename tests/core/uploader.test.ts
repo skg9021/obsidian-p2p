@@ -1,3 +1,4 @@
+import { KeyRing, openBlob, openPayload } from '../../src/core/members/crypto';
 import { VaultModel } from '../../src/core/model/vault-model';
 import {
   Clock,
@@ -9,7 +10,7 @@ import {
   SecureStore,
 } from '../../src/core/ports';
 import { loadOrCreate } from '../../src/core/sync/device-identity';
-import { BackupStatusObservable } from '../../src/core/sync/diagnostics';
+import { BackupStatusObservable, SyncHaltedReason } from '../../src/core/sync/diagnostics';
 import {
   VAULT_DOC_ID,
   blobKey,
@@ -19,12 +20,15 @@ import {
   verifyEnvelope,
 } from '../../src/core/sync/envelope';
 import { Outbox } from '../../src/core/sync/outbox';
+import { sha256Hex } from '../../src/core/sync/store-utils';
 import {
   IDLE_UPLOAD_DELAY_MS,
+  MAX_BRIDGE_KS_PER_BATCH,
   MAX_UPLOAD_DELAY_MS,
   META_CONDITIONAL_PUT_KEY,
   META_LAST_SEQ_KEY,
   Uploader,
+  UploaderNotice,
 } from '../../src/core/sync/uploader';
 import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
 import { InMemoryObjectStore } from '../../src/core/testing/in-memory-object-store';
@@ -123,12 +127,23 @@ function makePlatform(online = true): PlatformEnv {
   };
 }
 
+function makeKeyRing(vaultId: string, epochs: number[] = [1], seed = 99): KeyRing {
+  const rng = makeRandom(seed);
+  return { vaultId, secrets: epochs.map((epoch) => ({ epoch, secret: rng.bytes(32) })) };
+}
+
 function createHarness(opts?: {
   objectStore?: ObjectStore;
   localStore?: InMemoryLocalStore;
   secureStore?: SecureStore;
   online?: boolean;
   seed?: number;
+  random?: Random;
+  getMemberHeads?: () => string[];
+  getKeyRing?: () => KeyRing | null;
+  getCurrentEpoch?: () => number;
+  onSyncHalted?: (reason: SyncHaltedReason) => void;
+  onNotice?: (notice: UploaderNotice) => void;
 }) {
   const vaultId = 'testvault001';
   const clock = new FakeClock();
@@ -155,6 +170,12 @@ function createHarness(opts?: {
     clock,
     logger: makeLogger(),
     status,
+    random: opts?.random,
+    getMemberHeads: opts?.getMemberHeads,
+    getKeyRing: opts?.getKeyRing,
+    getCurrentEpoch: opts?.getCurrentEpoch,
+    onSyncHalted: opts?.onSyncHalted,
+    onNotice: opts?.onNotice,
   });
 
   return { vaultId, clock, localStore, objectStore, secureStore, identity, vault, outbox, status, uploader };
@@ -376,5 +397,148 @@ describe('Uploader', () => {
     const res2 = await h.uploader.flushNow();
     expect(res2.uploaded).toBe(true);
     expect(res2.blobCount).toBe(0);
+  });
+
+  it('encrypts batch payloads and staged blobs with AEAD verified via openPayload and openBlob', async () => {
+    const store = new InMemoryObjectStore();
+    const ring = makeKeyRing('testvault001', [1, 2]);
+    let epoch = 2;
+    const h = createHarness({ objectStore: store, random: makeRandom(7), getKeyRing: () => ring, getCurrentEpoch: () => epoch });
+    const enc = new TextEncoder();
+    const noteBytes = enc.encode('secret-note-payload');
+    const blobBytes = enc.encode('secret-attachment-body');
+    const hash = sha256Hex(blobBytes);
+
+    await h.outbox.append({ docId: 'doc-1', bytes: noteBytes, blobHash: hash, blobBytes });
+    expect(await h.uploader.flushNow()).toMatchObject({ uploaded: true, seq: 1, blobCount: 1 });
+    expect(() => store.plaintextScan(['secret-note-payload', 'secret-attachment-body'])).not.toThrow();
+
+    const dec = decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 1)))!);
+    expect([verifyEnvelope(dec), dec.header.epoch]).toEqual(['ok', 2]);
+    expect(dec.payload).not.toEqual(noteBytes);
+    expect(openPayload(ring, 2, dec.payload, dec.headerBytes)).toEqual({ ok: true, plaintext: noteBytes });
+    const badHeader = dec.headerBytes.slice();
+    badHeader[0] ^= 0xff;
+    expect(openPayload(ring, 2, dec.payload, badHeader)).toEqual({ ok: false, reason: 'bad-auth' });
+
+    const bKey = blobKey(h.vaultId, hash);
+    const rawBlob = (await store.get(bKey))!;
+    expect(rawBlob).not.toEqual(blobBytes);
+    expect(openBlob(ring, rawBlob, bKey, hash)).toEqual({ ok: true, plaintext: blobBytes });
+    expect(openBlob(ring, rawBlob, `${bKey}-bad`, hash)).toEqual({ ok: false, reason: 'bad-auth' });
+
+    epoch = 1;
+    await h.outbox.append({ docId: 'doc-1', bytes: enc.encode('epoch1-data') });
+    expect((await h.uploader.flushNow()).seq).toBe(2);
+    const dec2 = decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 2)))!);
+    expect(dec2.header.epoch).toBe(1);
+    expect(openPayload(ring, 1, dec2.payload, dec2.headerBytes)).toEqual({ ok: true, plaintext: enc.encode('epoch1-data') });
+  });
+
+  it('chunks outbox entries across batches when distinct bridgeK values exceed 64', async () => {
+    const store = new InMemoryObjectStore();
+    const ring = makeKeyRing('testvault001', [1]);
+    const h = createHarness({ objectStore: store, random: makeRandom(11), getKeyRing: () => ring });
+
+    for (let k = 1; k <= MAX_BRIDGE_KS_PER_BATCH; k++) {
+      await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([k]), bridgeK: k });
+    }
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([200]), bridgeK: 1 });
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([201]), bridgeK: 64 });
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([202]) });
+    for (let k = MAX_BRIDGE_KS_PER_BATCH + 1; k <= MAX_BRIDGE_KS_PER_BATCH + 4; k++) {
+      await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([k]), bridgeK: k });
+    }
+
+    expect(await h.uploader.flushNow()).toMatchObject({ uploaded: true, seq: 2, entryCount: 71 });
+    expect(await h.outbox.count()).toBe(0);
+    const dec1 = decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 1)))!);
+    const dec2 = decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 2)))!);
+    expect([verifyEnvelope(dec1), verifyEnvelope(dec2)]).toEqual(['ok', 'ok']);
+    expect([dec1.header.bridgeKs, dec1.header.parts?.length]).toEqual([Array.from({ length: 64 }, (_, i) => i + 1), 67]);
+    expect([dec2.header.bridgeKs, dec2.header.parts?.length]).toEqual([[65, 66, 67, 68], 4]);
+    expect([openPayload(ring, 1, dec1.payload, dec1.headerBytes).ok, openPayload(ring, 1, dec2.payload, dec2.headerBytes).ok]).toEqual([true, true]);
+  });
+
+  it('sets header.memberHeads only when getMemberHeads returns non-empty heads', async () => {
+    const store = new InMemoryObjectStore();
+    let heads = ['head-a', 'head-b'];
+    const h = createHarness({ objectStore: store, getMemberHeads: () => heads });
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([1]) });
+    await h.uploader.flushNow();
+    expect(decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 1)))!).header.memberHeads).toEqual(['head-a', 'head-b']);
+
+    heads = [];
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([2]) });
+    await h.uploader.flushNow();
+    expect(decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 2)))!).header.memberHeads).toBeUndefined();
+  });
+
+  it('uploads encrypted heartbeats (with adopts) serialized with flushNow under shared highWaterSeq', async () => {
+    const backing = new InMemoryObjectStore();
+    const ring = makeKeyRing('testvault001', [1]);
+    let releasePut: (() => void) | null = null;
+    let putCount = 0;
+    const gatedStore: ObjectStore = {
+      async put(key, body, opts) {
+        if (++putCount === 2) await new Promise<void>((resolve) => { releasePut = resolve; });
+        return backing.put(key, body, opts);
+      },
+      get: (k) => backing.get(k), list: (p, o) => backing.list(p, o), head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks), getBucketMetadata: (p) => backing.getBucketMetadata(p),
+    };
+    const h = createHarness({ objectStore: gatedStore, random: makeRandom(19), getKeyRing: () => ring, getMemberHeads: () => ['head-1'] });
+
+    await h.uploader.uploadHeartbeat();
+    const hb1 = decodeEnvelope((await backing.get(updateKey(h.vaultId, h.identity.deviceId, 1)))!);
+    expect([verifyEnvelope(hb1), hb1.header.parts, hb1.header.memberHeads, hb1.header.adopts]).toEqual(['ok', [], ['head-1'], undefined]);
+    expect(openPayload(ring, 1, hb1.payload, hb1.headerBytes)).toEqual({ ok: true, plaintext: new Uint8Array(0) });
+
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([7, 8]) });
+    const flushP = h.uploader.flushNow();
+    const hbP = h.uploader.uploadHeartbeat({ adopts: { devRemoved: 12 } });
+    await new Promise((r) => setTimeout(r, 10));
+    releasePut?.();
+    const [flushRes] = await Promise.all([flushP, hbP]);
+
+    expect(flushRes).toMatchObject({ uploaded: true, seq: 2 });
+    expect([putCount, await h.localStore.get<number>('meta', META_LAST_SEQ_KEY)]).toEqual([3, 3]);
+    const hb2 = decodeEnvelope((await backing.get(updateKey(h.vaultId, h.identity.deviceId, 3)))!);
+    expect([verifyEnvelope(hb2), hb2.header.parts, hb2.header.adopts]).toEqual(['ok', [], { devRemoved: 12 }]);
+    expect(openPayload(ring, 1, hb2.payload, hb2.headerBytes)).toEqual({ ok: true, plaintext: new Uint8Array(0) });
+  });
+
+  it('pauses silently without uploading or deleting outbox when getKeyRing returns null', async () => {
+    const store = new InMemoryObjectStore();
+    const ring = makeKeyRing('testvault001', [1]);
+    let activeRing: KeyRing | null = null;
+    const notices: UploaderNotice[] = [];
+    const h = createHarness({ objectStore: store, random: makeRandom(23), getKeyRing: () => activeRing, onNotice: (n) => notices.push(n) });
+
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([4, 5, 6]) });
+    expect(await h.uploader.flushNow()).toEqual({ uploaded: false, entryCount: 0, blobCount: 0 });
+    await h.uploader.uploadHeartbeat();
+    expect([await h.outbox.count(), (await store.list(`${h.vaultId}/`)).entries.length, h.status.get().lastError, notices]).toEqual([1, 0, null, []]);
+
+    activeRing = ring;
+    expect(await h.uploader.flushNow()).toMatchObject({ uploaded: true, seq: 1 });
+    expect(await h.outbox.count()).toBe(0);
+    const dec = decodeEnvelope((await store.get(updateKey(h.vaultId, h.identity.deviceId, 1)))!);
+    expect(openPayload(ring, 1, dec.payload, dec.headerBytes)).toEqual({ ok: true, plaintext: new Uint8Array([4, 5, 6]) });
+  });
+
+  it('calls onSyncHalted("auth-denied") on HTTP 403 during flushNow and uploadHeartbeat', async () => {
+    const store = new InMemoryObjectStore();
+    const halted: SyncHaltedReason[] = [];
+    const h = createHarness({ objectStore: store, onSyncHalted: (r) => halted.push(r) });
+
+    await h.outbox.append({ docId: 'doc-1', bytes: new Uint8Array([9, 9]) });
+    store.failNext('put', 1, 403);
+    expect((await h.uploader.flushNow()).uploaded).toBe(false);
+    expect([halted, await h.outbox.count()]).toEqual([['auth-denied'], 1]);
+
+    store.failNext('put', 1, 403);
+    await h.uploader.uploadHeartbeat();
+    expect(halted).toEqual(['auth-denied', 'auth-denied']);
   });
 });
