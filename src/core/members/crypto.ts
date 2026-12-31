@@ -4,13 +4,15 @@ import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { randomBytes } from '@noble/hashes/utils';
-import { Random, SecureStore } from '../ports';
-import { base32Encode } from '../sync/envelope';
-import { sha256Hex } from '../sync/store-utils';
+import { ObjectStore, Random, SecureStore } from '../ports';
+import { EnvelopeHeader, FORMAT_VERSION, MIN_READER_VERSION, base32Encode, decodeEnvelope, encodeEnvelope, secretKeyRingKey, verifyEnvelope } from '../sync/envelope';
+import { extractSegmentAfterPrefix, listAllPrefixes, sha256Hex } from '../sync/store-utils';
+import type { MemberOp } from './log';
 
 export const SECURE_KEY_DEVICE = 'device-key';
 export const SECURE_KEY_BUCKET_CREDENTIAL = 'bucket-credential';
 export const SECURE_KEY_RING = 'key-ring';
+export const RECOVERY_RECIPIENT_ID = 'recovery';
 export const MIN_BRIDGE_K = 1;
 export const MAX_BRIDGE_K = 4096;
 
@@ -41,6 +43,10 @@ export type OpenBlobResult =
   | { ok: false; reason: 'no-key' | 'bad-auth' | 'hash-mismatch' | 'malformed' };
 export interface RecoveryKey { code: string; publicKey: Uint8Array; seed: Uint8Array; }
 export interface ParsedRecoveryKey { seed: Uint8Array; publicKey: Uint8Array; }
+export interface EnvelopeSigner { readonly deviceId: string; readonly publicKey: Uint8Array; sign(bytes: Uint8Array): Uint8Array; }
+export interface EpochRecipient { readonly deviceId: string; readonly publicKey: Uint8Array; }
+export interface CreateEpochOptions { pluginVersion?: string; loroVersion?: string; createdAt?: number; random?: Random; }
+export interface FetchedKeyRing { keyRing: KeyRing; signerDeviceId: string; }
 
 function concat(parts: Uint8Array[], sep?: number): Uint8Array {
   let total = sep !== undefined && parts.length > 0 ? parts.length - 1 : 0;
@@ -295,4 +301,49 @@ export function parseRecoveryCode(code: string): ParsedRecoveryKey | null {
   let diff = 0;
   for (let i = 0; i < RECOVERY_CHECKSUM_CHARS; i++) diff |= expected.charCodeAt(i) ^ actual.charCodeAt(i);
   return diff === 0 ? { seed, publicKey: ed25519.getPublicKey(seed) } : null;
+}
+
+/** Seals epoch `n` key ring to recipients (and optional recovery key) and returns the `secret-epoch` op (§6). */
+export async function createEpoch(
+  store: ObjectStore, signer: EnvelopeSigner, vaultId: string, n: number,
+  keyRingSecrets: readonly EpochSecret[], recipients: readonly EpochRecipient[],
+  recoveryPublicKey?: Uint8Array, opts?: CreateEpochOptions,
+): Promise<MemberOp> {
+  assertValidEpoch(n);
+  if (!vaultId) throw new RangeError('vaultId is required');
+  const secrets = keyRingSecrets.map((s) => { assertValidEpoch(s.epoch); assertKeyLen(s.secret, 'epoch secret'); return { epoch: s.epoch, secret: new Uint8Array(s.secret) }; });
+  if (!secrets.some((s) => s.epoch === n)) throw new RangeError(`keyRingSecrets must include epoch ${n}`);
+  const ringBytes = encodeKeyRing({ vaultId, secrets });
+  const header: EnvelopeHeader = {
+    kind: 'sealed-key', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION,
+    pluginVersion: opts?.pluginVersion ?? '0.2.0', loroVersion: opts?.loroVersion ?? '1.21.1',
+    encryption: 'sealed', vaultId, deviceId: signer.deviceId, publicKey: signer.publicKey, createdAt: opts?.createdAt ?? Date.now(),
+  };
+  const putSealed = (id: string, pub: Uint8Array) => store.put(secretKeyRingKey(vaultId, n, id), encodeEnvelope(header, seal(pub, ringBytes, sealAad(vaultId, id, 'key-ring'), opts?.random), (b) => signer.sign(b)));
+  const recipientIds: string[] = [];
+  for (const r of recipients) if (!recipientIds.includes(r.deviceId)) { await putSealed(r.deviceId, r.publicKey); recipientIds.push(r.deviceId); }
+  if (recoveryPublicKey) await putSealed(RECOVERY_RECIPIENT_ID, recoveryPublicKey);
+  return { type: 'secret-epoch', epoch: n, recipients: recipientIds };
+}
+
+/** Fetches and opens the highest-epoch sealed key ring for `recipientId` without caching (§6). */
+export async function fetchLatestKeyRing(store: ObjectStore, vaultId: string, recipientId: string, myX25519Priv: Uint8Array): Promise<FetchedKeyRing | null> {
+  if (!vaultId || !recipientId || myX25519Priv.length !== KEY_LEN) return null;
+  const base = `${vaultId}/keys/secret/`;
+  const dirs = (await listAllPrefixes(store, base)).map((prefix) => ({ prefix, seg: extractSegmentAfterPrefix(base, prefix) }))
+    .filter((x): x is { prefix: string; seg: string } => x.seg !== null && /^\d+$/.test(x.seg))
+    .map((x) => ({ prefix: x.prefix, epoch: Number.parseInt(x.seg, 10) })).filter((x) => isValidEpoch(x.epoch)).sort((a, b) => b.epoch - a.epoch);
+  const aad = sealAad(vaultId, recipientId, 'key-ring');
+  for (const { prefix } of dirs) {
+    const raw = await store.get(`${prefix}${recipientId}`);
+    if (!raw) continue;
+    try {
+      const dec = decodeEnvelope(raw);
+      if (verifyEnvelope(dec, { expectedKind: 'sealed-key', expectedVaultId: vaultId }) !== 'ok') continue;
+      const opened = open(myX25519Priv, dec.payload, aad);
+      const keyRing = opened ? decodeKeyRing(opened) : null;
+      if (keyRing?.vaultId === vaultId) return { keyRing, signerDeviceId: dec.header.deviceId };
+    } catch { continue; }
+  }
+  return null;
 }
