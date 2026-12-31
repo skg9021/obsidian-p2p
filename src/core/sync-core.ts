@@ -327,11 +327,11 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       mainPeer,
       clock: ports.clock,
       maxLruNoteDocs: settings.maxLruNoteDocs,
-      onLocalUpdate: ({ docId, bytes }) => {
+      onLocalUpdate: ({ docId, bytes, bridgeK }) => {
         if (bytes.length === 0) {
           return;
         }
-        void outbox.append({ docId, bytes }).then(() => {
+        void outbox.append({ docId, bytes, ...(bridgeK !== undefined ? { bridgeK } : {}) }).then(() => {
           uploader.notifyLocalChange();
         });
       },
@@ -342,6 +342,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     return new DiskBridge({
       vaultId: vId,
       deviceId: devId,
+      publicKey: identity.publicKey,
       vault,
       noteStore,
       disk: ports.disk,

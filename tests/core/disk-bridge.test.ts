@@ -1,4 +1,5 @@
 import { LoroDoc } from 'loro-crdt';
+import { ed25519 } from '@noble/curves/ed25519';
 import {
   BaseRecord,
   DiskBridge,
@@ -10,6 +11,8 @@ import {
   notePlaceholder,
   placeholderHash,
 } from '../../src/core/bridge/disk-bridge';
+import { MAX_BRIDGE_K, bridgePeer } from '../../src/core/members/crypto';
+import { Outbox } from '../../src/core/sync/outbox';
 import { sha256Hex } from '../../src/core/sync/store-utils';
 import { VaultFilter } from '../../src/core/bridge/vault-filter';
 import { NoteLocalUpdate, NoteStore } from '../../src/core/model/note-store';
@@ -59,12 +62,13 @@ class FakeEditor implements EditorPort {
   }
 }
 
-function createHarness(peerId = 100n, deviceId = 'dev-desktop') {
+function createHarness(peerId = 100n, deviceId = 'dev-desktop', publicKey?: Uint8Array) {
   const localStore = new InMemoryLocalStore();
   const disk = new MemoryDisk();
   const editor = new FakeEditor();
   const clock = new SimpleClock();
   const random = new DeterministicRandom();
+  const keyBytes = publicKey ?? ed25519.getPublicKey(new Uint8Array(32).fill(Number(peerId & 0xffn) || 1));
   const vault = new VaultModel(peerId);
   const localUpdates: NoteLocalUpdate[] = [];
   const notices: DiskBridgeNotice[] = [];
@@ -81,6 +85,7 @@ function createHarness(peerId = 100n, deviceId = 'dev-desktop') {
   const bridge = new DiskBridge({
     vaultId: 'vault-1',
     deviceId,
+    publicKey: keyBytes,
     vault,
     noteStore,
     disk,
@@ -100,6 +105,7 @@ function createHarness(peerId = 100n, deviceId = 'dev-desktop') {
     editor,
     clock,
     random,
+    publicKey: keyBytes,
     vault,
     noteStore,
     bridge,
@@ -151,6 +157,7 @@ describe('DiskBridge (G4, A5, D4)', () => {
     const onDisk = decoder.decode((await h.disk.read('Ideas.md'))!);
     expect(onDisk).toBe(mergedText);
     expect(h.localUpdates.length).toBeGreaterThan(updatesBefore);
+    expect(h.localUpdates[h.localUpdates.length - 1].bridgeK).toBeUndefined();
 
     // Commit message is tagged "external edit"
     const allChanges = Array.from(desktopDoc.getAllChanges().values()).flat();
@@ -158,8 +165,9 @@ describe('DiskBridge (G4, A5, D4)', () => {
     await h.noteStore.close();
   });
 
-  it('uses a fresh bridge peer when mainPeer has commits past base.frontier', async () => {
+  it('uses deterministic bridgePeer(publicKey, k) and threads bridgeK into NoteLocalUpdate and Outbox', async () => {
     const h = createHarness(100n, 'dev-desktop');
+    const outbox = new Outbox(h.localStore, h.clock);
 
     h.disk.simulateExternalEdit('Notes.md', encoder.encode('Alpha\n'));
     await h.bridge.startupScan();
@@ -171,16 +179,53 @@ describe('DiskBridge (G4, A5, D4)', () => {
     doc.getText('text').insert(0, 'MainPrefix ');
     doc.commit();
 
-    // External edit against old disk content
+    // First external forked merge picks k = 1
     h.disk.simulateExternalEdit('Notes.md', encoder.encode('Alpha\nExternalSuffix'));
     await h.bridge.startupScan();
 
     const merged = doc.getText('text').toString();
     expect(merged).toContain('MainPrefix');
     expect(merged).toContain('ExternalSuffix');
-    // Bridge peer distinct from mainPeer (100) should appear in doc changes
-    const peers = Array.from(doc.getAllChanges().keys());
-    expect(peers.length).toBeGreaterThanOrEqual(2);
+    const expectedPeer1 = bridgePeer(h.publicKey, 1);
+    expect(doc.version().get(expectedPeer1.toString() as `${number}`)).toBeDefined();
+    const forkUpdate1 = h.localUpdates[h.localUpdates.length - 1];
+    expect(forkUpdate1.bridgeK).toBe(1);
+
+    // Persist through Outbox and verify bridgeK round-trips
+    await outbox.append({ docId: forkUpdate1.docId, bytes: forkUpdate1.bytes, bridgeK: forkUpdate1.bridgeK });
+    expect((await outbox.peekAll())[0].bridgeK).toBe(1);
+
+    // Second forked merge on the same doc skips used k = 1 and picks k = 2
+    doc.getText('text').insert(0, 'SecondMain ');
+    doc.commit();
+    h.disk.simulateExternalEdit('Notes.md', encoder.encode(merged + '\nSecondExternal'));
+    await h.bridge.startupScan();
+
+    const expectedPeer2 = bridgePeer(h.publicKey, 2);
+    expect(doc.version().get(expectedPeer2.toString() as `${number}`)).toBeDefined();
+    expect(h.localUpdates[h.localUpdates.length - 1].bridgeK).toBe(2);
+    await h.noteStore.close();
+  });
+
+  it('pickBridgePeer skips mainPeer collisions and throws RangeError when all 4,096 bridge peers are taken', async () => {
+    const pub = ed25519.getPublicKey(new Uint8Array(32).fill(7));
+    const peer1 = bridgePeer(pub, 1);
+    const h = createHarness(peer1, 'dev-collide', pub);
+    const emptyDoc = new LoroDoc();
+
+    // k = 1 collides with mainPeer, so k = 2 is returned
+    expect(h.bridge.pickBridgePeer(emptyDoc)).toEqual({ peer: bridgePeer(pub, 2), k: 2 });
+
+    // k = 1..4095 taken -> returns k = 4096; all 4096 taken -> throws RangeError
+    const taken = new Set<string>();
+    for (let k = 1; k < MAX_BRIDGE_K; k++) {
+      taken.add(bridgePeer(pub, k).toString());
+    }
+    const fakeDoc = { version: () => ({ get: (p: string) => (taken.has(p) ? 1 : undefined) }) } as unknown as LoroDoc;
+    expect(h.bridge.pickBridgePeer(fakeDoc)).toEqual({ peer: bridgePeer(pub, MAX_BRIDGE_K), k: MAX_BRIDGE_K });
+
+    taken.add(bridgePeer(pub, MAX_BRIDGE_K).toString());
+    expect(() => h.bridge.pickBridgePeer(fakeDoc)).toThrow(RangeError);
     await h.noteStore.close();
   });
 

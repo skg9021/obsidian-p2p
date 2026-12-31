@@ -1,4 +1,5 @@
 import { LoroDoc, OpId, TreeID } from 'loro-crdt';
+import { MAX_BRIDGE_K, MIN_BRIDGE_K, bridgePeer } from '../members/crypto';
 import { docIdFor } from '../model/doc-id';
 import { genesisUpdate } from '../model/genesis';
 import { NoteStore } from '../model/note-store';
@@ -58,12 +59,13 @@ export interface DiskBridgeNotice {
 export interface DiskBridgeOptions {
   vaultId: string;
   deviceId: string;
+  publicKey: Uint8Array;
   vault: VaultModel;
   noteStore: NoteStore;
   disk: DiskPort;
   localStore: LocalStore;
   editor: EditorPort;
-  random: Random;
+  random?: Random;
   filter?: VaultFilter;
   blobReader?: (blobHash: string) => Promise<Uint8Array | null>;
   onStageBlob?: (staged: StagedBlob) => Promise<void> | void;
@@ -216,12 +218,12 @@ function frontiersEqual(a: OpId[], b: OpId[]): boolean {
 export class DiskBridge {
   private readonly vaultId: string;
   private readonly deviceId: string;
+  private readonly publicKey: Uint8Array;
   private readonly vault: VaultModel;
   private readonly noteStore: NoteStore;
   private readonly disk: DiskPort;
   private readonly localStore: LocalStore;
   private readonly editor: EditorPort;
-  private readonly random: Random;
   private readonly filter: VaultFilter;
   private readonly blobReader?: (blobHash: string) => Promise<Uint8Array | null>;
   private readonly onStageBlob?: (staged: StagedBlob) => Promise<void> | void;
@@ -232,12 +234,12 @@ export class DiskBridge {
   constructor(opts: DiskBridgeOptions) {
     this.vaultId = opts.vaultId;
     this.deviceId = opts.deviceId;
+    this.publicKey = new Uint8Array(opts.publicKey);
     this.vault = opts.vault;
     this.noteStore = opts.noteStore;
     this.disk = opts.disk;
     this.localStore = opts.localStore;
     this.editor = opts.editor;
-    this.random = opts.random;
     this.filter = opts.filter ?? new VaultFilter();
     this.blobReader = opts.blobReader;
     this.onStageBlob = opts.onStageBlob;
@@ -254,20 +256,21 @@ export class DiskBridge {
     });
   }
 
-  private pickBridgePeer(doc: LoroDoc): bigint {
+  pickBridgePeer(doc: LoroDoc): { peer: bigint; k: number } {
     const version = doc.version();
     const mainPeer = this.noteStore.peerId;
-    for (;;) {
-      const bytes = this.random.bytes(8);
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const candidate = view.getBigUint64(0, false);
-      if (candidate === 0n || candidate === mainPeer) {
+    for (let k = MIN_BRIDGE_K; k <= MAX_BRIDGE_K; k++) {
+      const candidate = bridgePeer(this.publicKey, k);
+      if (candidate === mainPeer) {
         continue;
       }
       if (version.get(candidate.toString() as `${number}`) === undefined) {
-        return candidate;
+        return { peer: candidate, k };
       }
     }
+    throw new RangeError(
+      `All ${MAX_BRIDGE_K} bridge peers are already in use for this document`,
+    );
   }
 
   private findCanonicalNodeId(docId: string): TreeID | undefined {
@@ -516,10 +519,13 @@ export class DiskBridge {
     const forkVersionBefore = fork.version();
     const mainPeerStr = this.noteStore.peerId.toString() as `${number}`;
 
+    let bridgeK: number | undefined;
     if (fork.version().get(mainPeerStr) === doc.version().get(mainPeerStr)) {
       fork.setPeerId(this.noteStore.peerId);
     } else {
-      fork.setPeerId(this.pickBridgePeer(doc));
+      const picked = this.pickBridgePeer(doc);
+      fork.setPeerId(picked.peer);
+      bridgeK = picked.k;
     }
 
     fork.getText('text').update(diskText);
@@ -529,7 +535,7 @@ export class DiskBridge {
     fork.commit();
 
     const forkOps = fork.export({ mode: 'update', from: forkVersionBefore });
-    return this.noteStore.importLocalFork(docId, forkOps);
+    return this.noteStore.importLocalFork(docId, forkOps, bridgeK);
   }
 
   /**

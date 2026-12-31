@@ -4,6 +4,7 @@ import { Clock, LocalStore } from '../ports';
 export interface NoteLocalUpdate {
   docId: string;
   bytes: Uint8Array;
+  bridgeK?: number;
 }
 
 export interface NoteStoreOptions {
@@ -187,7 +188,11 @@ export class NoteStore {
    * forwards them to `onLocalUpdate` so 3-way merged disk edits are queued
    * for upload.
    */
-  async importLocalFork(docId: string, forkBytes: Uint8Array): Promise<LoroDoc> {
+  async importLocalFork(
+    docId: string,
+    forkBytes: Uint8Array,
+    bridgeK?: number,
+  ): Promise<LoroDoc> {
     const doc = await this.get(docId);
     const entry = this.cache.get(docId);
     if (forkBytes.length > 0) {
@@ -195,7 +200,11 @@ export class NoteStore {
       if (entry) {
         this.scheduleSave(docId, entry);
       }
-      this.onLocalUpdate?.({ docId, bytes: forkBytes });
+      this.onLocalUpdate?.({
+        docId,
+        bytes: forkBytes,
+        ...(bridgeK !== undefined ? { bridgeK } : {}),
+      });
     }
     return doc;
   }

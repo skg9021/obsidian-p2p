@@ -4,6 +4,7 @@ export interface OutboxEntry {
   id: string;
   docId: string;
   bytes: Uint8Array;
+  bridgeK?: number;
   blobHash?: string;
   blobBytes?: Uint8Array;
   createdAt: number;
@@ -12,6 +13,7 @@ export interface OutboxEntry {
 export interface AppendOutboxInput {
   docId: string;
   bytes: Uint8Array;
+  bridgeK?: number;
   blobHash?: string;
   blobBytes?: Uint8Array;
 }
@@ -85,6 +87,7 @@ export class Outbox {
         id,
         docId: input.docId,
         bytes: new Uint8Array(input.bytes),
+        ...(input.bridgeK !== undefined ? { bridgeK: input.bridgeK } : {}),
         ...(input.blobHash !== undefined ? { blobHash: input.blobHash } : {}),
         ...(input.blobBytes !== undefined ? { blobBytes: new Uint8Array(input.blobBytes) } : {}),
         createdAt,
