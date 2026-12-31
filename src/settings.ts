@@ -6,7 +6,7 @@ import { generateNatureDeviceName } from './core/history/device-names';
 import { type BucketCredential, SECURE_KEY_BUCKET_CREDENTIAL } from './core/members/crypto';
 import { generateVaultId } from './core/sync-core';
 import type P2PSyncPlugin from './main';
-import { ScanLinkQrModal, ShowLinkQrModal } from './ui/link-modals';
+import { ScanLinkQrModal, ShowRelinkQrModal } from './ui/link-modals';
 
 export { DEFAULT_SETTINGS, type P2PSettings } from './settings-types';
 
@@ -243,13 +243,16 @@ export class P2PSettingTab extends PluginSettingTab {
       .setName('Link devices')
       .setDesc('Share bucket credentials and vault ID via QR code or link code.')
       .addButton((btn) =>
-        btn.setButtonText('Show link QR').onClick(() => {
-          new ShowLinkQrModal(this.app, this.plugin).open();
+        btn.setButtonText('Show re-link code').onClick(() => {
+          new ShowRelinkQrModal(this.app, () => { throw new Error('Re-link code unavailable.'); }).open();
         }),
       )
       .addButton((btn) =>
         btn.setButtonText('Scan / import link QR').onClick(() => {
-          new ScanLinkQrModal(this.app, this.plugin).open();
+          new ScanLinkQrModal(this.app, {
+            onInvite: () => { new Notice('Invite joining is not wired yet.'); },
+            onRelink: () => { new Notice('Re-link handling is not wired yet.'); },
+          }).open();
         }),
       );
   }
