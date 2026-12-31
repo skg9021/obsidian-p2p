@@ -1,17 +1,28 @@
-import { Clock, LocalStore, Logger, ObjectStore, Random, SecureStore } from '../ports';
+import { decode as msgpackDecode, encode as msgpackEncode } from '@msgpack/msgpack';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha';
+import { ed25519 } from '@noble/curves/ed25519';
+import { Clock, LocalStore, Logger, ObjectStore, ObjectStoreError, Random, SecureStore, StoreName } from '../ports';
 import type { ReadableObservable } from '../sync-core';
-import { DeviceIdentity } from '../sync/device-identity';
-import { FORMAT_VERSION, base32Encode, vaultJsonKey } from '../sync/envelope';
-import { putCreateOnly } from '../sync/store-utils';
-import { KeyRing, SECURE_KEY_RING, cacheKeyRing, createEpoch, loadKeyRing } from './crypto';
-import { Device, MemberLogStore, MemberOp, MemberRole, MemberState, Person } from './log';
+import { DeviceIdentity, formatFingerprint } from '../sync/device-identity';
+import {
+  EnvelopeHeader, FORMAT_VERSION, MIN_READER_VERSION, base32Encode, decodeEnvelope,
+  encodeEnvelope, grantKey, inviteKey, joinRequestKey, vaultJsonKey, verifyEnvelope,
+} from '../sync/envelope';
+import { compareLex, listAllKeys, putCreateOnly } from '../sync/store-utils';
+import {
+  KeyRing, SECURE_KEY_BUCKET_CREDENTIAL, SECURE_KEY_RING, cacheKeyRing, createEpoch,
+  dataKey, decodeKeyRing, encodeKeyRing, fetchLatestKeyRing, loadBucketCredential,
+  loadKeyRing, open, openPayload, seal, sealAad, sealPayload,
+} from './crypto';
+import {
+  Device, META_GENESIS_HASH_KEY, MemberLogStore, MemberOp, MemberRole, MemberState, Person,
+} from './log';
 
-const DEFAULT_PLUGIN_VERSION = '0.2.0';
-const DEFAULT_LORO_VERSION = '1.21.1';
-const SECRET_KEY_LEN = 32;
-const PERSON_ID_BYTES = 16;
-const PUBKEY_LEN = 32;
-const textEncoder = new TextEncoder();
+export const META_PENDING_JOIN_KEY = 'pendingJoin';
+export const META_DISMISSED_INVITES_KEY = 'dismissedInvites';
+export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_PLUGIN_VERSION = '0.2.0', DEFAULT_LORO_VERSION = '1.21.1', SECRET_KEY_LEN = 32, PERSON_ID_BYTES = 16, PUBKEY_LEN = 32, SIG_LEN = 64, AEAD_OVERHEAD = 40;
+const INVITE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/, textEncoder = new TextEncoder(), textDecoder = new TextDecoder();
 
 export interface BucketAddress {
   endpoint: string;
@@ -29,6 +40,16 @@ export interface PendingJoinRequest {
   fingerprint: string;
   expiresAt: number;
 }
+
+export interface PendingJoinState { vaultId: string; inviteId: string; genesisHash: string; deviceId: string; deviceName: string; fingerprint: string; expiresAt: number; createdAt: number; }
+export type GrantCheckStatus = 'pending' | 'approved' | 'expired';
+export interface CreateInviteOptions { displayName: string; role: MemberRole; personId?: string; }
+export interface CreateInviteResult { qrPayload: string; inviteId: string; expiresAt: number; }
+export interface SubmitJoinRequestResult { inviteId: string; fingerprint: string; expiresAt: number; }
+interface BaseQrPayload { v: 1; vaultId: string; genesisHash: string; s3Endpoint: string; s3Region: string; s3BucketName: string; accessKeyId: string; secretAccessKey: string; }
+export interface InviteQrPayload extends BaseQrPayload { type: 'invite'; inviteId: string; token: Uint8Array; requestKey: Uint8Array; expiresAt: number; }
+export interface RelinkQrPayload extends BaseQrPayload { type: 'relink'; }
+export type QrPayload = InviteQrPayload | RelinkQrPayload;
 
 export interface VaultMetadataJson {
   formatVersion: number;
@@ -61,6 +82,7 @@ export interface MemberServiceOptions {
   loroVersion?: string;
   bucketAddress?: BucketAddress;
   memberLog?: MemberLogStore;
+  onHeartbeat?: () => Promise<void>;
   logger?: Logger;
 }
 
@@ -74,6 +96,98 @@ export interface MemberService {
   refreshMemberLog(): Promise<MemberRefreshResult>;
   heads(): string[];
   missingHeads(heads: readonly string[]): string[];
+  createInvite(opts: CreateInviteOptions): Promise<CreateInviteResult>;
+  refreshJoinRequests(): Promise<PendingJoinRequest[]>;
+  approve(inviteId: string): Promise<void>;
+  reject(inviteId: string): Promise<void>;
+  relinkCode(): string;
+  submitJoinRequest(qrPayload: string, deviceName: string): Promise<SubmitJoinRequestResult>;
+  checkGrantOnce(): Promise<GrantCheckStatus>;
+  pendingJoinStatus(): Promise<PendingJoinState | null>;
+  cancelPendingJoin(): Promise<void>;
+}
+
+interface DismissedInvite { inviteId: string; dismissedAt: number; }
+interface InviteRecord { personId: string; displayName: string; role: MemberRole; expiresAt: number; tokenPublicKey: Uint8Array; requestKey: Uint8Array; }
+interface JoinRequestRecord { deviceId: string; publicKey: Uint8Array; encryptedDeviceName: Uint8Array; proof: Uint8Array; }
+interface VerifiedJoinRequest { request: PendingJoinRequest; publicKey: Uint8Array; }
+
+const isRec = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isPosNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+const isBytesLen = (v: unknown, len: number): v is Uint8Array => v instanceof Uint8Array && v.length === len;
+const bytesEq = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((v, i) => v === b[i]);
+const NOOP_SECURE_STORE: SecureStore = { get: () => null, set: () => undefined, delete: () => undefined };
+const toBase64Url = (b: Uint8Array): string =>
+  btoa(Array.from(b, (x) => String.fromCharCode(x)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function fromBase64Url(input: string): Uint8Array {
+  const s = input.trim().replace(/-/g, '+').replace(/_/g, '/');
+  if (!s || s.length % 4 === 1 || !/^[A-Za-z0-9+/]*=*$/.test(s)) throw new Error('Invalid QR code payload');
+  return Uint8Array.from(atob(s + (s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4)))), (c) => c.charCodeAt(0));
+}
+function reqStr(obj: Record<string, unknown>, key: string): string {
+  const v = obj[key];
+  if (typeof v !== 'string' || !v.trim()) throw new Error(`Invalid QR code: missing "${key}"`);
+  return v.trim();
+}
+/** Encodes a `v: 1` invite or re-link QR payload (MessagePack + base64url, §7). */
+export const encodeQrPayload = (payload: QrPayload): string => toBase64Url(msgpackEncode(payload));
+/** Decodes and validates a `v: 1` invite or re-link QR payload (§7). */
+export function decodeQrPayload(raw: string): QrPayload {
+  let d: unknown;
+  try { d = msgpackDecode(fromBase64Url(raw)); } catch { throw new Error('Invalid QR code payload'); }
+  if (!isRec(d)) throw new Error('Invalid QR code payload');
+  if (d.v !== 1) throw new Error(`Unsupported QR code version: ${String(d.v)}`);
+  if (d.type !== 'invite' && d.type !== 'relink') throw new Error(`Invalid QR code type: ${String(d.type)}`);
+  const base: BaseQrPayload = {
+    v: 1, vaultId: reqStr(d, 'vaultId'), genesisHash: reqStr(d, 'genesisHash'),
+    s3Endpoint: reqStr(d, 's3Endpoint'), s3Region: reqStr(d, 's3Region'), s3BucketName: reqStr(d, 's3BucketName'),
+    accessKeyId: reqStr(d, 'accessKeyId'), secretAccessKey: reqStr(d, 'secretAccessKey'),
+  };
+  if (d.type === 'relink') return { ...base, type: 'relink' };
+  const inviteId = reqStr(d, 'inviteId');
+  if (!INVITE_ID_RE.test(inviteId)) throw new Error('Invalid QR code: malformed inviteId');
+  if (!isBytesLen(d.token, SECRET_KEY_LEN)) throw new Error('Invalid QR code: malformed token');
+  if (!isBytesLen(d.requestKey, SECRET_KEY_LEN)) throw new Error('Invalid QR code: malformed requestKey');
+  if (!isPosNum(d.expiresAt)) throw new Error('Invalid QR code: malformed expiresAt');
+  return { ...base, type: 'invite', inviteId, expiresAt: d.expiresAt, token: new Uint8Array(d.token), requestKey: new Uint8Array(d.requestKey) };
+}
+function inviteProofMessage(publicKey: Uint8Array, inviteId: string): Uint8Array {
+  const idBytes = textEncoder.encode(inviteId), out = new Uint8Array(publicKey.length + idBytes.length);
+  out.set(publicKey, 0); out.set(idBytes, publicKey.length); return out;
+}
+function openDeviceName(requestKey: Uint8Array, encrypted: Uint8Array, inviteId: string): string | null {
+  if (requestKey.length !== SECRET_KEY_LEN || encrypted.length < AEAD_OVERHEAD) return null;
+  try { return textDecoder.decode(xchacha20poly1305(requestKey, encrypted.subarray(0, 24), textEncoder.encode(inviteId)).decrypt(encrypted.subarray(24))).trim() || null; }
+  catch { return null; }
+}
+function decodeInviteRecord(bytes: Uint8Array): InviteRecord | null {
+  try {
+    const r = msgpackDecode(bytes);
+    if (!isRec(r) || typeof r.personId !== 'string' || !r.personId || typeof r.displayName !== 'string' || !r.displayName.trim()) return null;
+    if ((r.role !== 'owner' && r.role !== 'editor') || !isPosNum(r.expiresAt) || !isBytesLen(r.tokenPublicKey, PUBKEY_LEN) || !isBytesLen(r.requestKey, SECRET_KEY_LEN)) return null;
+    return { personId: r.personId, displayName: r.displayName, role: r.role, expiresAt: r.expiresAt, tokenPublicKey: new Uint8Array(r.tokenPublicKey), requestKey: new Uint8Array(r.requestKey) };
+  } catch { return null; }
+}
+function decodeJoinRequestRecord(bytes: Uint8Array): JoinRequestRecord | null {
+  try {
+    const r = msgpackDecode(bytes);
+    if (!isRec(r) || typeof r.deviceId !== 'string' || !r.deviceId || !isBytesLen(r.publicKey, PUBKEY_LEN) || !isBytesLen(r.proof, SIG_LEN)) return null;
+    if (!(r.encryptedDeviceName instanceof Uint8Array) || r.encryptedDeviceName.length < AEAD_OVERHEAD) return null;
+    return { deviceId: r.deviceId, publicKey: new Uint8Array(r.publicKey), encryptedDeviceName: new Uint8Array(r.encryptedDeviceName), proof: new Uint8Array(r.proof) };
+  } catch { return null; }
+}
+function makeTempLocalStore(): LocalStore {
+  const m = new Map<StoreName, Map<string, unknown>>(), b = (s: StoreName) => m.get(s) ?? m.set(s, new Map()).get(s)!;
+  return {
+    get: async <T>(s: StoreName, k: string) => b(s).get(k) as T | undefined, put: async <T>(s: StoreName, k: string, v: T) => void b(s).set(k, v),
+    delete: async (s: StoreName, k: string) => void b(s).delete(k), deleteMany: async (s: StoreName, ks: string[]) => ks.forEach((k) => b(s).delete(k)),
+    keys: async (s: StoreName) => Array.from(b(s).keys()), entries: async <T>(s: StoreName) => Array.from(b(s).entries()) as Array<[string, T]>,
+  };
+}
+function mergeKeyRings(vaultId: string, a: KeyRing, b: KeyRing): KeyRing {
+  const byEpoch = new Map<number, Uint8Array>();
+  for (const r of [a, b]) for (const s of r.secrets) byEpoch.set(s.epoch, new Uint8Array(s.secret));
+  return { vaultId, secrets: Array.from(byEpoch, ([epoch, secret]) => ({ epoch, secret })) };
 }
 
 class ReadableStore<T> implements ReadableObservable<T> {
@@ -176,6 +290,82 @@ export function createMemberService(opts: MemberServiceOptions): MemberService {
     return changed;
   }
 
+  const makeHeader = (kind: EnvelopeHeader['kind'], encryption: EnvelopeHeader['encryption'], createdAt: number, epoch?: number): EnvelopeHeader => ({
+    kind, formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION, pluginVersion, loroVersion,
+    encryption, ...(epoch !== undefined ? { epoch } : {}), vaultId, deviceId: identity.deviceId, publicKey: identity.publicKey, createdAt,
+  });
+  function requireQrBase(st: MemberState | null): BaseQrPayload {
+    const addr = opts.bucketAddress, cred = loadBucketCredential(secureStore);
+    if (!st) throw new Error('Vault member state is not loaded');
+    if (!addr?.endpoint.trim() || !addr.region.trim() || !addr.bucket.trim()) throw new Error('Bucket address is not configured');
+    if (!cred) throw new Error('Bucket credential is not configured');
+    return { v: 1, vaultId, genesisHash: st.genesisHash, s3Endpoint: addr.endpoint.trim(), s3Region: addr.region.trim(), s3BucketName: addr.bucket.trim(), accessKeyId: cred.accessKeyId, secretAccessKey: cred.secretAccessKey };
+  }
+  async function loadPrunedDismissed(now: number): Promise<DismissedInvite[]> {
+    const saved = await localStore.get<DismissedInvite[]>('meta', META_DISMISSED_INVITES_KEY);
+    if (!Array.isArray(saved)) return [];
+    const kept = saved.filter((e): e is DismissedInvite => isRec(e) && typeof e.inviteId === 'string' && e.inviteId.length > 0 && typeof e.dismissedAt === 'number' && Number.isFinite(e.dismissedAt) && now - e.dismissedAt <= INVITE_TTL_MS);
+    if (kept.length !== saved.length) await localStore.put('meta', META_DISMISSED_INVITES_KEY, kept);
+    return kept;
+  }
+  async function hasValidOwnerGrant(inviteId: string, grantOwners: readonly string[], st: MemberState): Promise<boolean> {
+    for (const ownerId of grantOwners) {
+      if (!st.owners.has(ownerId)) continue;
+      const raw = await objectStore.get(grantKey(vaultId, inviteId, ownerId));
+      try { if (raw && verifyEnvelope(decodeEnvelope(raw), { expectedKind: 'grant', expectedVaultId: vaultId, expectedDeviceId: ownerId }) === 'ok') return true; } catch { continue; }
+    }
+    return false;
+  }
+  async function loadVerifiedRequest(inviteId: string, st: MemberState, ring: KeyRing, now: number): Promise<VerifiedJoinRequest | null> {
+    if (!INVITE_ID_RE.test(inviteId)) return null;
+    const invRaw = await objectStore.get(inviteKey(vaultId, inviteId)), reqRaw = invRaw ? await objectStore.get(joinRequestKey(vaultId, inviteId)) : null;
+    if (!invRaw || !reqRaw) return null;
+    try {
+      const invDec = decodeEnvelope(invRaw);
+      if (verifyEnvelope(invDec, { expectedKind: 'invite', expectedVaultId: vaultId }) !== 'ok' || !st.owners.has(invDec.header.deviceId) || invDec.header.epoch === undefined) return null;
+      const openedInv = openPayload(ring, invDec.header.epoch, invDec.payload, invDec.headerBytes);
+      const invite = openedInv.ok ? decodeInviteRecord(openedInv.plaintext) : null;
+      if (!invite || now >= invite.expiresAt) return null;
+      const reqDec = decodeEnvelope(reqRaw);
+      if (verifyEnvelope(reqDec, { expectedKind: 'join-request', expectedVaultId: vaultId }) !== 'ok') return null;
+      const req = decodeJoinRequestRecord(reqDec.payload);
+      if (!req || req.deviceId !== reqDec.header.deviceId || !bytesEq(req.publicKey, reqDec.header.publicKey)) return null;
+      if (!ed25519.verify(req.proof, inviteProofMessage(req.publicKey, inviteId), invite.tokenPublicKey)) return null;
+      const deviceName = openDeviceName(invite.requestKey, req.encryptedDeviceName, inviteId);
+      if (!deviceName) return null;
+      return { publicKey: req.publicKey, request: { inviteId, personId: invite.personId, displayName: invite.displayName, role: invite.role, deviceId: req.deviceId, deviceName, fingerprint: formatFingerprint(req.deviceId), expiresAt: invite.expiresAt } };
+    } catch { return null; }
+  }
+  async function refreshJoinRequests(): Promise<PendingJoinRequest[]> {
+    const st = membersStore.get(), ring = readKeyRing();
+    if (!st || !st.owners.has(identity.deviceId) || !ring) { joinRequestsStore.set([]); return []; }
+    const now = clock.now(), dismissed = new Set((await loadPrunedDismissed(now)).map((e) => e.inviteId)), base = `${vaultId}/join-requests/`;
+    const byInvite = new Map<string, { hasInvite: boolean; hasRequest: boolean; grantOwners: string[] }>();
+    for (const key of await listAllKeys(objectStore, base)) {
+      const p = key.startsWith(base) ? key.slice(base.length).split('/') : [];
+      if (!p[0]) continue;
+      const info = byInvite.get(p[0]) ?? byInvite.set(p[0], { hasInvite: false, hasRequest: false, grantOwners: [] }).get(p[0])!;
+      if (p.length === 2 && p[1] === 'invite') info.hasInvite = true;
+      else if (p.length === 2 && p[1] === 'request') info.hasRequest = true;
+      else if (p.length === 3 && p[1] === 'grant' && p[2]) info.grantOwners.push(p[2]);
+    }
+    const requests: PendingJoinRequest[] = [];
+    for (const [inviteId, info] of byInvite) {
+      if (!info.hasInvite || !info.hasRequest || dismissed.has(inviteId) || await hasValidOwnerGrant(inviteId, info.grantOwners, st)) continue;
+      const v = await loadVerifiedRequest(inviteId, st, ring, now);
+      if (v) requests.push(v.request);
+    }
+    requests.sort((a, b) => a.expiresAt - b.expiresAt || compareLex(a.inviteId, b.inviteId));
+    joinRequestsStore.set(requests);
+    return requests;
+  }
+  async function pendingJoinStatus(): Promise<PendingJoinState | null> {
+    const r = await localStore.get<PendingJoinState>('meta', META_PENDING_JOIN_KEY);
+    if (!isRec(r) || r.vaultId !== vaultId || !isPosNum(r.expiresAt) || typeof r.createdAt !== 'number') return null;
+    if (typeof r.inviteId !== 'string' || !r.inviteId || typeof r.genesisHash !== 'string' || !r.genesisHash || typeof r.deviceId !== 'string' || !r.deviceId || typeof r.deviceName !== 'string' || !r.deviceName || typeof r.fingerprint !== 'string' || !r.fingerprint) return null;
+    return { vaultId: r.vaultId, inviteId: r.inviteId, genesisHash: r.genesisHash, deviceId: r.deviceId, deviceName: r.deviceName, fingerprint: r.fingerprint, expiresAt: r.expiresAt, createdAt: r.createdAt };
+  }
+
   return {
     members$: membersStore,
     joinRequests$: joinRequestsStore,
@@ -264,5 +454,123 @@ export function createMemberService(opts: MemberServiceOptions): MemberService {
 
     heads: () => memberLog.heads(),
     missingHeads: (heads: readonly string[]) => memberLog.missing(heads),
+
+    async createInvite(inviteOpts: CreateInviteOptions): Promise<CreateInviteResult> {
+      const st = membersStore.get();
+      if (!st || !st.owners.has(identity.deviceId)) throw new Error('Only an owner can create invites');
+      const secret = readKeyRing()?.secrets.find((s) => s.epoch === st.epoch.n)?.secret;
+      if (!secret) throw new Error(`Key ring missing secret for epoch ${st.epoch.n}`);
+      const base = requireQrBase(st), displayName = inviteOpts.displayName.trim();
+      if (!displayName) throw new RangeError('displayName is required');
+      if (inviteOpts.role !== 'owner' && inviteOpts.role !== 'editor') throw new RangeError(`Invalid member role: ${String(inviteOpts.role)}`);
+      const personId = inviteOpts.personId !== undefined ? inviteOpts.personId.trim() : base32Encode(randomExact(random, PERSON_ID_BYTES, 'personId seed'));
+      if (!personId) throw new RangeError('personId must not be empty');
+      const inviteId = base32Encode(randomExact(random, PERSON_ID_BYTES, 'inviteId'));
+      const token = randomExact(random, SECRET_KEY_LEN, 'invite token'), requestKey = randomExact(random, SECRET_KEY_LEN, 'requestKey');
+      const createdAt = clock.now(), expiresAt = createdAt + INVITE_TTL_MS;
+      const plaintext = msgpackEncode({ personId, displayName, role: inviteOpts.role, expiresAt, tokenPublicKey: ed25519.getPublicKey(token), requestKey } satisfies InviteRecord);
+      const key = dataKey(vaultId, st.epoch.n, secret);
+      const bytes = encodeEnvelope(makeHeader('invite', 'data-key', createdAt, st.epoch.n), (raw) => sealPayload(key, plaintext, raw, random), (b) => identity.sign(b));
+      if ((await putCreateOnly(objectStore, localStore, inviteKey(vaultId, inviteId), bytes, { logger, state: putState })) === 'exists') throw new Error(`Invite already exists: ${inviteId}`);
+      return { qrPayload: encodeQrPayload({ ...base, type: 'invite', inviteId, token, requestKey, expiresAt }), inviteId, expiresAt };
+    },
+    refreshJoinRequests,
+    async approve(inviteId: string): Promise<void> {
+      const st = membersStore.get(), ring = readKeyRing();
+      if (!st || !st.owners.has(identity.deviceId)) throw new Error('Only an owner can approve join requests');
+      if (!ring) throw new Error('Key ring is not available');
+      const v = await loadVerifiedRequest(inviteId, st, ring, clock.now());
+      if (!v) throw new Error('Join request is invalid or expired');
+      const r = v.request;
+      const appended = await memberLog.append(
+        { type: 'add', person: { personId: r.personId, displayName: r.displayName, role: r.role }, device: { deviceId: r.deviceId, publicKey: v.publicKey, deviceName: r.deviceName } },
+        { signer: identity, keyRing: ring, epoch: st.epoch.n, createdAt: clock.now() },
+      );
+      syncState(appended.state);
+      await opts.onHeartbeat?.();
+      const sealed = seal(v.publicKey, encodeKeyRing(ring), sealAad(vaultId, r.deviceId, 'grant'), random);
+      await objectStore.put(grantKey(vaultId, inviteId, identity.deviceId), encodeEnvelope(makeHeader('grant', 'sealed', clock.now()), sealed, (b) => identity.sign(b)));
+      await refreshJoinRequests();
+    },
+    async reject(inviteId: string): Promise<void> {
+      const now = clock.now(), kept = (await loadPrunedDismissed(now)).filter((e) => e.inviteId !== inviteId);
+      kept.push({ inviteId, dismissedAt: now });
+      await localStore.put('meta', META_DISMISSED_INVITES_KEY, kept);
+      joinRequestsStore.set(joinRequestsStore.get().filter((r) => r.inviteId !== inviteId));
+    },
+    relinkCode(): string {
+      const st = membersStore.get();
+      if (!st || !st.activeDevices.has(identity.deviceId)) throw new Error('Only an active member can generate a re-link code');
+      return encodeQrPayload({ ...requireQrBase(st), type: 'relink' });
+    },
+    async submitJoinRequest(qrPayload: string, deviceName: string): Promise<SubmitJoinRequestResult> {
+      const trimmedName = deviceName.trim();
+      if (!trimmedName) throw new RangeError('deviceName is required');
+      const decoded = decodeQrPayload(qrPayload);
+      if (decoded.type !== 'invite') throw new Error('Expected an invite QR code');
+      if (decoded.vaultId !== vaultId) throw new Error('Invite QR does not match this vault');
+      const now = clock.now();
+      if (now >= decoded.expiresAt) throw new Error('This invite has expired');
+      const existingGenesis = await localStore.get<string>('meta', META_GENESIS_HASH_KEY);
+      if (typeof existingGenesis === 'string' && existingGenesis.length > 0 && existingGenesis !== decoded.genesisHash) throw new Error('genesisHash is already pinned');
+      const encryptedDeviceName = sealPayload(decoded.requestKey, textEncoder.encode(trimmedName), textEncoder.encode(decoded.inviteId), random);
+      const proof = ed25519.sign(inviteProofMessage(identity.publicKey, decoded.inviteId), decoded.token);
+      const reqPayload = msgpackEncode({ deviceId: identity.deviceId, publicKey: new Uint8Array(identity.publicKey), encryptedDeviceName, proof } satisfies JoinRequestRecord);
+      const reqBytes = encodeEnvelope(makeHeader('join-request', 'none', now), reqPayload, (b) => identity.sign(b));
+      let putRes: 'created' | 'exists';
+      try { putRes = await putCreateOnly(objectStore, localStore, joinRequestKey(vaultId, decoded.inviteId), reqBytes, { logger, state: putState }); }
+      catch (err) { if (err instanceof ObjectStoreError && err.status === 412) throw new Error('This invite was already used'); throw err; }
+      if (putRes === 'exists') throw new Error('This invite was already used');
+      if (memberLog.getGenesisHash() === null || memberLog.getGenesisHash() === decoded.genesisHash) await memberLog.pinGenesisHash(decoded.genesisHash);
+      else await localStore.put('meta', META_GENESIS_HASH_KEY, decoded.genesisHash);
+      const fingerprint = identity.fingerprint();
+      await localStore.put('meta', META_PENDING_JOIN_KEY, { vaultId, inviteId: decoded.inviteId, genesisHash: decoded.genesisHash, deviceId: identity.deviceId, deviceName: trimmedName, fingerprint, expiresAt: decoded.expiresAt, createdAt: now } satisfies PendingJoinState);
+      return { inviteId: decoded.inviteId, fingerprint, expiresAt: decoded.expiresAt };
+    },
+    async checkGrantOnce(): Promise<GrantCheckStatus> {
+      const pending = await pendingJoinStatus();
+      if (!pending) return membersStore.get()?.activeDevices.has(identity.deviceId) ? 'approved' : 'pending';
+      if (clock.now() >= pending.expiresAt) return 'expired';
+      const pinned = await localStore.get<string>('meta', META_GENESIS_HASH_KEY);
+      if (typeof pinned === 'string' && pinned.length > 0 && pinned !== pending.genesisHash) return 'pending';
+      const grantPrefix = `${vaultId}/join-requests/${pending.inviteId}/grant/`, grantAad = sealAad(vaultId, identity.deviceId, 'grant');
+      for (const gKey of await listAllKeys(objectStore, grantPrefix)) {
+        const ownerDeviceId = gKey.slice(grantPrefix.length), raw = ownerDeviceId && !ownerDeviceId.includes('/') ? await objectStore.get(gKey) : null;
+        if (!raw) continue;
+        let candidateRing: KeyRing | null = null;
+        try {
+          const dec = decodeEnvelope(raw);
+          if (verifyEnvelope(dec, { expectedKind: 'grant', expectedVaultId: vaultId, expectedDeviceId: ownerDeviceId }) !== 'ok') continue;
+          const opened = open(identity.x25519PrivateKey(), dec.payload, grantAad);
+          candidateRing = opened ? decodeKeyRing(opened) : null;
+        } catch { continue; }
+        if (!candidateRing || candidateRing.vaultId !== vaultId) continue;
+        const probe = new MemberLogStore({ vaultId, objectStore, localStore: makeTempLocalStore(), secureStore: NOOP_SECURE_STORE, pluginVersion, loroVersion, clock, random, logger });
+        await probe.pinGenesisHash(pending.genesisHash);
+        let probed = await probe.refresh({ candidateKeyRing: candidateRing, recipientId: '' }), finalRing = candidateRing;
+        if (probed.invalid.some((i) => i.reason === 'no-key')) {
+          const latest = await fetchLatestKeyRing(objectStore, vaultId, identity.deviceId, identity.x25519PrivateKey());
+          if (latest) {
+            const merged = mergeKeyRings(vaultId, candidateRing, latest.keyRing), reprobed = await probe.refresh({ candidateKeyRing: merged, recipientId: '' });
+            if (reprobed.state?.owners.has(latest.signerDeviceId)) { probed = reprobed; finalRing = merged; }
+          }
+        }
+        if (!probed.state || probed.state.genesisHash !== pending.genesisHash || !probed.state.owners.has(ownerDeviceId) || !probed.state.activeDevices.has(identity.deviceId)) continue;
+        cacheKeyRing(secureStore, finalRing);
+        readKeyRing();
+        if (memberLog.getGenesisHash() === null) await memberLog.pinGenesisHash(pending.genesisHash);
+        await memberLog.refresh();
+        await localStore.delete('meta', META_PENDING_JOIN_KEY);
+        syncState(memberLog.state());
+        return 'approved';
+      }
+      return 'pending';
+    },
+    pendingJoinStatus,
+    async cancelPendingJoin(): Promise<void> {
+      await localStore.delete('meta', META_PENDING_JOIN_KEY);
+      await localStore.delete('meta', META_GENESIS_HASH_KEY);
+      secureStore.delete(SECURE_KEY_BUCKET_CREDENTIAL);
+    },
   };
 }
