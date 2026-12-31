@@ -301,13 +301,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       clock: ports.clock,
     });
 
-  // Identity (recreated if createVault generates a fresh vaultId)
-  const initialIdentityVaultId = currentVaultId.length > 0 ? currentVaultId : 'default';
-  let identity: DeviceIdentity = loadOrCreate(
-    ports.secureStore,
-    initialIdentityVaultId,
-    ports.random,
-  );
+  // Identity loaded from the vault-scoped SecureStore
+  let identity: DeviceIdentity = loadOrCreate(ports.secureStore, ports.random);
 
   const outbox = new Outbox(ports.localStore, ports.clock);
   let vault = new VaultModel(identity.mainPeer);
@@ -734,7 +729,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
 
       if (targetVaultId !== currentVaultId) {
         currentVaultId = targetVaultId;
-        identity = loadOrCreate(ports.secureStore, currentVaultId, ports.random);
+        identity = loadOrCreate(ports.secureStore, ports.random);
         await noteStore.close();
         vault = new VaultModel(identity.mainPeer);
         bindVaultLocalUpdates();

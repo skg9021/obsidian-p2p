@@ -4,6 +4,7 @@ import { Random, SecureStore } from '../ports';
 import { deriveDeviceId } from './envelope';
 
 const PRIVATE_KEY_LEN = 32;
+const DEVICE_KEY_STORAGE_KEY = 'device-key';
 const MAIN_PEER_PREFIX = new TextEncoder().encode('main');
 
 export interface DeviceIdentity {
@@ -11,10 +12,13 @@ export interface DeviceIdentity {
   readonly publicKey: Uint8Array;
   readonly mainPeer: bigint;
   sign(bytes: Uint8Array): Uint8Array;
+  x25519PrivateKey(): Uint8Array;
+  fingerprint(): string;
 }
 
-export function deviceKeyStorageKey(vaultId: string): string {
-  return `p2p-device-key-${vaultId}`;
+export function formatFingerprint(deviceId: string): string {
+  const upper = deviceId.slice(0, 12).toUpperCase();
+  return `${upper.slice(0, 4)}-${upper.slice(4, 8)}-${upper.slice(8, 12)}`;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -53,19 +57,16 @@ export function deriveMainPeer(publicKey: Uint8Array): bigint {
 }
 
 /**
- * Loads an existing Ed25519 device key from `SecureStore` (scoped by
- * `p2p-device-key-<vaultId>`) or generates and persists a new one.
+ * Loads an existing Ed25519 device key from vault-scoped `SecureStore` under
+ * `'device-key'` or generates and persists a new one.
  *
  * Self-proving device ID: `base32(sha256(publicKey))[0..16]`.
- * No `rotate()` or `secretKey` in R1.
  */
 export function loadOrCreate(
   secureStore: SecureStore,
-  vaultId: string,
   random?: Random,
 ): DeviceIdentity {
-  const storageKey = deviceKeyStorageKey(vaultId);
-  const stored = secureStore.get(storageKey);
+  const stored = secureStore.get(DEVICE_KEY_STORAGE_KEY);
 
   let privateKey = stored !== null ? hexToBytes(stored) : null;
   if (!privateKey) {
@@ -73,7 +74,7 @@ export function loadOrCreate(
     if (privateKey.length !== PRIVATE_KEY_LEN) {
       throw new Error(`Expected ${PRIVATE_KEY_LEN}-byte private key, got ${privateKey.length}`);
     }
-    secureStore.set(storageKey, bytesToHex(privateKey));
+    secureStore.set(DEVICE_KEY_STORAGE_KEY, bytesToHex(privateKey));
   }
 
   const keyCopy = new Uint8Array(privateKey);
@@ -87,6 +88,12 @@ export function loadOrCreate(
     mainPeer,
     sign(bytes: Uint8Array): Uint8Array {
       return ed25519.sign(bytes, keyCopy);
+    },
+    x25519PrivateKey(): Uint8Array {
+      return ed25519.utils.toMontgomerySecret(keyCopy);
+    },
+    fingerprint(): string {
+      return formatFingerprint(deviceId);
     },
   };
 }

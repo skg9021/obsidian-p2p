@@ -119,7 +119,8 @@ function makeSignedBatch(opts: {
       minReaderVersion: MIN_READER_VERSION,
       pluginVersion: '0.2.0',
       loroVersion: '1.21.1',
-      encrypted: false,
+      encryption: 'data-key',
+      epoch: 1,
       vaultId: opts.vaultId,
       deviceId: opts.identity.deviceId,
       publicKey: opts.identity.publicKey,
@@ -150,8 +151,8 @@ describe('ContentFetcher', () => {
       },
     };
 
-    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(1));
-    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(2));
+    const remoteId = loadOrCreate(makeSecureStore(), makeRandom(1));
+    const localId = loadOrCreate(makeSecureStore(), makeRandom(2));
 
     // Build doc-1: initial snapshot ("Base"), then tail edit (" + Tail") in seq 3
     const remoteDoc = new LoroDoc();
@@ -303,8 +304,8 @@ describe('ContentFetcher', () => {
       },
     };
 
-    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(10));
-    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(11));
+    const remoteId = loadOrCreate(makeSecureStore(), makeRandom(10));
+    const localId = loadOrCreate(makeSecureStore(), makeRandom(11));
 
     const remoteDoc = new LoroDoc();
     remoteDoc.setPeerId(remoteId.mainPeer);
@@ -506,8 +507,8 @@ describe('ContentFetcher', () => {
       },
     };
 
-    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(51));
-    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(52));
+    const remoteId = loadOrCreate(makeSecureStore(), makeRandom(51));
+    const localId = loadOrCreate(makeSecureStore(), makeRandom(52));
 
     const makeNoteUpdate = (text: string): Uint8Array => {
       const d = new LoroDoc();
@@ -626,8 +627,8 @@ describe('ContentFetcher', () => {
     const vaultId = 'fetchvault000006';
     const clock = makeClock();
     const backing = new InMemoryObjectStore({ now: () => clock.now() });
-    const remoteId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(61));
-    const localId = loadOrCreate(makeSecureStore(), vaultId, makeRandom(62));
+    const remoteId = loadOrCreate(makeSecureStore(), makeRandom(61));
+    const localId = loadOrCreate(makeSecureStore(), makeRandom(62));
 
     const d = new LoroDoc();
     d.setPeerId(remoteId.mainPeer);

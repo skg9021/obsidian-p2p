@@ -116,7 +116,8 @@ function makeSignedBatch(opts: {
       minReaderVersion: opts.minReaderVersion ?? MIN_READER_VERSION,
       pluginVersion: '0.2.0',
       loroVersion: '1.21.1',
-      encrypted: false,
+      encryption: 'data-key',
+      epoch: 1,
       vaultId: opts.vaultId,
       deviceId: opts.identity.deviceId,
       publicKey: opts.identity.publicKey,
@@ -136,8 +137,8 @@ describe('Poller', () => {
     const store = new InMemoryObjectStore({ now: () => clock.now() });
     const localStore = new InMemoryLocalStore();
 
-    const myIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(1));
-    const remoteIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(2));
+    const myIdentity = loadOrCreate(makeSecureStore(), makeRandom(1));
+    const remoteIdentity = loadOrCreate(makeSecureStore(), makeRandom(2));
 
     const vault = new VaultModel(myIdentity.mainPeer);
     const noteStore = new NoteStore({
@@ -263,9 +264,9 @@ describe('Poller', () => {
     const store = new InMemoryObjectStore({ now: () => clock.now() });
     const localStore = new InMemoryLocalStore();
 
-    const myIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(10));
-    const devA = loadOrCreate(makeSecureStore(), vaultId, makeRandom(11));
-    const devB = loadOrCreate(makeSecureStore(), vaultId, makeRandom(12));
+    const myIdentity = loadOrCreate(makeSecureStore(), makeRandom(10));
+    const devA = loadOrCreate(makeSecureStore(), makeRandom(11));
+    const devB = loadOrCreate(makeSecureStore(), makeRandom(12));
 
     let discoveryCalls = 0;
     const spyStore: ObjectStore = {
@@ -341,8 +342,8 @@ describe('Poller', () => {
     const store = new InMemoryObjectStore({ now: () => clock.now() });
     const localStore = new InMemoryLocalStore();
 
-    const myIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(20));
-    const remoteIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(21));
+    const myIdentity = loadOrCreate(makeSecureStore(), makeRandom(20));
+    const remoteIdentity = loadOrCreate(makeSecureStore(), makeRandom(21));
 
     const vault = new VaultModel(myIdentity.mainPeer);
     const noteStore = new NoteStore({ localStore, mainPeer: myIdentity.mainPeer, clock });

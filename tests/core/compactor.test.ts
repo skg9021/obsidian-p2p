@@ -95,7 +95,7 @@ function createCompactorHarness(opts?: {
   const clock = makeClock();
   const store = opts?.objectStore ?? new InMemoryObjectStore({ now: () => clock.now() });
   const localStore = new InMemoryLocalStore();
-  const identity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(opts?.seed ?? 7));
+  const identity = loadOrCreate(makeSecureStore(), makeRandom(opts?.seed ?? 7));
   const vault = new VaultModel(identity.mainPeer);
   const outbox = new Outbox(localStore, clock);
   const noteStore = new NoteStore({
@@ -354,7 +354,7 @@ describe('Compactor', () => {
 
     // Fresh device catches up from manifest snapshot + tail batch #2
     const freshLocal = new InMemoryLocalStore();
-    const freshIdentity = loadOrCreate(makeSecureStore(), h.vaultId, makeRandom(99));
+    const freshIdentity = loadOrCreate(makeSecureStore(), makeRandom(99));
     const freshVault = new VaultModel(freshIdentity.mainPeer);
     const freshVerifier = new BatchVerifier({
       logger: h.logger,
@@ -641,7 +641,7 @@ describe('Compactor', () => {
     // Read-only SyncCore triggered by a remote batch with future minReaderVersion
     const vaultId = 'corereadonly0001';
     const objectStore = new InMemoryObjectStore({ now: () => clock.now() });
-    const remoteIdentity = loadOrCreate(makeSecureStore(), vaultId, makeRandom(88));
+    const remoteIdentity = loadOrCreate(makeSecureStore(), makeRandom(88));
     const futureBatch = encodeEnvelope(
       {
         kind: 'batch',
@@ -649,7 +649,8 @@ describe('Compactor', () => {
         minReaderVersion: FORMAT_VERSION + 10,
         pluginVersion: '9.9.9',
         loroVersion: '9.9.9',
-        encrypted: false,
+        encryption: 'data-key',
+        epoch: 1,
         vaultId,
         deviceId: remoteIdentity.deviceId,
         publicKey: remoteIdentity.publicKey,
