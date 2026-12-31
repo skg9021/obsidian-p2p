@@ -1,12 +1,26 @@
 <script lang="ts">
   import { syncStatus } from "../../loroStore";
   import { formatRelativeAge } from "../../../adapters/obsidian/status-bar";
+  import type { SyncHaltedReason } from "../../../core/sync/diagnostics";
+
+  function formatHaltedMessage(reason: SyncHaltedReason): string {
+    if (reason === "removed") {
+      return "You were removed from this vault.";
+    }
+    return "Bucket access denied. Update your bucket credentials or scan a re-link code.";
+  }
 
   $: status = $syncStatus;
 </script>
 
 <div class="p2p-backup-status">
   <h3 class="p2p-section-heading">Backup Status</h3>
+
+  {#if status.syncHaltedReason}
+    <div class="p2p-status-banner is-error">
+      <strong>Sync halted:</strong> {formatHaltedMessage(status.syncHaltedReason)}
+    </div>
+  {/if}
 
   {#if status.readOnlyReason}
     <div class="p2p-status-banner is-warning">

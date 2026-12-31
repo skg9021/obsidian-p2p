@@ -28,6 +28,14 @@ export function formatStatusBarText(
   now: number = Date.now(),
   isOnline = true,
 ): { text: string; isWarning: boolean } {
+  if (status.syncHaltedReason === 'removed') {
+    return { text: 'Removed from vault', isWarning: true };
+  }
+
+  if (status.syncHaltedReason === 'auth-denied') {
+    return { text: 'Bucket access denied', isWarning: true };
+  }
+
   if (status.readOnlyReason) {
     return { text: 'Read-only: update the plugin', isWarning: true };
   }
@@ -97,7 +105,11 @@ export function attachStatusBar(
     );
     el.setText(text);
     el.toggleClass('p2p-sync-status-warning', isWarning);
-    if (latestStatus.lastError) {
+    if (latestStatus.syncHaltedReason === 'removed') {
+      el.setAttribute('title', 'You were removed from this vault');
+    } else if (latestStatus.syncHaltedReason === 'auth-denied') {
+      el.setAttribute('title', 'Bucket access denied');
+    } else if (latestStatus.lastError) {
       el.setAttribute('title', latestStatus.lastError);
     } else if (latestStatus.readOnlyReason) {
       el.setAttribute('title', latestStatus.readOnlyReason);

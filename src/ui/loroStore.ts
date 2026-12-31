@@ -1,9 +1,14 @@
 import { writable, type Writable } from 'svelte/store';
 import type { CollatedSession, HistoryItem } from '../core/history/history-types';
-import { createInitialBackupStatus, type BackupStatus } from '../core/sync/diagnostics';
+import {
+  createInitialBackupStatus,
+  type BackupStatus,
+  type QuarantineDisplayEntry,
+  type SyncWarning,
+} from '../core/sync/diagnostics';
 import type { DownloadQueueState } from '../core/sync-core';
 
-export type { CollatedSession, HistoryItem };
+export type { CollatedSession, HistoryItem, QuarantineDisplayEntry, SyncWarning };
 
 export interface LoroState {
   lastUpdate: number;
@@ -29,6 +34,10 @@ export const downloadQueue: Writable<DownloadQueueState> = writable({
   completed: 0,
   running: false,
 });
+
+export const quarantineEntries: Writable<QuarantineDisplayEntry[]> = writable([]);
+
+export const syncWarnings: Writable<SyncWarning[]> = writable([]);
 
 export function updateLoroState(patch: Partial<LoroState>): void {
   loroState.update((s) => ({ ...s, ...patch }));

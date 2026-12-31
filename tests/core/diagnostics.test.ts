@@ -272,4 +272,30 @@ describe('BackupStatusObservable', () => {
     expect(snapshots).toHaveLength(4);
     expect(observable.get().lastError).toBe('network down');
   });
+
+  it('sets and clears syncHaltedReason without disturbing readOnlyReason', () => {
+    const observable = new BackupStatusObservable();
+    const snapshots: BackupStatus[] = [];
+    observable.subscribe((s) => snapshots.push(s));
+
+    expect('syncHaltedReason' in snapshots[0]).toBe(false);
+
+    observable.update({
+      readOnlyReason: 'Unsupported format version',
+      syncHaltedReason: 'removed',
+    });
+    expect(snapshots[1].syncHaltedReason).toBe('removed');
+    expect(snapshots[1].readOnlyReason).toBe('Unsupported format version');
+
+    observable.update({ syncHaltedReason: 'auth-denied' });
+    expect(snapshots[2].syncHaltedReason).toBe('auth-denied');
+    expect(snapshots[2].readOnlyReason).toBe('Unsupported format version');
+
+    observable.update({ pending: 2 });
+    expect(snapshots[3].syncHaltedReason).toBe('auth-denied');
+
+    observable.update({ syncHaltedReason: undefined });
+    expect('syncHaltedReason' in snapshots[4]).toBe(false);
+    expect(snapshots[4].readOnlyReason).toBe('Unsupported format version');
+  });
 });
