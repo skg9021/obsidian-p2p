@@ -242,6 +242,7 @@ describe('NoteStore', () => {
     const bridge = new DiskBridge({
       vaultId: 'vault-ts',
       deviceId: 'dev-1',
+      publicKey: new Uint8Array(32).fill(1),
       vault,
       noteStore,
       disk,
@@ -370,6 +371,7 @@ describe('NoteStore', () => {
     const bridge = new DiskBridge({
       vaultId: 'vault-bridge-ts',
       deviceId: 'dev-2',
+      publicKey: new Uint8Array(32).fill(2),
       vault,
       noteStore,
       disk,

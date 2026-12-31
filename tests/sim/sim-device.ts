@@ -77,6 +77,7 @@ class SimEditor implements EditorPort {
  */
 export class SimDevice {
   public readonly deviceId: string;
+  public readonly publicKey: Uint8Array;
   public readonly mainPeer: bigint;
   public readonly vaultId: string;
   public readonly vault: VaultModel;
@@ -100,6 +101,7 @@ export class SimDevice {
     this.vaultId = opts.vaultId;
     this.deviceId = opts.deviceId;
     this.mainPeer = opts.mainPeer;
+    this.publicKey = ed25519.getPublicKey(new SimRandom(opts.seed).bytes(32));
     this.localStore = new InMemoryLocalStore();
     this.disk = new MemoryDisk(this.clock);
     this.vault = new VaultModel(this.mainPeer);
@@ -121,6 +123,7 @@ export class SimDevice {
     this.bridge = new DiskBridge({
       vaultId: this.vaultId,
       deviceId: this.deviceId,
+      publicKey: this.publicKey,
       vault: this.vault,
       noteStore: this.noteStore,
       disk: this.disk,
