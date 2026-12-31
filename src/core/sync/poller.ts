@@ -540,7 +540,12 @@ export class Poller {
           if (cursor === undefined && (await this.localStore.get<number>('meta', pollerIndexedFromMetaKey(remoteId))) === undefined) await this.localStore.put('meta', pollerIndexedFromMetaKey(remoteId), 0);
           let cursorSeq = 0; if (cursor !== undefined) { try { cursorSeq = parseSeq(cursor); } catch { cursorSeq = 0; } }
           let expectedSeq = Math.max(cursorSeq, this.r2.contig[remoteId] ?? 0) + 1;
-          for (const key of await this.listDeviceKeys(remoteId, cursor)) {
+          const keys = await this.listDeviceKeys(remoteId, cursor);
+          if (keys.length === 0) {
+            const covered = (this.opts.getGlobalCovered?.() ?? {})[remoteId] ?? 0;
+            if (expectedSeq <= covered) { await this.handleCoveredGap(remoteId, covered); expectedSeq = Math.max(expectedSeq, covered + 1); }
+          }
+          for (const key of keys) {
             if (ctx.halted || this.verifier.isReadOnly()) break;
             let seq: number; try { seq = parseSeq(key); } catch { await this.localStore.put('meta', ck, key); continue; }
             if (seq > expectedSeq) {
