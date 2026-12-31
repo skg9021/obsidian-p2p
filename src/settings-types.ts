@@ -8,13 +8,14 @@ export interface P2PSettings {
   maxLruNoteDocs: number;
   keepFullCopy: boolean;
   pollIntervalSeconds: number;
+  gcGraceDays: number;
+  gcIntervalDays: number;
+  storageQuotaGb: number;
 
-  // S3-compatible bucket settings
+  // Non-secret S3-compatible bucket address (credentials live in LocalSecureStore)
   s3Endpoint: string;
   s3Region: string;
   s3BucketName: string;
-  s3AccessKeyId: string;
-  s3SecretAccessKey: string;
 }
 
 export const DEFAULT_SETTINGS: P2PSettings = {
@@ -26,20 +27,12 @@ export const DEFAULT_SETTINGS: P2PSettings = {
   maxSyncFileSize: 10,
   maxLruNoteDocs: 50,
   keepFullCopy: false,
-  pollIntervalSeconds: 60,
+  pollIntervalSeconds: 90,
+  gcGraceDays: 180,
+  gcIntervalDays: 7,
+  storageQuotaGb: 10,
 
   s3Endpoint: 'https://s3.us-west-004.backblazeb2.com',
   s3Region: 'us-west-004',
   s3BucketName: '',
-  s3AccessKeyId: '',
-  s3SecretAccessKey: '',
 };
-
-export function hasCompleteS3Settings(settings: P2PSettings): boolean {
-  return Boolean(
-    settings.s3Endpoint.trim() &&
-      settings.s3BucketName.trim() &&
-      settings.s3AccessKeyId.trim() &&
-      settings.s3SecretAccessKey.trim(),
-  );
-}

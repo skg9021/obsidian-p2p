@@ -1,13 +1,15 @@
 import { Platform, Plugin, TFile } from 'obsidian';
 import { registerCommands } from './adapters/obsidian/commands';
-import { P2PBootstrapper } from './bootstrapper';
+import { LocalSecureStore } from './adapters/obsidian/local-secure-store';
+import { type BucketAddress, checkBucketWithConfig, P2PBootstrapper, saveBucketCredentialForVault } from './bootstrapper';
 import {
   type DevicePlatform,
   generateNatureDeviceName,
   isLegacyDefaultDeviceName,
 } from './core/history/device-names';
 import type { HistoryService } from './core/history/history.service';
-import type { SyncCore } from './core/sync-core';
+import { type BucketCredential, loadBucketCredential } from './core/members/crypto';
+import type { BucketCheckResult, SyncCore } from './core/sync-core';
 import { P2PSettingTab } from './settings';
 import { DEFAULT_SETTINGS, type P2PSettings } from './settings-types';
 import { ShowLinkQrModal } from './ui/link-modals';
@@ -86,16 +88,35 @@ export default class P2PSyncPlugin extends Plugin {
 
   async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as Partial<P2PSettings> | null;
-    this.settings = {
+    const merged: P2PSettings & { s3AccessKeyId?: unknown; s3SecretAccessKey?: unknown } = {
       ...DEFAULT_SETTINGS,
       ...(loaded ?? {}),
       settingsVersion: 1,
     };
+    delete merged.s3AccessKeyId;
+    delete merged.s3SecretAccessKey;
+    this.settings = merged;
     if (isLegacyDefaultDeviceName(this.settings.deviceName)) {
       this.settings.deviceName = generateNatureDeviceName(this.getDevicePlatform());
       await this.saveData(this.settings);
     }
     updateLoggerSettings(this.settings);
+  }
+
+  getBucketCredential(): BucketCredential | null {
+    const vaultId = this.settings.vaultId.trim();
+    return vaultId ? loadBucketCredential(new LocalSecureStore(this.app, vaultId)) : null;
+  }
+
+  checkBucketWithConfig(address: BucketAddress, credential: BucketCredential): Promise<BucketCheckResult> {
+    return this.bootstrapper
+      ? this.bootstrapper.checkBucketWithConfig(address, credential, this.settings.vaultId)
+      : checkBucketWithConfig(address, credential, this.settings.vaultId);
+  }
+
+  async saveBucketCredentialsAndReconnect(credential: BucketCredential): Promise<void> {
+    saveBucketCredentialForVault(this.app, this.settings.vaultId, credential);
+    await this.reinitializeSync();
   }
 
   async saveSettings(): Promise<void> {

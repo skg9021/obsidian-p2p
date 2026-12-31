@@ -107,13 +107,8 @@ export class ShowLinkQrModal extends Modal {
     warningEl.style.color = 'var(--text-warning, var(--text-error))';
 
     const { settings } = this.plugin;
-    if (
-      !settings.vaultId ||
-      !settings.s3Endpoint ||
-      !settings.s3BucketName ||
-      !settings.s3AccessKeyId ||
-      !settings.s3SecretAccessKey
-    ) {
+    const credential = this.plugin.getBucketCredential();
+    if (!settings.vaultId || !settings.s3Endpoint || !settings.s3BucketName || !credential) {
       contentEl.createEl('p', {
         text: 'Configure your bucket settings and create or join a vault first.',
       });
@@ -126,8 +121,8 @@ export class ShowLinkQrModal extends Modal {
       s3Endpoint: settings.s3Endpoint,
       s3Region: settings.s3Region || 'us-east-1',
       s3BucketName: settings.s3BucketName,
-      s3AccessKeyId: settings.s3AccessKeyId,
-      s3SecretAccessKey: settings.s3SecretAccessKey,
+      s3AccessKeyId: credential.accessKeyId,
+      s3SecretAccessKey: credential.secretAccessKey,
     });
 
     const qrContainer = contentEl.createDiv({ cls: 'p2p-qr-wrap' });
@@ -390,10 +385,11 @@ export class ScanLinkQrModal extends Modal {
       this.plugin.settings.s3Endpoint = payload.s3Endpoint;
       this.plugin.settings.s3Region = payload.s3Region;
       this.plugin.settings.s3BucketName = payload.s3BucketName;
-      this.plugin.settings.s3AccessKeyId = payload.s3AccessKeyId;
-      this.plugin.settings.s3SecretAccessKey = payload.s3SecretAccessKey;
       await this.plugin.saveSettings();
-      await this.plugin.reinitializeSync();
+      await this.plugin.saveBucketCredentialsAndReconnect({
+        accessKeyId: payload.s3AccessKeyId,
+        secretAccessKey: payload.s3SecretAccessKey,
+      });
       new Notice(`Linked to vault ${payload.vaultId}.`);
     };
 
