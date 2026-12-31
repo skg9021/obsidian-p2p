@@ -3,6 +3,7 @@
   import HistoryViewAvatar from "./HistoryViewAvatar.svelte";
   import HistoryViewTwoLine from "./HistoryViewTwoLine.svelte";
   import { getHistoryKey } from "../../../core/history/history-utils";
+  import type { CollatedEditor, HistoryAuthor } from "../../../core/history/history-types";
   import { logger } from "../../../utils/logger";
   import { VIEW_TYPE_HISTORY_DIFF } from "../../views/HistoryDiffView";
   import type P2PSyncPlugin from "../../../main";
@@ -25,11 +26,14 @@
   async function handleOpenDiff(session: {
     id?: string;
     peerId?: string;
+    peerName?: string;
+    author?: HistoryAuthor;
     lamport?: number;
     label?: string;
     timestamp: number;
     frontiers?: unknown[];
     deps?: unknown[];
+    editors?: CollatedEditor[];
     nestedEdits?: Array<{ frontiers?: unknown[]; deps?: unknown[] }>;
   }) {
     const historyService = plugin.getHistoryService();
@@ -76,9 +80,19 @@
         leaf = workspace.getLeaf("tab");
       }
 
-      const versionLabel =
+      const baseLabel =
         session.label ||
         (session.timestamp > 0 ? new Date(session.timestamp).toLocaleString() : "Initial version");
+      const authorLabel = isSession
+        ? (session.editors ?? [])
+            .map((e) => (e.removed ? `${e.name} (removed)` : e.name))
+            .join(", ")
+        : session.peerName
+          ? session.author?.kind === "member" && session.author.removed
+            ? `${session.peerName} (removed)`
+            : session.peerName
+          : "";
+      const versionLabel = authorLabel ? `${baseLabel} · ${authorLabel}` : baseLabel;
 
       await leaf.setViewState({
         type: VIEW_TYPE_HISTORY_DIFF,

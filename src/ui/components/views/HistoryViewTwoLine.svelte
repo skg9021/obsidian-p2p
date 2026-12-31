@@ -12,13 +12,18 @@
   $: isSession = !!session.nestedEdits;
   $: itemKey = isSession ? session.id : getHistoryKey(session);
   $: isSelected = selectedKey !== null && selectedKey === itemKey;
+  $: memberAuthor = session.author?.kind === 'member' ? session.author : null;
   $: editors = session.editors || [{
-    id: session.peerId,
+    id: memberAuthor?.personId ?? session.peerId,
     name: session.peerName,
-    initials: getInitials(session.peerName),
-    color: getColor(session.peerId),
-    platform: session.peerPlatform
+    initials: getInitials(memberAuthor ? memberAuthor.displayName : session.peerName),
+    color: getColor(memberAuthor?.personId ?? session.peerId),
+    platform: session.peerPlatform,
+    ...(memberAuthor ? { personId: memberAuthor.personId, removed: memberAuthor.removed } : {}),
   }];
+  $: hasExternalEdit = isSession
+    ? Boolean(session.nestedEdits?.some((e: { message?: string }) => e.message === 'external edit'))
+    : session.message === 'external edit';
   $: timestamp = session.timestamp;
   $: label = session.label || formatTime(session.timestamp);
   
@@ -64,13 +69,19 @@
       <div class="top-line">
         <span class="timestamp">{label}</span>
         <span class="message-text">({message})</span>
+        {#if hasExternalEdit && message !== 'external edit'}
+          <span class="external-edit-badge">external edit</span>
+        {/if}
       </div>
 
       {#if editors.length > 0}
         <div class="bottom-line">
           {#each editors as editor, i}
             <span class="editor-indicator">
-              <span class="color-dot" style="background-color: {editor.color};"></span>
+              <span
+                class="color-dot"
+                style="background-color: {getColor(editor.personId ?? editor.id)};"
+              ></span>
               {#if editor.platform}
                 <span
                   class="platform-icon"
@@ -78,7 +89,11 @@
                   use:obsidianIcon={{ iconId: editor.platform === 'mobile' ? 'smartphone' : 'monitor', size: 12 }}
                 ></span>
               {/if}
-              {editor.name}{i < editors.length - 1 ? "," : ""}
+              <span>{editor.name}</span>
+              {#if editor.removed}
+                <span class="removed-badge">removed</span>
+              {/if}
+              {#if i < editors.length - 1}<span>,</span>{/if}
             </span>
           {/each}
         </div>
@@ -153,4 +168,7 @@
     align-items: center;
     color: var(--text-muted);
   }
+  .removed-badge, .external-edit-badge { font-size: 10px; padding: 0 4px; border-radius: 3px; }
+  .removed-badge { color: var(--text-error); background-color: var(--background-modifier-error-hover, var(--background-modifier-hover)); }
+  .external-edit-badge { color: var(--text-muted); border: 1px solid var(--background-modifier-border); }
 </style>

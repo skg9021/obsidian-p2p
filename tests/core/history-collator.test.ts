@@ -1,6 +1,6 @@
 import { HistoryCollator } from '../../src/core/history/history-collator';
 import { HistoryService } from '../../src/core/history/history.service';
-import type { HistoryItem } from '../../src/core/history/history-types';
+import type { HistoryAuthor, HistoryItem } from '../../src/core/history/history-types';
 import {
   formatDeviceShortName,
   formatTime,
@@ -73,9 +73,11 @@ describe('HistoryCollator', () => {
     timestamp: number,
     message = 'Edit',
     lamport = 0,
+    author: HistoryAuthor = { kind: 'unknown' },
   ): HistoryItem => ({
     peerId,
     peerName: `User ${peerId}`,
+    author,
     timestamp,
     message,
     lamport,
@@ -417,6 +419,8 @@ describe('HistoryService', () => {
     const genesisItem = history.find((h) => h.timestamp === 0);
     const timedItem = history.find((h) => h.timestamp > 0);
     expect(genesisItem).toBeDefined();
+    expect(genesisItem?.author).toEqual({ kind: 'initial' });
+    expect(genesisItem?.peerName).toBe('Initial content');
     expect(timedItem).toBeDefined();
 
     const collated = await service.getCollatedNoteHistory(docId);

@@ -1,10 +1,12 @@
 import type { Change, ContainerID, Frontiers, JsonDiff, LoroDoc } from 'loro-crdt';
+import { genesisPeerFor } from '../model/genesis';
 import { NoteStore } from '../model/note-store';
 import { VaultModel } from '../model/vault-model';
 import type { Logger } from '../ports';
+import { VAULT_DOC_ID } from '../sync/envelope';
 import { type DevicePlatform, generateFallbackDeviceName } from './device-names';
 import { HistoryCollator } from './history-collator';
-import type { CollatedSession, HistoryItem } from './history-types';
+import { type CollatedSession, type HistoryAuthor, type HistoryItem, formatHistoryAuthor } from './history-types';
 import { formatDeviceShortName } from './history-utils';
 
 export interface ResolvedDeviceProfile {
@@ -16,20 +18,15 @@ export interface HistoryServiceOptions {
   noteStore: NoteStore;
   vault: VaultModel;
   logger: Logger;
-  /**
-   * Optional override for resolving a Loro peer ID to a cosmetic display profile.
-   * Defaults to reading `vault.getDeviceProfile(peerId)`.
-   */
+  resolveAuthor?: (peer: bigint) => HistoryAuthor;
   resolveDeviceProfile?: (peerId: string) => ResolvedDeviceProfile | undefined;
-  /**
-   * Optional mapping from a Loro peer ID string to a device ID.
-   * When provided and no device profile is registered, peer names are formatted
-   * using the device ID short form; otherwise a deterministic Nature fallback name is used.
-   */
   resolveDeviceId?: (peerId: string) => string | undefined;
 }
 
 const DEFAULT_REVERT_MESSAGE = 'Reverted to earlier version';
+const parsePeerBigInt = (peerId: string): bigint | null => {
+  try { return BigInt(peerId); } catch { return null; }
+};
 
 /**
  * Manages CRDT history traversal, collation, diffing, point-in-time text
@@ -40,6 +37,7 @@ export class HistoryService {
   private readonly noteStore: NoteStore;
   private readonly vault: VaultModel;
   private readonly logger: Logger;
+  private readonly resolveAuthor?: (peer: bigint) => HistoryAuthor;
   private readonly resolveDeviceProfile?: (peerId: string) => ResolvedDeviceProfile | undefined;
   private readonly resolveDeviceId?: (peerId: string) => string | undefined;
 
@@ -47,6 +45,7 @@ export class HistoryService {
     this.noteStore = opts.noteStore;
     this.vault = opts.vault;
     this.logger = opts.logger;
+    this.resolveAuthor = opts.resolveAuthor;
     this.resolveDeviceProfile = opts.resolveDeviceProfile;
     this.resolveDeviceId = opts.resolveDeviceId;
   }
@@ -57,6 +56,11 @@ export class HistoryService {
   resolvePeerDisplay(peerId: string): ResolvedDeviceProfile {
     const profile =
       this.resolveDeviceProfile?.(peerId) ?? this.vault.getDeviceProfile(peerId);
+    if (this.resolveAuthor) {
+      const peerBigInt = parsePeerBigInt(peerId);
+      const author: HistoryAuthor = peerBigInt !== null ? this.resolveAuthor(peerBigInt) : { kind: 'unknown' };
+      return { name: formatHistoryAuthor(author), ...(profile?.platform ? { platform: profile.platform } : {}) };
+    }
     if (profile && profile.name.trim().length > 0) {
       return {
         name: profile.name.trim(),
@@ -84,9 +88,10 @@ export class HistoryService {
 
   /**
    * Extracts the full edit history from a Loro document (defaults to the vault doc).
-   * Preserves Loro commit messages such as `"external edit"`.
+   * Preserves Loro commit messages such as `"external edit"` and detects note
+   * genesis commits as `{ kind: 'initial' }` without invoking `resolveAuthor`.
    */
-  getHistory(doc: LoroDoc = this.vault.doc): HistoryItem[] {
+  getHistory(doc: LoroDoc = this.vault.doc, docId?: string): HistoryItem[] {
     const history: HistoryItem[] = [];
     const frontiers = doc.frontiers();
     if (frontiers.length === 0) {
@@ -96,13 +101,35 @@ export class HistoryService {
     try {
       doc.travelChangeAncestors(frontiers, (change: Change) => {
         const peerId = change.peer.toString();
-        const peerDisplay = this.resolvePeerDisplay(peerId);
-        const peerName = peerDisplay.name;
-        this.logger.debug('Resolved history peer', {
-          peerId,
-          peerName,
-          peerPlatform: peerDisplay.platform,
-        });
+        const peerBigInt = parsePeerBigInt(peerId);
+        const endCounter = change.counter + Math.max(0, change.length - 1);
+        const changeFrontier: Frontiers = [{ peer: change.peer, counter: endCounter }];
+        const isGenesis =
+          doc !== this.vault.doc &&
+          docId !== undefined &&
+          docId !== VAULT_DOC_ID &&
+          change.deps.length === 0 &&
+          change.timestamp === 0 &&
+          peerBigInt !== null &&
+          peerBigInt === genesisPeerFor(docId, this.getTextAt(doc, changeFrontier));
+
+        let author: HistoryAuthor;
+        let peerName: string;
+        let peerPlatform: DevicePlatform | undefined;
+        if (isGenesis) {
+          author = { kind: 'initial' };
+          peerName = formatHistoryAuthor(author);
+        } else if (this.resolveAuthor) {
+          author = peerBigInt !== null ? this.resolveAuthor(peerBigInt) : { kind: 'unknown' };
+          peerName = formatHistoryAuthor(author);
+          peerPlatform = (this.resolveDeviceProfile?.(peerId) ?? this.vault.getDeviceProfile(peerId))?.platform;
+        } else {
+          const peerDisplay = this.resolvePeerDisplay(peerId);
+          author = { kind: 'unknown' };
+          peerName = peerDisplay.name;
+          peerPlatform = peerDisplay.platform;
+        }
+        this.logger.debug('Resolved history peer', { peerId, peerName, peerPlatform });
 
         // Loro timestamps are in seconds (0 when recordTimestamp is disabled).
         const timestamp = change.timestamp ? Number(change.timestamp) * 1000 : 0;
@@ -111,16 +138,15 @@ export class HistoryService {
         const message =
           change.message && change.message.length > 0 ? change.message : defaultMessage;
 
-        const endCounter = change.counter + Math.max(0, change.length - 1);
-
         history.push({
           peerId,
           peerName,
-          ...(peerDisplay.platform ? { peerPlatform: peerDisplay.platform } : {}),
+          author,
+          ...(peerPlatform ? { peerPlatform } : {}),
           timestamp,
           lamport: change.lamport,
           message,
-          frontiers: [{ peer: change.peer, counter: endCounter }],
+          frontiers: changeFrontier,
           deps: change.deps,
         });
         return true;
@@ -142,14 +168,14 @@ export class HistoryService {
       return [];
     }
     const doc = await this.noteStore.get(docId);
-    return this.getHistory(doc);
+    return this.getHistory(doc, docId);
   }
 
   /**
    * Returns edit history grouped into sessions for a Loro document (defaults to the vault doc).
    */
-  getCollatedHistory(doc: LoroDoc = this.vault.doc): CollatedSession[] {
-    return HistoryCollator.collate(this.getHistory(doc));
+  getCollatedHistory(doc: LoroDoc = this.vault.doc, docId?: string): CollatedSession[] {
+    return HistoryCollator.collate(this.getHistory(doc, docId));
   }
 
   /**

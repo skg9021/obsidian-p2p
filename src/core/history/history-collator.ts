@@ -90,13 +90,18 @@ export class HistoryCollator {
   }
 
   private static addEditorIfMissing(session: CollatedSession, item: HistoryItem): void {
-    if (!session.editors.some((e) => e.id === item.peerId)) {
+    const member = item.author?.kind === 'member' ? item.author : null;
+    const personId = member?.personId;
+    const key = personId ?? item.peerId;
+    if (!session.editors.some((e) => (e.personId ?? e.id) === key)) {
       session.editors.push({
-        id: item.peerId,
+        id: key,
         name: item.peerName,
-        initials: getInitials(item.peerName),
-        color: getColor(item.peerId),
+        initials: getInitials(member ? member.displayName : item.peerName),
+        color: getColor(key),
         ...(item.peerPlatform ? { platform: item.peerPlatform } : {}),
+        ...(personId ? { personId } : {}),
+        ...(member ? { removed: member.removed } : {}),
       });
     }
   }
