@@ -6,16 +6,18 @@ import type { ReadableObservable } from '../sync-core';
 import { DeviceIdentity, formatFingerprint } from '../sync/device-identity';
 import {
   EnvelopeHeader, FORMAT_VERSION, MIN_READER_VERSION, base32Encode, decodeEnvelope,
-  encodeEnvelope, grantKey, inviteKey, joinRequestKey, vaultJsonKey, verifyEnvelope,
+  deriveDeviceId, encodeEnvelope, grantKey, inviteKey, joinRequestKey, parseSeq,
+  secretKeyRingKey, vaultJsonKey, verifyEnvelope,
 } from '../sync/envelope';
 import { compareLex, listAllKeys, putCreateOnly } from '../sync/store-utils';
 import {
-  KeyRing, SECURE_KEY_BUCKET_CREDENTIAL, SECURE_KEY_RING, cacheKeyRing, createEpoch,
-  dataKey, decodeKeyRing, encodeKeyRing, fetchLatestKeyRing, loadBucketCredential,
-  loadKeyRing, open, openPayload, seal, sealAad, sealPayload,
+  EnvelopeSigner, KeyRing, RECOVERY_RECIPIENT_ID, SECURE_KEY_BUCKET_CREDENTIAL, SECURE_KEY_RING,
+  cacheKeyRing, createEpoch, dataKey, decodeKeyRing, encodeKeyRing, fetchLatestKeyRing,
+  loadBucketCredential, loadKeyRing, open, openPayload, parseRecoveryCode, seal, sealAad, sealPayload,
 } from './crypto';
 import {
-  Device, META_GENESIS_HASH_KEY, MemberLogStore, MemberOp, MemberRole, MemberState, Person,
+  Device, META_GENESIS_HASH_KEY, MemberLogStore, MemberOp, MemberRole, MemberState,
+  ParentRef, Person, RemoveTarget, needsNewEpoch,
 } from './log';
 
 export const META_PENDING_JOIN_KEY = 'pendingJoin';
@@ -64,6 +66,8 @@ export interface CreateVaultOptions {
   recoveryPublicKey?: Uint8Array;
 }
 
+export interface RecoverOwnerOptions { code: string; displayName: string; deviceName: string; }
+
 export interface MemberRefreshResult {
   state: MemberState | null;
   changed: boolean;
@@ -105,6 +109,9 @@ export interface MemberService {
   checkGrantOnce(): Promise<GrantCheckStatus>;
   pendingJoinStatus(): Promise<PendingJoinState | null>;
   cancelPendingJoin(): Promise<void>;
+  removeMember(target: RemoveTarget): Promise<void>;
+  reepochIfNeeded(): Promise<void>;
+  recoverOwner(opts: RecoverOwnerOptions): Promise<void>;
 }
 
 interface DismissedInvite { inviteId: string; dismissedAt: number; }
@@ -365,6 +372,22 @@ export function createMemberService(opts: MemberServiceOptions): MemberService {
     if (typeof r.inviteId !== 'string' || !r.inviteId || typeof r.genesisHash !== 'string' || !r.genesisHash || typeof r.deviceId !== 'string' || !r.deviceId || typeof r.deviceName !== 'string' || !r.deviceName || typeof r.fingerprint !== 'string' || !r.fingerprint) return null;
     return { vaultId: r.vaultId, inviteId: r.inviteId, genesisHash: r.genesisHash, deviceId: r.deviceId, deviceName: r.deviceName, fingerprint: r.fingerprint, expiresAt: r.expiresAt, createdAt: r.createdAt };
   }
+  async function rotateEpoch(st: MemberState, ring: KeyRing, override?: { parents?: readonly ParentRef[]; skipCache?: boolean }): Promise<MemberState> {
+    const nextEpoch = st.epoch.n + 1, nextSecret = randomExact(random, SECRET_KEY_LEN, 'epoch secret');
+    const nextRing: KeyRing = {
+      vaultId,
+      secrets: [...ring.secrets.filter((s) => s.epoch !== nextEpoch).map((s) => ({ epoch: s.epoch, secret: new Uint8Array(s.secret) })), { epoch: nextEpoch, secret: nextSecret }],
+    };
+    const recipients = Array.from(st.activeDevices).sort(compareLex)
+      .map((id) => st.knownDevices.get(id)).filter((d): d is NonNullable<typeof d> => d !== undefined)
+      .map((d) => ({ deviceId: d.deviceId, publicKey: d.publicKey }));
+    const epochOp = await createEpoch(objectStore, identity, vaultId, nextEpoch, nextRing.secrets, recipients, st.recoveryPublicKey, { pluginVersion, loroVersion, createdAt: clock.now(), random });
+    const appended = await memberLog.append(epochOp, { signer: identity, keyRing: nextRing, epoch: nextEpoch, ...(override?.parents ? { parents: override.parents } : {}), createdAt: clock.now() });
+    if (!override?.skipCache) { cacheKeyRing(secureStore, nextRing); readKeyRing(); }
+    syncState(appended.state);
+    await opts.onHeartbeat?.();
+    return appended.state;
+  }
 
   return {
     members$: membersStore,
@@ -442,7 +465,10 @@ export function createMemberService(opts: MemberServiceOptions): MemberService {
     getKeyRing: () => readKeyRing(),
 
     async refreshMemberLog(): Promise<MemberRefreshResult> {
-      const res = await memberLog.refresh();
+      let res = await memberLog.refresh();
+      if (res.keyRingUpdated && res.invalid.some((i) => i.reason === 'bad-auth' || i.reason === 'missing-parent' || i.reason === 'no-key')) {
+        res = await memberLog.refresh();
+      }
       readKeyRing();
       const changed = syncState(res.state);
       return {
@@ -571,6 +597,83 @@ export function createMemberService(opts: MemberServiceOptions): MemberService {
       await localStore.delete('meta', META_PENDING_JOIN_KEY);
       await localStore.delete('meta', META_GENESIS_HASH_KEY);
       secureStore.delete(SECURE_KEY_BUCKET_CREDENTIAL);
+    },
+    async removeMember(target: RemoveTarget): Promise<void> {
+      const st = membersStore.get(), ring = readKeyRing();
+      if (!st || !st.owners.has(identity.deviceId)) throw new Error('Only an owner can remove members');
+      if (!ring || !ring.secrets.some((s) => s.epoch === st.epoch.n)) throw new Error('Key ring is not available');
+      const hasDev = 'deviceId' in target && typeof target.deviceId === 'string';
+      const hasPer = 'personId' in target && typeof target.personId === 'string';
+      if (hasDev === hasPer) throw new RangeError('Removal target must specify either deviceId or personId');
+      let normalized: RemoveTarget, targetedIds: string[];
+      if (hasDev) {
+        const deviceId = (target as { deviceId: string }).deviceId.trim();
+        if (!deviceId) throw new RangeError('deviceId is required');
+        if (!st.activeDevices.has(deviceId)) throw new Error(`Device is not an active member: ${deviceId}`);
+        normalized = { deviceId }; targetedIds = [deviceId];
+      } else {
+        const personId = (target as { personId: string }).personId.trim();
+        if (!personId) throw new RangeError('personId is required');
+        targetedIds = Array.from(st.activeDevices).filter((id) => st.knownDevices.get(id)?.personId === personId).sort(compareLex);
+        if (targetedIds.length === 0) throw new Error(`Person has no active devices: ${personId}`);
+        normalized = { personId };
+      }
+      const targetedSet = new Set(targetedIds);
+      if (Array.from(st.owners).every((id) => targetedSet.has(id)) && !st.recoveryPublicKey) {
+        throw new Error('Cannot remove the last owner device without a recovery key');
+      }
+      const cutoffs: Record<string, number> = {};
+      for (const devId of targetedIds) {
+        let maxSeq = 0;
+        for (const key of await listAllKeys(objectStore, `${vaultId}/updates/${devId}/`)) {
+          try { const seq = parseSeq(key); if (seq > maxSeq) maxSeq = seq; } catch { continue; }
+        }
+        cutoffs[devId] = maxSeq;
+      }
+      const prevHeads = memberLog.headRefs(), selfRemoved = targetedSet.has(identity.deviceId);
+      const removed = await memberLog.append({ type: 'remove', target: normalized, cutoffs }, { signer: identity, keyRing: ring, epoch: st.epoch.n, createdAt: clock.now() });
+      try { await rotateEpoch(removed.state, ring, selfRemoved ? { parents: prevHeads, skipCache: true } : undefined); }
+      catch (err) { syncState(memberLog.state()); throw err; }
+    },
+    async reepochIfNeeded(): Promise<void> {
+      const st = membersStore.get();
+      if (!st || !st.owners.has(identity.deviceId) || !needsNewEpoch(st)) return;
+      const ring = readKeyRing();
+      if (!ring) throw new Error('Key ring is not available');
+      await rotateEpoch(st, ring);
+    },
+    async recoverOwner(recoverOpts: RecoverOwnerOptions): Promise<void> {
+      const displayName = recoverOpts.displayName.trim(), deviceName = recoverOpts.deviceName.trim();
+      if (!displayName) throw new RangeError('displayName is required');
+      if (!deviceName) throw new RangeError('deviceName is required');
+      const parsed = parseRecoveryCode(recoverOpts.code);
+      if (!parsed) throw new Error('Invalid recovery code');
+      const pinnedGenesis = memberLog.getGenesisHash() ?? (await localStore.get<string>('meta', META_GENESIS_HASH_KEY));
+      if (typeof pinnedGenesis !== 'string' || !pinnedGenesis) throw new Error('Cannot recover owner access: genesisHash is not pinned');
+      const fetched = await fetchLatestKeyRing(objectStore, vaultId, RECOVERY_RECIPIENT_ID, ed25519.utils.toMontgomerySecret(parsed.seed));
+      if (!fetched) throw new Error('No valid recovery key ring found in bucket');
+      const probe = new MemberLogStore({ vaultId, objectStore, localStore: makeTempLocalStore(), secureStore: NOOP_SECURE_STORE, pluginVersion, loroVersion, clock, random, logger });
+      await probe.pinGenesisHash(pinnedGenesis);
+      const st = (await probe.refresh({ candidateKeyRing: fetched.keyRing, recipientId: '' })).state;
+      if (!st || st.genesisHash !== pinnedGenesis || !st.owners.has(fetched.signerDeviceId)) {
+        throw new Error('Recovery key ring signer is not a verified vault owner');
+      }
+      if (!st.recoveryPublicKey || !bytesEq(st.recoveryPublicKey, parsed.publicKey)) throw new Error('Recovery code does not match this vault');
+      cacheKeyRing(secureStore, fetched.keyRing);
+      readKeyRing();
+      if (memberLog.getGenesisHash() === null) await memberLog.pinGenesisHash(pinnedGenesis);
+      await memberLog.refresh();
+      const recoverySigner: EnvelopeSigner = { deviceId: deriveDeviceId(parsed.publicKey), publicKey: parsed.publicKey, sign: (b) => ed25519.sign(b, parsed.seed) };
+      const currentEpoch = memberLog.state()?.epoch.n ?? st.epoch.n;
+      const personId = base32Encode(randomExact(random, PERSON_ID_BYTES, 'personId seed'));
+      const appended = await memberLog.append(
+        { type: 'add', person: { personId, displayName, role: 'owner' }, device: { deviceId: identity.deviceId, publicKey: new Uint8Array(identity.publicKey), deviceName } },
+        { signer: recoverySigner, keyRing: fetched.keyRing, epoch: currentEpoch, createdAt: clock.now() },
+      );
+      const sealedSelf = seal(identity.publicKey, encodeKeyRing(fetched.keyRing), sealAad(vaultId, identity.deviceId, 'key-ring'), random);
+      await objectStore.put(secretKeyRingKey(vaultId, currentEpoch, identity.deviceId), encodeEnvelope(makeHeader('sealed-key', 'sealed', clock.now()), sealedSelf, (b) => identity.sign(b)));
+      syncState(appended.state);
+      await opts.onHeartbeat?.();
     },
   };
 }
