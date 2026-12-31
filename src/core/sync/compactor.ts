@@ -8,12 +8,16 @@ import {
   Clock,
   LocalStore,
   Logger,
+  ObjectEntry,
   ObjectStore,
   ObjectStoreError,
   PlatformEnv,
   Random,
 } from '../ports';
 import { DeviceIdentity } from './device-identity';
+import type { SyncWarning } from './diagnostics';
+import { computeGlobalCovered } from './gc';
+export { computeGlobalCovered };
 import {
   DecodedEnvelope,
   FORMAT_VERSION,
@@ -54,11 +58,20 @@ export const META_BATCHES_SINCE_MANIFEST_KEY = 'compactor:batchesSinceManifest';
 
 const MAX_MANIFEST_RETRY_ATTEMPTS = 8;
 const CONTIGUOUS_ACCEPTED_SEQ_META_KEY = 'contiguousAcceptedSeq';
+const textEncoder = new TextEncoder();
+
+export const textSha256Hex = (text: string): string => sha256Hex(textEncoder.encode(text));
+export function emitIgnoredManifestWarning(devId: string, ms: MemberState | null, onWarning: ((w: SyncWarning) => void) | undefined, now: number): void {
+  if (!onWarning) return;
+  onWarning({ id: `ignored-manifest:${devId}`, kind: 'ignored-manifest', message: `Ignored snapshot files from \`${ms?.knownDevices.get(devId)?.deviceName || devId}\` (not an owner)`, detectedAt: now });
+}
 
 export interface R2SyncOptions {
   random?: Random; getKeyRing?: () => KeyRing | null; getCurrentEpoch?: () => number;
   getMemberState?: () => MemberState | null; getAdoptedCutoffs?: () => Record<string, number>;
   refreshKeyRing?: () => Promise<KeyRing | null>;
+  onWarning?: (warning: SyncWarning) => void;
+  onOwnerViewUpdated?: (ownerView: MergedManifestMap, lastOwnerSnapshotAt: number | null) => void;
 }
 
 export function createKeyRingReadSession(getKeyRing: () => KeyRing | null, refreshKeyRing?: () => Promise<KeyRing | null>) {
@@ -132,6 +145,7 @@ export interface ManifestDocEntry {
   snapshot: string;
   vv: VersionVectorRecord;
   covered: Record<string, number>;
+  textHash?: string;
 }
 
 export interface ManifestPayload {
@@ -148,6 +162,7 @@ export interface MergedDocManifest {
 }
 
 export type MergedManifestMap = Map<string, MergedDocManifest>;
+export type LoadedMergedManifest = MergedManifestMap & { lastOwnerSnapshotAt: number | null };
 
 export interface PolledBatchHeaderSummary {
   deviceId: string;
@@ -159,6 +174,7 @@ export interface CatchUpResult {
   mergedManifest: MergedManifestMap;
   vaultSnapshotCount: number;
   tailBatchesImported: number;
+  lastOwnerSnapshotAt: number | null;
 }
 
 export interface CompactionResult {
@@ -296,6 +312,7 @@ export function mergeManifests(manifests: readonly ManifestPayload[]): MergedMan
         snapshot: entry.snapshot,
         vv: { ...entry.vv },
         covered: cloneCovered(entry.covered ?? {}),
+        ...(typeof entry.textHash === 'string' && entry.textHash.length > 0 ? { textHash: entry.textHash } : {}),
       };
       const list = byDoc.get(docId);
       if (list) {
@@ -318,6 +335,9 @@ export function mergeManifests(manifests: readonly ManifestPayload[]): MergedMan
         existing.covered = maxCovered(existing.covered, cand.covered);
         if (compareLex(cand.snapshot, existing.snapshot) < 0) {
           existing.snapshot = cand.snapshot;
+          if (cand.textHash !== undefined) existing.textHash = cand.textHash;
+        } else if (existing.textHash === undefined && cand.textHash !== undefined) {
+          existing.textHash = cand.textHash;
         }
       } else {
         deduped.push(cand);
@@ -361,6 +381,7 @@ export function buildCumulativeManifest(
   prevMerged: MergedManifestMap,
   updatedDocs: ReadonlyMap<string, ManifestDocEntry> | Record<string, ManifestDocEntry>,
   polledBatchHeaders: readonly PolledBatchHeaderSummary[] = [],
+  advanceOpts?: { coveredUpTo: Record<string, number>; docBatches: DocBatchesIndex; indexedFrom?: Readonly<Record<string, number>>; skipDocIds?: ReadonlySet<string> },
 ): ManifestPayload {
   const docs: Record<string, ManifestDocEntry> = {};
 
@@ -407,10 +428,22 @@ export function buildCumulativeManifest(
       }
     }
 
+    if (advanceOpts && !advanceOpts.skipDocIds?.has(docId)) {
+      const refs = advanceOpts.docBatches[docId] ?? [];
+      for (const [devId, targetSeq] of Object.entries(advanceOpts.coveredUpTo)) {
+        const cur = covered[devId] ?? 0;
+        if (typeof targetSeq !== 'number' || !Number.isInteger(targetSeq) || targetSeq <= cur || cur < (advanceOpts.indexedFrom?.[devId] ?? 0)) continue;
+        let nextSeq = targetSeq;
+        for (const ref of refs) if (ref.deviceId === devId && ref.seq > cur && ref.seq <= nextSeq) nextSeq = ref.seq - 1;
+        if (nextSeq > cur) covered[devId] = nextSeq;
+      }
+    }
+
     docs[docId] = {
       snapshot: base.snapshot,
       vv: { ...base.vv },
       covered,
+      ...(base.textHash !== undefined ? { textHash: base.textHash } : {}),
     };
   }
 
@@ -425,6 +458,7 @@ export function buildCumulativeManifest(
       snapshot: entry.snapshot,
       vv: { ...entry.vv },
       covered: cloneCovered(entry.covered),
+      ...(entry.textHash !== undefined ? { textHash: entry.textHash } : {}),
     };
   }
 
@@ -513,6 +547,34 @@ export function encodeSnapshotEnvelope(opts: {
   );
 }
 
+async function listAllEntries(objectStore: ObjectStore, prefix: string): Promise<ObjectEntry[]> {
+  const byKey = new Map<string, ObjectEntry>();
+  for (let startAfter: string | undefined; ;) {
+    const page = await objectStore.list(prefix, { startAfter });
+    let maxKey: string | undefined;
+    for (const e of page.entries) { const p = byKey.get(e.key); if (!p || e.lastModified > p.lastModified) byKey.set(e.key, e); if (!maxKey || e.key > maxKey) maxKey = e.key; }
+    if (!page.truncated || !maxKey || maxKey === startAfter) break;
+    startAfter = maxKey;
+  }
+  return Array.from(byKey.values()).sort((a, b) => compareLex(a.key, b.key));
+}
+
+export async function loadVerifiedSnapshot(opts: {
+  vaultId: string; docId: string; expectedHash: string; objectStore: ObjectStore; verifier: BatchVerifier;
+  logger: Logger; ringSession: KeyRingReadSession | null; allowedSigners?: ReadonlySet<string>;
+}): Promise<'unsupported' | Uint8Array | null> {
+  const key = snapshotKey(opts.vaultId, opts.docId, opts.expectedHash), wire = await opts.objectStore.get(key);
+  if (wire === null) { opts.logger.warn('Snapshot referenced by manifest not found', { docId: opts.docId, key }); return null; }
+  if (opts.allowedSigners !== undefined && sha256Hex(wire) !== opts.expectedHash) { opts.verifier.reportInvalidBatch(key, 'snapshot wire hash mismatch'); return null; }
+  let decoded: DecodedEnvelope;
+  try { decoded = decodeEnvelope(wire); } catch (err) { opts.verifier.reportInvalidBatch(key, `snapshot decode failed: ${err instanceof Error ? err.message : String(err)}`); return null; }
+  const vRes = verifyEnvelope(decoded, { expectedKind: 'snapshot', expectedVaultId: opts.vaultId });
+  if (vRes === 'unsupported') { opts.verifier.enterReadOnly(READ_ONLY_UPDATE_NOTICE); return 'unsupported'; }
+  if (vRes !== 'ok') { opts.verifier.reportInvalidBatch(key, vRes.invalid); return null; }
+  if (opts.allowedSigners !== undefined && !opts.allowedSigners.has(decoded.header.deviceId)) { opts.verifier.reportInvalidBatch(key, 'snapshot signer is not an owner'); return null; }
+  return opts.ringSession ? opts.ringSession.openOrReport(decoded, key, 'snapshot', opts.verifier, opts.logger) : decoded.payload;
+}
+
 /**
  * Lists `snapshots/manifest/<deviceId>/` for every device, takes the newest
  * verified manifest per device, and merges them.
@@ -524,11 +586,15 @@ export async function loadMergedManifest(opts: {
   logger: Logger;
   getKeyRing?: () => KeyRing | null;
   refreshKeyRing?: () => Promise<KeyRing | null>;
-}): Promise<MergedManifestMap> {
+  allowedSigners?: ReadonlySet<string>;
+  onIgnoredManifest?: (deviceId: string) => void;
+}): Promise<LoadedMergedManifest> {
   const ringSession = opts.getKeyRing ? createKeyRingReadSession(opts.getKeyRing, opts.refreshKeyRing) : null;
   const manifestBase = `${opts.vaultId}/snapshots/manifest/`;
   const devicePrefixes = await listAllPrefixes(opts.objectStore, manifestBase);
   const newestPerDevice: ManifestPayload[] = [];
+  const reportedIgnored = new Set<string>();
+  let lastOwnerSnapshotAt: number | null = null;
 
   for (const devPrefix of devicePrefixes) {
     if (opts.verifier.isReadOnly()) {
@@ -536,11 +602,15 @@ export async function loadMergedManifest(opts: {
     }
     const devId = extractSegmentAfterPrefix(manifestBase, devPrefix);
     if (!devId) continue;
+    if (opts.allowedSigners !== undefined && !opts.allowedSigners.has(devId)) {
+      if (!reportedIgnored.has(devId)) { reportedIgnored.add(devId); opts.onIgnoredManifest?.(devId); }
+      continue;
+    }
 
-    const keys = await listAllKeys(opts.objectStore, devPrefix);
+    const entries = await listAllEntries(opts.objectStore, devPrefix);
     // Iterate newest-first to find the latest valid manifest for this device
-    for (let i = keys.length - 1; i >= 0; i--) {
-      const key = keys[i];
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const { key, lastModified } = entries[i];
       const wire = await opts.objectStore.get(key);
       if (wire === null) continue;
 
@@ -556,7 +626,7 @@ export async function loadMergedManifest(opts: {
       const verifyRes = verifyEnvelope(decoded);
       if (verifyRes === 'unsupported') {
         opts.verifier.enterReadOnly(READ_ONLY_UPDATE_NOTICE);
-        return new Map();
+        return Object.assign(new Map<string, MergedDocManifest>(), { lastOwnerSnapshotAt: null });
       }
       if (verifyRes !== 'ok') {
         opts.verifier.reportInvalidBatch(key, verifyRes.invalid);
@@ -565,7 +635,8 @@ export async function loadMergedManifest(opts: {
       if (
         decoded.header.kind !== 'manifest' ||
         decoded.header.vaultId !== opts.vaultId ||
-        decoded.header.deviceId !== devId
+        decoded.header.deviceId !== devId ||
+        (opts.allowedSigners !== undefined && !opts.allowedSigners.has(decoded.header.deviceId))
       ) {
         opts.verifier.reportInvalidBatch(key, 'manifest header mismatch');
         continue;
@@ -579,6 +650,7 @@ export async function loadMergedManifest(opts: {
       try {
         const payload = decodeManifestPayload(payloadBytes);
         newestPerDevice.push(payload);
+        if (lastOwnerSnapshotAt === null || lastModified > lastOwnerSnapshotAt) lastOwnerSnapshotAt = lastModified;
         break;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -587,7 +659,7 @@ export async function loadMergedManifest(opts: {
     }
   }
 
-  return mergeManifests(newestPerDevice);
+  return Object.assign(mergeManifests(newestPerDevice), { lastOwnerSnapshotAt });
 }
 
 /**
@@ -605,7 +677,10 @@ export async function catchUpVault(opts: {
   localStore: LocalStore;
   verifier: BatchVerifier;
   logger: Logger;
-} & Pick<R2SyncOptions, 'getKeyRing' | 'refreshKeyRing' | 'getMemberState' | 'getAdoptedCutoffs'>): Promise<CatchUpResult> {
+  clock?: Clock;
+} & Pick<R2SyncOptions, 'getKeyRing' | 'refreshKeyRing' | 'getMemberState' | 'getAdoptedCutoffs' | 'onWarning' | 'onOwnerViewUpdated'>): Promise<CatchUpResult> {
+  const memberState = opts.getMemberState?.() ?? null, adoptedCutoffs = opts.getAdoptedCutoffs?.() ?? {};
+  const allowedSigners = memberState ? memberState.owners : undefined;
   const ringSession = opts.getKeyRing ? createKeyRingReadSession(opts.getKeyRing, opts.refreshKeyRing) : null;
   const mergedManifest = await loadMergedManifest({
     vaultId: opts.vaultId,
@@ -613,10 +688,12 @@ export async function catchUpVault(opts: {
     verifier: opts.verifier,
     logger: opts.logger,
     ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
+    ...(allowedSigners ? { allowedSigners, onIgnoredManifest: (d) => emitIgnoredManifestWarning(d, memberState, opts.onWarning, opts.clock?.now() ?? Date.now()) } : {}),
   });
+  opts.onOwnerViewUpdated?.(mergedManifest, mergedManifest.lastOwnerSnapshotAt);
 
   if (opts.verifier.isReadOnly()) {
-    return { mergedManifest, vaultSnapshotCount: 0, tailBatchesImported: 0 };
+    return { mergedManifest, vaultSnapshotCount: 0, tailBatchesImported: 0, lastOwnerSnapshotAt: mergedManifest.lastOwnerSnapshotAt };
   }
 
   let vaultSnapshotCount = 0;
@@ -624,7 +701,6 @@ export async function catchUpVault(opts: {
 
   const vaultManifest = mergedManifest.get(VAULT_DOC_ID);
   if (vaultManifest) {
-    vaultCovered = vaultManifest.covered;
     for (const entry of vaultManifest.entries) {
       const key = snapshotKey(opts.vaultId, VAULT_DOC_ID, entry.snapshot);
       const wire = await opts.objectStore.get(key);
@@ -632,6 +708,7 @@ export async function catchUpVault(opts: {
         opts.logger.warn('Vault snapshot referenced by manifest not found', { key });
         continue;
       }
+      if (allowedSigners && sha256Hex(wire) !== entry.snapshot) { opts.verifier.reportInvalidBatch(key, 'snapshot wire hash mismatch'); continue; }
 
       let decoded: DecodedEnvelope;
       try {
@@ -645,7 +722,7 @@ export async function catchUpVault(opts: {
       const verifyRes = verifyEnvelope(decoded);
       if (verifyRes === 'unsupported') {
         opts.verifier.enterReadOnly(READ_ONLY_UPDATE_NOTICE);
-        return { mergedManifest, vaultSnapshotCount, tailBatchesImported: 0 };
+        return { mergedManifest, vaultSnapshotCount, tailBatchesImported: 0, lastOwnerSnapshotAt: mergedManifest.lastOwnerSnapshotAt };
       }
       if (verifyRes !== 'ok') {
         opts.verifier.reportInvalidBatch(key, verifyRes.invalid);
@@ -655,6 +732,7 @@ export async function catchUpVault(opts: {
         opts.verifier.reportInvalidBatch(key, 'snapshot header mismatch');
         continue;
       }
+      if (allowedSigners && !allowedSigners.has(decoded.header.deviceId)) { opts.verifier.reportInvalidBatch(key, 'snapshot signer is not an owner'); continue; }
 
       const snapBytes = ringSession
         ? await ringSession.openOrReport(decoded, key, 'snapshot', opts.verifier, opts.logger)
@@ -664,10 +742,12 @@ export async function catchUpVault(opts: {
       opts.vault.import(snapBytes);
       vaultSnapshotCount += 1;
     }
+    if (vaultSnapshotCount > 0 && vaultSnapshotCount === vaultManifest.entries.length) {
+      vaultCovered = computeGlobalCovered(mergedManifest);
+    }
   }
 
-  // Import vault-doc tail batches across all device prefixes after covered[devId]
-  const memberState = opts.getMemberState?.() ?? null, adoptedCutoffs = opts.getAdoptedCutoffs?.() ?? {};
+  // Import vault-doc tail batches across all device prefixes after globalCovered[devId]
   const updatesBase = `${opts.vaultId}/updates/`;
   const deviceIds = memberState ? Array.from(memberState.knownDevices.keys()).sort(compareLex)
     : (await listAllPrefixes(opts.objectStore, updatesBase)).map((p) => extractSegmentAfterPrefix(updatesBase, p)).filter((id): id is string => id !== null);
@@ -795,7 +875,7 @@ export async function catchUpVault(opts: {
     );
   }
 
-  return { mergedManifest, vaultSnapshotCount, tailBatchesImported };
+  return { mergedManifest, vaultSnapshotCount, tailBatchesImported, lastOwnerSnapshotAt: mergedManifest.lastOwnerSnapshotAt };
 }
 
 /**
@@ -864,9 +944,9 @@ export class Compactor {
   stop(): void { this.stopped = true; }
 
   async shouldCompact(): Promise<boolean> {
-    if (this.stopped || this.verifier.isReadOnly()) {
-      return false;
-    }
+    if (this.stopped || this.verifier.isReadOnly()) return false;
+    const ms = this.r2.getMemberState?.() ?? null;
+    if (ms && !ms.owners.has(this.identity.deviceId)) return false;
     if (!this.platform.isOnline() || !this.platform.isWifiOrDesktop()) {
       return false;
     }
@@ -1022,6 +1102,8 @@ export class Compactor {
     if (this.vaultId.length === 0) {
       return { compacted: false, reason: 'vault-not-configured', compactedDocIds: [] };
     }
+    const memberState = this.r2.getMemberState?.() ?? null;
+    if (memberState && !memberState.owners.has(this.identity.deviceId)) return { compacted: false, reason: 'not-owner', compactedDocIds: [] };
     if (this.verifier.isReadOnly()) {
       return { compacted: false, reason: 'read-only', compactedDocIds: [] };
     }
@@ -1045,6 +1127,8 @@ export class Compactor {
     // Flush dirty note docs to LocalStore('notes') so sequential reads are current
     await this.noteStore.flush();
 
+    const allowedSigners = memberState ? memberState.owners : undefined;
+    const adoptedCutoffs = this.r2.getAdoptedCutoffs?.() ?? {};
     const ringSession = this.r2.getKeyRing ? createKeyRingReadSession(this.r2.getKeyRing, this.r2.refreshKeyRing) : null;
     const prevMerged = await loadMergedManifest({
       vaultId: this.vaultId,
@@ -1052,6 +1136,7 @@ export class Compactor {
       verifier: this.verifier,
       logger: this.logger,
       ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
+      ...(allowedSigners ? { allowedSigners, onIgnoredManifest: (d) => emitIgnoredManifestWarning(d, memberState, this.r2.onWarning, this.clock.now()) } : {}),
     });
     if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
     if (this.verifier.isReadOnly()) {
@@ -1062,12 +1147,19 @@ export class Compactor {
     const encOpts = { keyRing: writeKey.keyRing, epoch: writeKey.epoch, random: this.r2.random };
 
     const covered = await this.currentCoveredVector();
+    const docBatches = (await this.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
+    const indexedFrom: Record<string, number> = {};
+    for (const devId of Object.keys(covered)) {
+      if (devId === this.identity.deviceId) continue;
+      const floor = await this.localStore.get<number>('meta', pollerIndexedFromMetaKey(devId));
+      if (typeof floor === 'number' && Number.isInteger(floor) && floor > 0) indexedFrom[devId] = floor;
+    }
     const updatedDocs = new Map<string, ManifestDocEntry>();
     const compactedDocIds: string[] = [];
+    const pendingOutboxDocs = new Set<string>();
 
-    // 1. Compact vault doc first
+    // 1. Compact vault doc first (textHash omitted)
     const vaultSnapshotBytes = this.vault.export('snapshot');
-    const vaultHash = sha256Hex(vaultSnapshotBytes);
     const vaultWire = encodeSnapshotEnvelope({
       vaultId: this.vaultId,
       identity: this.identity,
@@ -1077,6 +1169,7 @@ export class Compactor {
       loroVersion: this.loroVersion,
       ...encOpts,
     });
+    const vaultHash = sha256Hex(vaultWire);
     await this.putCreateOnly(
       snapshotKey(this.vaultId, VAULT_DOC_ID, vaultHash),
       vaultWire,
@@ -1094,9 +1187,10 @@ export class Compactor {
 
     for (const docId of candidateDocIds) {
       if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
-      if (docId === VAULT_DOC_ID) continue;
+      if (docId === VAULT_DOC_ID || this.vault.getRegistryEntry(docId)?.kind === 'binary') continue;
       if (await this.outbox.hasPending(docId)) {
         // Outbox-empty precondition: skip docs with unuploaded local edits
+        pendingOutboxDocs.add(docId);
         continue;
       }
 
@@ -1108,10 +1202,13 @@ export class Compactor {
       // Load into a short-lived LoroDoc outside NoteStore LRU so RAM stays bounded to 1 doc
       const tempDoc = new LoroDoc();
       tempDoc.import(storedBytes);
-      const snapBytes = tempDoc.export({ mode: 'snapshot' });
       const vvRecord = versionVectorToRecord(tempDoc.version());
-
-      const snapHash = sha256Hex(snapBytes);
+      const prevDoc = prevMerged.get(docId);
+      if (prevDoc && prevDoc.entries.length === 1 && vvEqual(vvRecord, prevDoc.entries[0].vv) && prevDoc.entries[0].textHash !== undefined) {
+        continue;
+      }
+      const snapBytes = tempDoc.export({ mode: 'snapshot' });
+      const textHash = textSha256Hex(tempDoc.getText('text').toString());
       const snapWire = encodeSnapshotEnvelope({
         vaultId: this.vaultId,
         identity: this.identity,
@@ -1121,6 +1218,7 @@ export class Compactor {
         loroVersion: this.loroVersion,
         ...encOpts,
       });
+      const snapHash = sha256Hex(snapWire);
 
       await this.putCreateOnly(snapshotKey(this.vaultId, docId, snapHash), snapWire);
 
@@ -1128,12 +1226,34 @@ export class Compactor {
         snapshot: snapHash,
         vv: vvRecord,
         covered,
+        textHash,
       });
       compactedDocIds.push(docId);
     }
 
-    // 3. Build cumulative manifest and write it LAST with ifNoneMatch retry on <n>
-    const manifest = buildCumulativeManifest(prevMerged, updatedDocs, polledBatchHeaders);
+    // 3. Rebuild unfetched changed docs one at a time in a throwaway doc and evict
+    const unfetchedIds = new Set<string>(Object.entries(docBatches)
+      .filter(([id, refs]) => id !== VAULT_DOC_ID && !fetchedDocs.has(id) && refs.some((r) => r.seq > (prevMerged.get(id)?.covered[r.deviceId] ?? 0)))
+      .map(([id]) => id));
+    for (const [id, mDoc] of prevMerged.entries()) if (id !== VAULT_DOC_ID && !fetchedDocs.has(id) && mDoc.entries.length > 1) unfetchedIds.add(id);
+    for (const docId of Array.from(unfetchedIds).sort(compareLex)) {
+      if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
+      if (this.vault.getRegistryEntry(docId)?.kind === 'binary') continue;
+      if (await this.outbox.hasPending(docId)) { pendingOutboxDocs.add(docId); continue; }
+      const rebuilt = await this.rebuildUnfetchedDoc(docId, prevMerged.get(docId), docBatches[docId] ?? [], memberState, adoptedCutoffs, ringSession, allowedSigners);
+      if (rebuilt === 'unsupported') return { compacted: false, reason: 'read-only', compactedDocIds: [] };
+      if (!rebuilt) continue;
+      const snapWire = encodeSnapshotEnvelope({ vaultId: this.vaultId, identity: this.identity, snapshotBytes: rebuilt.snapBytes, createdAt: this.clock.now(), pluginVersion: this.pluginVersion, loroVersion: this.loroVersion, ...encOpts });
+      const snapHash = sha256Hex(snapWire);
+      await this.putCreateOnly(snapshotKey(this.vaultId, docId, snapHash), snapWire);
+      updatedDocs.set(docId, { snapshot: snapHash, vv: rebuilt.vv, covered, textHash: rebuilt.textHash });
+      compactedDocIds.push(docId);
+    }
+
+    // 4. Build cumulative manifest and write it LAST with ifNoneMatch retry on <n>
+    const manifest = buildCumulativeManifest(prevMerged, updatedDocs, polledBatchHeaders, {
+      coveredUpTo: covered, docBatches, indexedFrom, skipDocIds: pendingOutboxDocs,
+    });
     const localHigh =
       (await this.localStore.get<number>('meta', META_LAST_MANIFEST_NUM_KEY)) ?? 0;
     const listedHigh = await this.listHighestOwnManifestNum();
@@ -1172,9 +1292,11 @@ export class Compactor {
       );
     }
 
+    const compactedAt = this.clock.now();
     await this.localStore.put('meta', META_LAST_MANIFEST_NUM_KEY, writtenNum);
-    await this.localStore.put('meta', META_LAST_COMPACTION_AT_KEY, this.clock.now());
+    await this.localStore.put('meta', META_LAST_COMPACTION_AT_KEY, compactedAt);
     await this.localStore.put('meta', META_BATCHES_SINCE_MANIFEST_KEY, 0);
+    this.r2.onOwnerViewUpdated?.(mergeManifests([manifest]), compactedAt);
 
     this.logger.info('Compaction complete', {
       manifestNum: writtenNum,
@@ -1186,5 +1308,36 @@ export class Compactor {
       manifestNum: writtenNum,
       compactedDocIds,
     };
+  }
+
+  private async rebuildUnfetchedDoc(
+    docId: string, prevDoc: MergedDocManifest | undefined, refs: DocBatchesIndex[string],
+    memberState: MemberState | null, adoptedCutoffs: Record<string, number>,
+    ringSession: KeyRingReadSession | null, allowedSigners: ReadonlySet<string> | undefined,
+  ): Promise<'unsupported' | { snapBytes: Uint8Array; vv: VersionVectorRecord; textHash: string } | null> {
+    const prevCov = prevDoc?.covered ?? {}, seen = new Set<string>();
+    const pending = refs.filter((r) => r.seq > (prevCov[r.deviceId] ?? 0) && !seen.has(`${r.deviceId}:${r.seq}`) && (seen.add(`${r.deviceId}:${r.seq}`), true))
+      .sort((a, b) => compareLex(a.deviceId, b.deviceId) || a.seq - b.seq);
+    if (pending.length === 0 && (!prevDoc || prevDoc.entries.length <= 1)) return null;
+    const tempDoc = new LoroDoc();
+    for (const entry of prevDoc?.entries ?? []) {
+      const snapRes = await loadVerifiedSnapshot({ vaultId: this.vaultId, docId, expectedHash: entry.snapshot, objectStore: this.objectStore, verifier: this.verifier, logger: this.logger, ringSession, allowedSigners });
+      if (snapRes === 'unsupported') return 'unsupported';
+      if (snapRes === null) return null;
+      try { tempDoc.import(snapRes); } catch { return null; }
+    }
+    const slices: Uint8Array[] = [];
+    for (const ref of pending) {
+      const key = updateKey(this.vaultId, ref.deviceId, ref.seq), wire = await this.objectStore.get(key);
+      if (wire === null) return null;
+      let decoded: DecodedEnvelope;
+      try { decoded = decodeEnvelope(wire); } catch (err) { this.verifier.reportInvalidBatch(key, `envelope decode failed: ${err instanceof Error ? err.message : String(err)}`); return null; }
+      const vRes = await verifyAndOpenBatch({ decoded, key, vaultId: this.vaultId, deviceId: ref.deviceId, verifier: this.verifier, logger: this.logger, memberState, adoptedCutoffs, ringSession });
+      if (vRes === 'unsupported') return 'unsupported';
+      if (vRes.status !== 'ok') return null;
+      for (const p of decoded.header.parts ?? []) if (p.docId === docId && p.length > 0) slices.push(vRes.plaintext.subarray(p.offset, p.offset + p.length));
+    }
+    if (slices.length > 0) { try { tempDoc.importBatch(slices); } catch { return null; } }
+    return { snapBytes: tempDoc.export({ mode: 'snapshot' }), vv: versionVectorToRecord(tempDoc.version()), textHash: textSha256Hex(tempDoc.getText('text').toString()) };
   }
 }

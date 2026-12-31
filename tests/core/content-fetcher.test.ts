@@ -713,12 +713,12 @@ describe('ContentFetcher', () => {
     };
 
     const doc = new LoroDoc(); doc.setPeerId(remoteId.mainPeer); doc.getText('text').insert(0, 'Encrypted Base'); doc.commit();
-    const snapBytes = doc.export({ mode: 'snapshot' }), snapHash = sha256Hex(snapBytes), vv = versionVectorToRecord(doc.version()), beforeTail = doc.version();
+    const snapBytes = doc.export({ mode: 'snapshot' }), snapWire = encodeSnapshotEnvelope({ vaultId, identity: remoteId, snapshotBytes: snapBytes, createdAt: 100, keyRing: ring12, epoch: 2, random: makeRandom(74) }), snapHash = sha256Hex(snapWire), vv = versionVectorToRecord(doc.version()), beforeTail = doc.version();
     doc.getText('text').insert(14, ' + Tail'); doc.commit();
     const tailBytes = doc.export({ mode: 'update', from: beforeTail });
     const spoofDoc = new LoroDoc(); spoofDoc.setPeerId(rogueId.mainPeer); spoofDoc.getText('text').insert(0, 'SPOOF'); spoofDoc.commit();
 
-    await backing.put(snapshotKey(vaultId, 'doc-enc', snapHash), encodeSnapshotEnvelope({ vaultId, identity: remoteId, snapshotBytes: snapBytes, createdAt: 100, keyRing: ring12, epoch: 2, random: makeRandom(74) }));
+    await backing.put(snapshotKey(vaultId, 'doc-enc', snapHash), snapWire);
     await backing.put(manifestKey(vaultId, remoteId.deviceId, 1), encodeManifestEnvelope({
       vaultId, identity: remoteId, manifestNum: 1, createdAt: 100, keyRing: ring1, epoch: 1, random: makeRandom(75),
       manifest: { docs: { [VAULT_DOC_ID]: { snapshot: 'v', vv: {}, covered: { [remoteId.deviceId]: 1 } }, 'doc-enc': { snapshot: snapHash, vv, covered: { [remoteId.deviceId]: 1 } } } },

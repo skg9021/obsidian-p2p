@@ -20,6 +20,7 @@ import {
   listAllPrefixes,
 } from './store-utils';
 import { BatchVerifier } from './verifier';
+import { OwnerViewEntries, checkDivergence } from './content-fetcher';
 
 export const DEFAULT_POLL_INTERVAL_SECONDS = 90;
 export const DEVICE_DISCOVERY_INTERVAL_MS = 15 * 60 * 1000;
@@ -83,6 +84,7 @@ export interface PollerOptions {
   quarantine?: Quarantine;
   uploadHeartbeat?: (opts?: { adopts?: Record<string, number> }) => Promise<void>;
   getGlobalCovered?: () => Record<string, number>;
+  getOwnerView?: () => OwnerViewEntries | null;
   onNeedsNewEpoch?: () => Promise<void>;
   onSyncHalted?: (reason: SyncHaltedReason) => void;
   onWarning?: (warning: SyncWarning) => void;
@@ -399,12 +401,17 @@ export class Poller {
     const k = this.computeStateKey(res.state); if (res.changed || k !== this.r2.lastStateKey) { this.r2.lastStateKey = k; ctx.stateChanged = true; }
     return res.state;
   }
+  private async runDivergenceCheck(docId: string): Promise<void> {
+    const ownerView = this.opts.getOwnerView?.();
+    if (!ownerView || !ownerView.has(docId)) return;
+    checkDivergence({ docId, doc: await this.noteStore.get(docId), ownerView, vault: this.vault, logger: this.logger, onWarning: this.opts.onWarning, now: this.clock.now() });
+  }
   private async importBatchParts(parts: readonly BatchPart[], payload: Uint8Array, remoteId: string, seq: number, ctx: PollCycleContext): Promise<void> {
     const byDoc = new Map<string, Uint8Array[]>();
     for (const p of parts) { const s = payload.subarray(p.offset, p.offset + p.length), l = byDoc.get(p.docId); if (l) l.push(s); else byDoc.set(p.docId, [s]); }
     if (byDoc.size > 0) await this.recordDocBatches(byDoc.keys(), remoteId, seq);
     const vs = byDoc.get(VAULT_DOC_ID); if (vs?.length) { this.vault.importBatch(vs); ctx.vaultChanged = true; }
-    for (const [docId, slices] of byDoc) if (docId !== VAULT_DOC_ID && slices.length > 0 && (await this.isFetched(docId))) { await this.noteStore.importBatch(docId, slices); ctx.changedDocIds.add(docId); }
+    for (const [docId, slices] of byDoc) if (docId !== VAULT_DOC_ID && slices.length > 0 && (await this.isFetched(docId))) { await this.noteStore.importBatch(docId, slices); ctx.changedDocIds.add(docId); await this.runDivergenceCheck(docId); }
   }
   private async handleCoveredGap(remoteId: string, covered: number): Promise<void> {
     await this.opts.onSnapshotCatchUpNeeded?.();
@@ -705,6 +712,7 @@ export class Poller {
             }
             await this.noteStore.importBatch(docId, slices);
             changedDocIds.add(docId);
+            await this.runDivergenceCheck(docId);
           }
 
           batchesImported += 1;
