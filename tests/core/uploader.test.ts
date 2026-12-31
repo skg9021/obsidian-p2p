@@ -87,6 +87,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -260,6 +263,7 @@ describe('Uploader', () => {
         headCalls += 1;
         return backing.head(k);
       },
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
 

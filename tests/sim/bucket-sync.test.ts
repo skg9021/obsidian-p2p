@@ -45,6 +45,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -358,7 +361,11 @@ describe('Bucket sync simulation (M2)', () => {
     expect(check.list).toBe('pass');
     expect(check.get).toBe('pass');
     expect(check.vaultJson).toBe('found');
-    expect(check.metadata).toEqual({ versioning: 'enabled', lifecycle: 'configured' });
+    expect(check.metadata).toEqual({
+      versioning: 'enabled',
+      lifecycle: 'configured',
+      hiddenVersionDays: null,
+    });
 
     core.logBuffer.append({
       level: 'info',
@@ -396,6 +403,7 @@ describe('Bucket sync simulation (M2)', () => {
       get: (k) => backing.get(k),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
     const disk = new MemoryDisk(clock);

@@ -50,7 +50,7 @@ describe('InMemoryObjectStore', () => {
     // Prefix discovery with delimiter
     const discovered = await store.list('v/updates/', { delimiter: '/' });
     expect(discovered).toEqual({
-      keys: [],
+      entries: [],
       prefixes: ['v/updates/deva/', 'v/updates/devb/'],
       truncated: false,
     });
@@ -59,29 +59,29 @@ describe('InMemoryObjectStore', () => {
     const tail = await store.list('v/updates/deva/', {
       startAfter: 'v/updates/deva/000000000001',
     });
-    expect(tail).toEqual({
-      keys: ['v/updates/deva/000000000002', 'v/updates/deva/000000000010'],
-      prefixes: [],
-      truncated: false,
-    });
+    expect(tail.entries.map((e) => e.key)).toEqual([
+      'v/updates/deva/000000000002',
+      'v/updates/deva/000000000010',
+    ]);
+    expect(tail.prefixes).toEqual([]);
+    expect(tail.truncated).toBe(false);
 
     // Pagination with max + truncated
     const page1 = await store.list('v/updates/deva/', { max: 2 });
-    expect(page1).toEqual({
-      keys: ['v/updates/deva/000000000001', 'v/updates/deva/000000000002'],
-      prefixes: [],
-      truncated: true,
-    });
+    expect(page1.entries.map((e) => e.key)).toEqual([
+      'v/updates/deva/000000000001',
+      'v/updates/deva/000000000002',
+    ]);
+    expect(page1.prefixes).toEqual([]);
+    expect(page1.truncated).toBe(true);
 
     const page2 = await store.list('v/updates/deva/', {
-      startAfter: page1.keys[page1.keys.length - 1],
+      startAfter: page1.entries[page1.entries.length - 1].key,
       max: 2,
     });
-    expect(page2).toEqual({
-      keys: ['v/updates/deva/000000000010'],
-      prefixes: [],
-      truncated: false,
-    });
+    expect(page2.entries.map((e) => e.key)).toEqual(['v/updates/deva/000000000010']);
+    expect(page2.prefixes).toEqual([]);
+    expect(page2.truncated).toBe(false);
   });
 
   it('returns configurable bucket metadata', async () => {
@@ -89,12 +89,14 @@ describe('InMemoryObjectStore', () => {
     expect(await store.getBucketMetadata()).toEqual({
       versioning: 'enabled',
       lifecycle: 'none',
+      hiddenVersionDays: null,
     });
 
     store.setBucketMetadata({ versioning: 'suspended', lifecycle: 'configured' });
     expect(await store.getBucketMetadata()).toEqual({
       versioning: 'suspended',
       lifecycle: 'configured',
+      hiddenVersionDays: null,
     });
   });
 
@@ -124,7 +126,7 @@ describe('InMemoryObjectStore', () => {
     await store.put('delayed', new Uint8Array([7]));
     expect(await store.get('delayed')).toBeNull();
     expect(await store.head('delayed')).toBe(false);
-    expect((await store.list('')).keys).toEqual([]);
+    expect((await store.list('')).entries).toEqual([]);
 
     // ifNoneMatch still sees the object on the server side
     expect(await store.put('delayed', new Uint8Array([8]), { ifNoneMatch: true })).toBe('exists');
@@ -135,7 +137,7 @@ describe('InMemoryObjectStore', () => {
     now = 1500;
     expect(await store.head('delayed')).toBe(true);
     expect(await store.get('delayed')).toEqual(new Uint8Array([7]));
-    expect((await store.list('')).keys).toEqual(['delayed']);
+    expect((await store.list('')).entries.map((e) => e.key)).toEqual(['delayed']);
   });
 
   it('duplicates and deterministically reorders list results when fault hooks are enabled', async () => {
@@ -147,24 +149,32 @@ describe('InMemoryObjectStore', () => {
 
     store.setDuplicateListResults(true);
     const duped = await store.list('');
-    expect(duped.keys).toHaveLength(10);
-    expect(new Set(duped.keys)).toEqual(new Set(['a', 'b', 'c', 'd', 'e']));
+    expect(duped.entries).toHaveLength(10);
+    expect(new Set(duped.entries.map((e) => e.key))).toEqual(
+      new Set(['a', 'b', 'c', 'd', 'e']),
+    );
     store.setDuplicateListResults(false);
 
     store.setReorderListResults(42);
-    const run1 = (await store.list('')).keys;
+    const run1 = (await store.list('')).entries.map((e) => e.key);
     store.setReorderListResults(42);
-    const run2 = (await store.list('')).keys;
+    const run2 = (await store.list('')).entries.map((e) => e.key);
     expect(run1).toEqual(run2);
     expect(new Set(run1)).toEqual(new Set(['a', 'b', 'c', 'd', 'e']));
 
     // Resetting to null restores lexicographic order
     store.setReorderListResults(null);
-    expect((await store.list('')).keys).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect((await store.list('')).entries.map((e) => e.key)).toEqual([
+      'a',
+      'b',
+      'c',
+      'd',
+      'e',
+    ]);
   });
 
-  it('does not expose a delete method', () => {
+  it('exposes delete method', () => {
     const store = new InMemoryObjectStore();
-    expect('delete' in store).toBe(false);
+    expect(typeof store.delete).toBe('function');
   });
 });

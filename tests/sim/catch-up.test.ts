@@ -46,6 +46,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -190,6 +193,7 @@ describe('Catch-up and on-demand fetch simulation (CUJ 2 & CUJ 6)', () => {
       put: (k, b, o) => bucket.put(k, b, o),
       list: (p, o) => bucket.list(p, o),
       head: (k) => bucket.head(k),
+      delete: (ks) => bucket.delete(ks),
       getBucketMetadata: () => bucket.getBucketMetadata(),
       get: async (k) => {
         dev4GetKeys.push(k);

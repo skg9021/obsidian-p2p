@@ -1,6 +1,6 @@
 export type StoreName = 'notes' | 'bases' | 'outbox' | 'meta' | 'logs';
 
-export type ObjectStoreOp = 'put' | 'get' | 'list' | 'head' | 'meta';
+export type ObjectStoreOp = 'put' | 'get' | 'list' | 'head' | 'meta' | 'delete';
 
 export class ObjectStoreError extends Error {
   constructor(
@@ -13,14 +13,20 @@ export class ObjectStoreError extends Error {
   }
 }
 
+export interface ObjectEntry {
+  key: string;
+  size: number;
+  lastModified: number;
+}
+
 export interface BucketMetadata {
   versioning: 'enabled' | 'suspended' | 'disabled' | 'unknown';
   lifecycle: 'configured' | 'none' | 'unknown';
+  hiddenVersionDays: number | null;
 }
 
 /**
- * Bucket storage port. Intentionally omits `delete` in R1: nothing in R1
- * deletes bucket objects (overwrites are allowed under `mirror/` only).
+ * Bucket storage port.
  */
 export interface ObjectStore {
   put(
@@ -32,9 +38,12 @@ export interface ObjectStore {
   list(
     prefix: string,
     opts?: { startAfter?: string; delimiter?: string; max?: number },
-  ): Promise<{ keys: string[]; prefixes: string[]; truncated: boolean }>;
+  ): Promise<{ entries: ObjectEntry[]; prefixes: string[]; truncated: boolean }>;
   head(key: string): Promise<boolean>;
-  getBucketMetadata(): Promise<BucketMetadata>;
+  delete(
+    keys: string[],
+  ): Promise<{ deleted: string[]; failed: Array<{ key: string; status?: number }> }>;
+  getBucketMetadata(prefix?: string): Promise<BucketMetadata>;
 }
 
 export interface LocalStore {
@@ -59,6 +68,7 @@ export interface DiskPort {
 export interface SecureStore {
   get(key: string): string | null;
   set(key: string, value: string): void;
+  delete(key: string): void;
 }
 
 export interface PlatformEnv {

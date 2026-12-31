@@ -1,5 +1,4 @@
 import { decode as msgpackDecode, encode as msgpackEncode } from '@msgpack/msgpack';
-import { sha256 } from '@noble/hashes/sha256';
 import { LoroDoc, VersionVector } from 'loro-crdt';
 import { NoteStore } from '../model/note-store';
 import { ComputedView, computeView } from '../model/tree-view';
@@ -35,7 +34,15 @@ import {
   pollerCursorMetaKey,
   pollerIndexedFromMetaKey,
 } from './poller';
-import { META_CONDITIONAL_PUT_KEY, META_LAST_SEQ_KEY } from './uploader';
+import {
+  compareLex,
+  extractSegmentAfterPrefix,
+  listAllKeys,
+  listAllPrefixes,
+  putCreateOnly,
+  sha256Hex,
+} from './store-utils';
+import { META_LAST_SEQ_KEY } from './uploader';
 import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
 
 export const COMPACTION_BATCH_THRESHOLD = 200;
@@ -124,29 +131,6 @@ export interface CompactorOptions {
   loroVersion?: string;
   batchThreshold?: number;
   compactionIntervalMs?: number;
-}
-
-function compareLex(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-function sha256Hex(bytes: Uint8Array): string {
-  const digest = sha256(bytes);
-  let hex = '';
-  for (let i = 0; i < digest.length; i++) {
-    hex += digest[i].toString(16).padStart(2, '0');
-  }
-  return hex;
-}
-
-function isUnsupportedConditionalPutError(err: unknown): boolean {
-  return (
-    err instanceof ObjectStoreError &&
-    err.op === 'put' &&
-    (err.status === 501 || err.status === 400)
-  );
 }
 
 /**
@@ -457,66 +441,6 @@ export function encodeSnapshotEnvelope(opts: {
     opts.snapshotBytes,
     (bytes) => opts.identity.sign(bytes),
   );
-}
-
-async function listAllPrefixes(
-  objectStore: ObjectStore,
-  prefix: string,
-): Promise<string[]> {
-  const prefixes = new Set<string>();
-  let startAfter: string | undefined;
-
-  for (;;) {
-    const page = await objectStore.list(prefix, { delimiter: '/', startAfter });
-    let lastItem: string | undefined;
-    for (const p of page.prefixes) {
-      prefixes.add(p);
-      if (!lastItem || p > lastItem) lastItem = p;
-    }
-    for (const k of page.keys) {
-      if (!lastItem || k > lastItem) lastItem = k;
-    }
-    if (!page.truncated || !lastItem || lastItem === startAfter) {
-      break;
-    }
-    startAfter = lastItem;
-  }
-
-  return Array.from(prefixes).sort(compareLex);
-}
-
-async function listAllKeys(
-  objectStore: ObjectStore,
-  prefix: string,
-  initialStartAfter?: string,
-): Promise<string[]> {
-  const keySet = new Set<string>();
-  let startAfter = initialStartAfter;
-
-  for (;;) {
-    const page = await objectStore.list(prefix, { startAfter });
-    let maxKey: string | undefined;
-    for (const key of page.keys) {
-      if (initialStartAfter !== undefined && key <= initialStartAfter) {
-        continue;
-      }
-      keySet.add(key);
-      if (!maxKey || key > maxKey) maxKey = key;
-    }
-    if (!page.truncated || !maxKey || maxKey === startAfter) {
-      break;
-    }
-    startAfter = maxKey;
-  }
-
-  return Array.from(keySet).sort(compareLex);
-}
-
-function extractSegmentAfterPrefix(basePrefix: string, fullPrefix: string): string | null {
-  if (!fullPrefix.startsWith(basePrefix)) return null;
-  const rest = fullPrefix.slice(basePrefix.length).replace(/\/+$/, '');
-  if (rest.length === 0 || rest.includes('/')) return null;
-  return rest;
 }
 
 /**
@@ -869,7 +793,7 @@ export class Compactor {
   private readonly batchThreshold: number;
   private readonly compactionIntervalMs: number;
 
-  private conditionalPut: boolean | undefined;
+  private readonly conditionalPutState: { conditionalPut?: boolean } = {};
   private inFlight: Promise<CompactionResult> | null = null;
   private inFlightForced = false;
 
@@ -972,38 +896,13 @@ export class Compactor {
     return this.compact({ force: true, polledBatchHeaders });
   }
 
-  private async loadConditionalPutSetting(): Promise<boolean> {
-    if (this.conditionalPut !== undefined) {
-      return this.conditionalPut;
-    }
-    const saved = await this.localStore.get<boolean>('meta', META_CONDITIONAL_PUT_KEY);
-    this.conditionalPut = saved === false ? false : true;
-    return this.conditionalPut;
-  }
-
   private async putCreateOnly(
     key: string,
     body: Uint8Array,
   ): Promise<'created' | 'exists'> {
-    const useConditional = await this.loadConditionalPutSetting();
-    if (useConditional) {
-      try {
-        return await this.objectStore.put(key, body, { ifNoneMatch: true });
-      } catch (err) {
-        if (isUnsupportedConditionalPutError(err)) {
-          this.conditionalPut = false;
-          await this.localStore.put('meta', META_CONDITIONAL_PUT_KEY, false);
-        } else {
-          throw err;
-        }
-      }
-    }
-
-    if (await this.objectStore.head(key)) {
-      return 'exists';
-    }
-    await this.objectStore.put(key, body);
-    return 'created';
+    return putCreateOnly(this.objectStore, this.localStore, key, body, {
+      state: this.conditionalPutState,
+    });
   }
 
   private async currentCoveredVector(): Promise<Record<string, number>> {

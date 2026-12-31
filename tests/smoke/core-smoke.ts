@@ -28,6 +28,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 

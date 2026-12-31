@@ -48,6 +48,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -154,6 +157,7 @@ describe('Poller', () => {
       put: (k, b, o) => store.put(k, b, o),
       get: (k) => store.get(k),
       head: (k) => store.head(k),
+      delete: (ks) => store.delete(ks),
       getBucketMetadata: () => store.getBucketMetadata(),
       list: (prefix, opts) => {
         listPrefixes.push(prefix);
@@ -268,6 +272,7 @@ describe('Poller', () => {
       put: (k, b, o) => store.put(k, b, o),
       get: (k) => store.get(k),
       head: (k) => store.head(k),
+      delete: (ks) => store.delete(ks),
       getBucketMetadata: () => store.getBucketMetadata(),
       list: (prefix, opts) => {
         if (prefix === `${vaultId}/updates/` && opts?.delimiter === '/') {

@@ -1,5 +1,6 @@
 import { ed25519 } from '@noble/curves/ed25519';
-import { DiskBridge, DiskBridgeNotice, sha256Hex } from '../../src/core/bridge/disk-bridge';
+import { DiskBridge, DiskBridgeNotice } from '../../src/core/bridge/disk-bridge';
+import { sha256Hex } from '../../src/core/sync/store-utils';
 import { NoteStore } from '../../src/core/model/note-store';
 import { ComputedView, ViewNotice, computeView } from '../../src/core/model/tree-view';
 import { VaultModel } from '../../src/core/model/vault-model';
@@ -414,7 +415,7 @@ export class EnvelopeSimDevice {
     let listedKeys: string[];
     try {
       const res = await this.store.list(prefix);
-      listedKeys = res.keys;
+      listedKeys = res.entries.map((e) => e.key);
     } catch (err) {
       if (err instanceof ObjectStoreError) {
         return false;

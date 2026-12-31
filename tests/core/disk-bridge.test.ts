@@ -9,8 +9,8 @@ import {
   isPlaceholderFrontmatter,
   notePlaceholder,
   placeholderHash,
-  sha256Hex,
 } from '../../src/core/bridge/disk-bridge';
+import { sha256Hex } from '../../src/core/sync/store-utils';
 import { VaultFilter } from '../../src/core/bridge/vault-filter';
 import { NoteLocalUpdate, NoteStore } from '../../src/core/model/note-store';
 import { computeView } from '../../src/core/model/tree-view';
