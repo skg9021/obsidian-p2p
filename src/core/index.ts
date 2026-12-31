@@ -7,6 +7,7 @@ export * from './sync/uploader';
 export * from './sync/poller';
 export * from './sync/compactor';
 export * from './sync/content-fetcher';
+export * from './sync/store-utils';
 export * from './sync/envelope';
 export * from './sync/diagnostics';
 export * from './model/doc-id';

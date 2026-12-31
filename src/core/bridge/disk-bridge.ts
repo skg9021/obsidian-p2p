@@ -1,4 +1,3 @@
-import { sha256 } from '@noble/hashes/sha256';
 import { LoroDoc, OpId, TreeID } from 'loro-crdt';
 import { docIdFor } from '../model/doc-id';
 import { genesisUpdate } from '../model/genesis';
@@ -6,6 +5,7 @@ import { NoteStore } from '../model/note-store';
 import { ComputedView } from '../model/tree-view';
 import { DocKind, VaultModel } from '../model/vault-model';
 import { DiskPort, EditorPort, LocalStore, Random } from '../ports';
+import { sha256Hex } from '../sync/store-utils';
 import { VaultFilter } from './vault-filter';
 
 const encoder = new TextEncoder();
@@ -70,15 +70,6 @@ export interface DiskBridgeOptions {
   onNotice?: (notice: DiskBridgeNotice) => void;
   onFetched?: (docId: string) => void;
   onSoftDelete?: (docId: string) => void;
-}
-
-export function sha256Hex(bytes: Uint8Array): string {
-  const digest = sha256(bytes);
-  let hex = '';
-  for (let i = 0; i < digest.length; i++) {
-    hex += digest[i].toString(16).padStart(2, '0');
-  }
-  return hex;
 }
 
 /**

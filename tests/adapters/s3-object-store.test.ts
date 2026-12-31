@@ -75,11 +75,11 @@ function getHeaderCaseInsensitive(
 }
 
 describe('S3ObjectStore', () => {
-  it('exposes no delete method and writes no .probe objects on construction', () => {
+  it('writes no .probe objects on construction', () => {
     const { handler, getRequests } = createMockHandler();
     const store = createStore(handler);
 
-    expect('delete' in store).toBe(false);
+    expect(typeof store.delete).toBe('function');
     expect(getRequests()).toHaveLength(0);
     store.destroy();
   });
@@ -228,7 +228,10 @@ describe('S3ObjectStore', () => {
     });
 
     expect(result).toEqual({
-      keys: ['vault1/updates/dev1/000000000002', 'vault1/updates/dev1/000000000003'],
+      entries: [
+        { key: 'vault1/updates/dev1/000000000002', size: 0, lastModified: 0 },
+        { key: 'vault1/updates/dev1/000000000003', size: 0, lastModified: 0 },
+      ],
       prefixes: ['vault1/updates/dev2/'],
       truncated: true,
     });
@@ -376,6 +379,7 @@ describe('S3ObjectStore', () => {
       expect(await store.getBucketMetadata()).toEqual({
         versioning: 'enabled',
         lifecycle: 'configured',
+        hiddenVersionDays: null,
       });
       store.destroy();
     });
@@ -404,6 +408,7 @@ describe('S3ObjectStore', () => {
       expect(await store.getBucketMetadata()).toEqual({
         versioning: 'suspended',
         lifecycle: 'none',
+        hiddenVersionDays: null,
       });
       store.destroy();
     });
@@ -432,6 +437,7 @@ describe('S3ObjectStore', () => {
       expect(await store.getBucketMetadata()).toEqual({
         versioning: 'disabled',
         lifecycle: 'none',
+        hiddenVersionDays: null,
       });
       store.destroy();
     });
@@ -453,6 +459,7 @@ describe('S3ObjectStore', () => {
       expect(await store.getBucketMetadata()).toEqual({
         versioning: 'unknown',
         lifecycle: 'unknown',
+        hiddenVersionDays: null,
       });
       store.destroy();
     });

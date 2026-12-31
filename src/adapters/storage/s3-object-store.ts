@@ -10,6 +10,7 @@ import {
 } from '@aws-sdk/client-s3';
 import {
   type BucketMetadata,
+  type ObjectEntry,
   type ObjectStore,
   ObjectStoreError,
   type ObjectStoreOp,
@@ -145,7 +146,7 @@ export class S3ObjectStore implements ObjectStore {
   async list(
     prefix: string,
     opts?: { startAfter?: string; delimiter?: string; max?: number },
-  ): Promise<{ keys: string[]; prefixes: string[]; truncated: boolean }> {
+  ): Promise<{ entries: ObjectEntry[]; prefixes: string[]; truncated: boolean }> {
     try {
       const response = await this.client.send(
         new ListObjectsV2Command({
@@ -157,15 +158,19 @@ export class S3ObjectStore implements ObjectStore {
         }),
       );
 
-      const keys = (response.Contents ?? [])
-        .map((item) => item.Key)
-        .filter((k): k is string => typeof k === 'string');
+      const entries: ObjectEntry[] = (response.Contents ?? [])
+        .filter((item): item is typeof item & { Key: string } => typeof item.Key === 'string')
+        .map((item) => ({
+          key: item.Key,
+          size: item.Size ?? 0,
+          lastModified: item.LastModified ? item.LastModified.getTime() : 0,
+        }));
       const prefixes = (response.CommonPrefixes ?? [])
         .map((cp) => cp.Prefix)
         .filter((p): p is string => typeof p === 'string');
 
       return {
-        keys,
+        entries,
         prefixes,
         truncated: Boolean(response.IsTruncated),
       };
@@ -217,12 +222,18 @@ export class S3ObjectStore implements ObjectStore {
     }
   }
 
-  async getBucketMetadata(): Promise<BucketMetadata> {
+  async delete(
+    _keys: string[],
+  ): Promise<{ deleted: string[]; failed: Array<{ key: string; status?: number }> }> {
+    throw new ObjectStoreError('delete', undefined, 'delete not implemented yet');
+  }
+
+  async getBucketMetadata(_prefix?: string): Promise<BucketMetadata> {
     const [versioning, lifecycle] = await Promise.all([
       this.fetchVersioning(),
       this.fetchLifecycle(),
     ]);
-    return { versioning, lifecycle };
+    return { versioning, lifecycle, hiddenVersionDays: null };
   }
 
   destroy(): void {

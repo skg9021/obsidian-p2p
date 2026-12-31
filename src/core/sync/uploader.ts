@@ -20,11 +20,19 @@ import {
   updateKey,
 } from './envelope';
 import { Outbox, OutboxEntry } from './outbox';
+import {
+  META_CONDITIONAL_PUT_KEY,
+  compareLex,
+  isUnsupportedConditionalPutError,
+  listAllKeys,
+  putCreateOnly,
+} from './store-utils';
+
+export { META_CONDITIONAL_PUT_KEY, isUnsupportedConditionalPutError };
 
 export const IDLE_UPLOAD_DELAY_MS = 10_000;
 export const MAX_UPLOAD_DELAY_MS = 60_000;
 export const META_LAST_SEQ_KEY = 'uploader:lastSeq';
-export const META_CONDITIONAL_PUT_KEY = 'uploader:conditionalPut';
 
 const MAX_SEQ_RETRY_ATTEMPTS = 8;
 const NOTICE_RATE_LIMIT_MS = 60_000;
@@ -59,20 +67,6 @@ export interface UploadResult {
   seq?: number;
   entryCount: number;
   blobCount: number;
-}
-
-function compareLex(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-export function isUnsupportedConditionalPutError(err: unknown): boolean {
-  return (
-    err instanceof ObjectStoreError &&
-    err.op === 'put' &&
-    (err.status === 501 || err.status === 400)
-  );
 }
 
 /**
@@ -110,7 +104,7 @@ export class Uploader {
   private maxTimer: unknown = null;
   private seqInitialized = false;
   private highWaterSeq = 0;
-  private conditionalPut: boolean | undefined;
+  private readonly conditionalPutState: { conditionalPut?: boolean } = {};
   private inFlightFlush: Promise<UploadResult> | null = null;
   private flushRequestedWhileBusy = false;
   private readonly lastNoticeAtByKey = new Map<string, number>();
@@ -251,40 +245,20 @@ export class Uploader {
     }
   }
 
-  private async loadConditionalPutSetting(): Promise<boolean> {
-    if (this.conditionalPut !== undefined) {
-      return this.conditionalPut;
-    }
-    const saved = await this.localStore.get<boolean>('meta', META_CONDITIONAL_PUT_KEY);
-    this.conditionalPut = saved === false ? false : true;
-    return this.conditionalPut;
-  }
-
   private async listHighestOwnSeq(): Promise<number> {
     const prefix = `${this.vaultId}/updates/${this.identity.deviceId}/`;
+    const keys = await listAllKeys(this.objectStore, prefix);
     let highest = 0;
-    let startAfter: string | undefined;
 
-    for (;;) {
-      const page = await this.objectStore.list(prefix, { startAfter });
-      let lastKey: string | undefined;
-      for (const key of page.keys) {
-        if (!lastKey || key > lastKey) {
-          lastKey = key;
+    for (const key of keys) {
+      try {
+        const seq = parseSeq(key);
+        if (seq > highest) {
+          highest = seq;
         }
-        try {
-          const seq = parseSeq(key);
-          if (seq > highest) {
-            highest = seq;
-          }
-        } catch {
-          // Ignore non-sequence keys under prefix
-        }
+      } catch {
+        // Ignore non-sequence keys under prefix
       }
-      if (!page.truncated || !lastKey || lastKey === startAfter) {
-        break;
-      }
-      startAfter = lastKey;
     }
 
     return highest;
@@ -307,31 +281,10 @@ export class Uploader {
     key: string,
     body: Uint8Array,
   ): Promise<'created' | 'exists'> {
-    const useConditional = await this.loadConditionalPutSetting();
-
-    if (useConditional) {
-      try {
-        return await this.objectStore.put(key, body, { ifNoneMatch: true });
-      } catch (err) {
-        if (isUnsupportedConditionalPutError(err)) {
-          this.conditionalPut = false;
-          await this.localStore.put('meta', META_CONDITIONAL_PUT_KEY, false);
-          this.logger.warn('Bucket rejected If-None-Match; falling back to HEAD + PUT', {
-            status: err instanceof ObjectStoreError ? err.status : undefined,
-          });
-        } else {
-          throw err;
-        }
-      }
-    }
-
-    // Fallback path: HEAD before plain PUT
-    const exists = await this.objectStore.head(key);
-    if (exists) {
-      return 'exists';
-    }
-    await this.objectStore.put(key, body);
-    return 'created';
+    return putCreateOnly(this.objectStore, this.localStore, key, body, {
+      logger: this.logger,
+      state: this.conditionalPutState,
+    });
   }
 
   private async uploadStagedBlobs(entries: OutboxEntry[]): Promise<number> {

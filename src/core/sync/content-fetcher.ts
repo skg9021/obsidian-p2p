@@ -20,6 +20,12 @@ import {
   pollerCursorMetaKey,
   pollerIndexedFromMetaKey,
 } from './poller';
+import {
+  compareLex,
+  extractSegmentAfterPrefix,
+  listAllKeys,
+  listAllPrefixes,
+} from './store-utils';
 import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
 
 export const OFFLINE_FETCH_NOTICE = 'Connect to fetch.';
@@ -61,72 +67,6 @@ export interface ContentFetcherOptions {
   onQueueChange?: (state: DownloadQueueState) => void;
   onNotice?: (notice: ContentFetcherNotice) => void;
   concurrency?: number;
-}
-
-function compareLex(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-async function listAllPrefixes(
-  objectStore: ObjectStore,
-  prefix: string,
-): Promise<string[]> {
-  const prefixes = new Set<string>();
-  let startAfter: string | undefined;
-
-  for (;;) {
-    const page = await objectStore.list(prefix, { delimiter: '/', startAfter });
-    let lastItem: string | undefined;
-    for (const p of page.prefixes) {
-      prefixes.add(p);
-      if (!lastItem || p > lastItem) lastItem = p;
-    }
-    for (const k of page.keys) {
-      if (!lastItem || k > lastItem) lastItem = k;
-    }
-    if (!page.truncated || !lastItem || lastItem === startAfter) {
-      break;
-    }
-    startAfter = lastItem;
-  }
-
-  return Array.from(prefixes).sort(compareLex);
-}
-
-async function listAllKeys(
-  objectStore: ObjectStore,
-  prefix: string,
-  initialStartAfter?: string,
-): Promise<string[]> {
-  const keySet = new Set<string>();
-  let startAfter = initialStartAfter;
-
-  for (;;) {
-    const page = await objectStore.list(prefix, { startAfter });
-    let maxKey: string | undefined;
-    for (const key of page.keys) {
-      if (initialStartAfter !== undefined && key <= initialStartAfter) {
-        continue;
-      }
-      keySet.add(key);
-      if (!maxKey || key > maxKey) maxKey = key;
-    }
-    if (!page.truncated || !maxKey || maxKey === startAfter) {
-      break;
-    }
-    startAfter = maxKey;
-  }
-
-  return Array.from(keySet).sort(compareLex);
-}
-
-function extractDeviceId(updatesBase: string, fullPrefix: string): string | null {
-  if (!fullPrefix.startsWith(updatesBase)) return null;
-  const rest = fullPrefix.slice(updatesBase.length).replace(/\/+$/, '');
-  if (rest.length === 0 || rest.includes('/')) return null;
-  return rest;
 }
 
 /**
@@ -363,7 +303,7 @@ export class ContentFetcher {
       const updatePrefixes = await listAllPrefixes(this.objectStore, updatesBase);
       const allDeviceIds = new Set<string>();
       for (const prefix of updatePrefixes) {
-        const devId = extractDeviceId(updatesBase, prefix);
+        const devId = extractSegmentAfterPrefix(updatesBase, prefix);
         if (devId) allDeviceIds.add(devId);
       }
       for (const ref of indexedRefs) {

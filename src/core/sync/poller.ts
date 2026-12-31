@@ -10,6 +10,12 @@ import {
 } from '../ports';
 import { BackupStatusObservable } from './diagnostics';
 import { VAULT_DOC_ID, decodeEnvelope, parseSeq } from './envelope';
+import {
+  compareLex,
+  extractSegmentAfterPrefix,
+  listAllKeys,
+  listAllPrefixes,
+} from './store-utils';
 import { BatchVerifier } from './verifier';
 
 export const DEFAULT_POLL_INTERVAL_SECONDS = 60;
@@ -69,23 +75,6 @@ export function pollerCursorMetaKey(remoteDeviceId: string): string {
 
 export function pollerIndexedFromMetaKey(remoteDeviceId: string): string {
   return `poller:indexedFrom:${remoteDeviceId}`;
-}
-
-function compareLex(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
-
-function extractDeviceIdFromPrefix(updatesPrefix: string, fullPrefix: string): string | null {
-  if (!fullPrefix.startsWith(updatesPrefix)) {
-    return null;
-  }
-  const rest = fullPrefix.slice(updatesPrefix.length).replace(/\/+$/, '');
-  if (rest.length === 0 || rest.includes('/')) {
-    return null;
-  }
-  return rest;
 }
 
 /**
@@ -247,34 +236,13 @@ export class Poller {
 
   private async discoverDevices(): Promise<void> {
     const updatesPrefix = `${this.vaultId}/updates/`;
-    let startAfter: string | undefined;
+    const prefixes = await listAllPrefixes(this.objectStore, updatesPrefix);
 
-    for (;;) {
-      const page = await this.objectStore.list(updatesPrefix, {
-        delimiter: '/',
-        startAfter,
-      });
-
-      let lastItem: string | undefined;
-      for (const prefix of page.prefixes) {
-        if (!lastItem || prefix > lastItem) {
-          lastItem = prefix;
-        }
-        const remoteId = extractDeviceIdFromPrefix(updatesPrefix, prefix);
-        if (remoteId && remoteId !== this.deviceId) {
-          this.knownDevices.add(remoteId);
-        }
+    for (const prefix of prefixes) {
+      const remoteId = extractSegmentAfterPrefix(updatesPrefix, prefix);
+      if (remoteId && remoteId !== this.deviceId) {
+        this.knownDevices.add(remoteId);
       }
-      for (const key of page.keys) {
-        if (!lastItem || key > lastItem) {
-          lastItem = key;
-        }
-      }
-
-      if (!page.truncated || !lastItem || lastItem === startAfter) {
-        break;
-      }
-      startAfter = lastItem;
     }
 
     this.lastDiscoveryAt = this.clock.now();
@@ -290,28 +258,7 @@ export class Poller {
     cursor: string | undefined,
   ): Promise<string[]> {
     const prefix = `${this.vaultId}/updates/${remoteDeviceId}/`;
-    const keySet = new Set<string>();
-    let startAfter = cursor;
-
-    for (;;) {
-      const page = await this.objectStore.list(prefix, { startAfter });
-      let maxKeyInPage: string | undefined;
-      for (const key of page.keys) {
-        if (cursor !== undefined && key <= cursor) {
-          continue;
-        }
-        keySet.add(key);
-        if (!maxKeyInPage || key > maxKeyInPage) {
-          maxKeyInPage = key;
-        }
-      }
-      if (!page.truncated || !maxKeyInPage || maxKeyInPage === startAfter) {
-        break;
-      }
-      startAfter = maxKeyInPage;
-    }
-
-    return Array.from(keySet).sort(compareLex);
+    return listAllKeys(this.objectStore, prefix, cursor);
   }
 
   private async recordDocBatches(

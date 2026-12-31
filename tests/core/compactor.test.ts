@@ -56,6 +56,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -145,6 +148,7 @@ describe('Compactor', () => {
   it('writes snapshots create-only before manifest, writes manifest last, and never deletes bucket objects', async () => {
     const backing = new InMemoryObjectStore();
     const putOrder: string[] = [];
+    let deleteCalls = 0;
 
     const spyStore: ObjectStore = {
       async put(key, body, opts) {
@@ -154,6 +158,10 @@ describe('Compactor', () => {
       get: (k) => backing.get(k),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => {
+        deleteCalls += 1;
+        return backing.delete(ks);
+      },
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
 
@@ -183,8 +191,8 @@ describe('Compactor', () => {
     expect(mirrorIdx).toBeGreaterThan(manifestIdx);
     expect(mirrorIndexIdx).toBeGreaterThan(mirrorIdx);
 
-    // ObjectStore has no delete method
-    expect('delete' in spyStore).toBe(false);
+    // Compactor never deletes bucket objects
+    expect(deleteCalls).toBe(0);
 
     await h.noteStore.close();
   });
@@ -203,6 +211,7 @@ describe('Compactor', () => {
       get: (k) => backing.get(k),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
 
@@ -544,6 +553,7 @@ describe('Compactor', () => {
       get: (k) => backing.get(k),
       list: (prefix, opts) => backing.list(prefix, opts),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
 
@@ -696,6 +706,7 @@ describe('Compactor', () => {
         return backing.list(prefix, opts);
       },
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
     };
 

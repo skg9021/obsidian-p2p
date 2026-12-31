@@ -41,4 +41,8 @@ export class LocalSecureStore implements SecureStore {
   set(key: string, value: string): void {
     this.app.saveLocalStorage(this.resolveKey(key), value);
   }
+
+  delete(key: string): void {
+    this.app.saveLocalStorage(this.resolveKey(key), null);
+  }
 }

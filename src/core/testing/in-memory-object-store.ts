@@ -1,5 +1,6 @@
 import {
   BucketMetadata,
+  ObjectEntry,
   ObjectStore,
   ObjectStoreError,
   ObjectStoreOp,
@@ -8,6 +9,7 @@ import {
 interface StoredObject {
   body: Uint8Array;
   visibleAt: number;
+  lastModified: number;
 }
 
 interface PendingFault {
@@ -70,6 +72,7 @@ export class InMemoryObjectStore implements ObjectStore {
     this.metadata = {
       versioning: options?.metadata?.versioning ?? 'enabled',
       lifecycle: options?.metadata?.lifecycle ?? 'none',
+      hiddenVersionDays: options?.metadata?.hiddenVersionDays ?? null,
     };
   }
 
@@ -131,9 +134,11 @@ export class InMemoryObjectStore implements ObjectStore {
       return 'exists';
     }
 
+    const now = this.now();
     this.objects.set(key, {
       body: new Uint8Array(body),
-      visibleAt: this.now() + this.visibilityDelayMs,
+      visibleAt: now + this.visibilityDelayMs,
+      lastModified: now,
     });
     return 'created';
   }
@@ -158,7 +163,7 @@ export class InMemoryObjectStore implements ObjectStore {
   async list(
     prefix: string,
     opts?: { startAfter?: string; delimiter?: string; max?: number },
-  ): Promise<{ keys: string[]; prefixes: string[]; truncated: boolean }> {
+  ): Promise<{ entries: ObjectEntry[]; prefixes: string[]; truncated: boolean }> {
     this.consumeFault('list');
 
     const startAfter = opts?.startAfter;
@@ -203,24 +208,43 @@ export class InMemoryObjectStore implements ObjectStore {
     const truncated = max !== undefined && items.length > limit;
     const sliced = items.slice(0, limit);
 
-    let keys = sliced.filter((item) => item.kind === 'key').map((item) => item.value);
+    let entries: ObjectEntry[] = sliced
+      .filter((item) => item.kind === 'key')
+      .map((item) => {
+        const stored = this.objects.get(item.value);
+        return {
+          key: item.value,
+          size: stored ? stored.body.byteLength : 0,
+          lastModified: stored ? stored.lastModified : 0,
+        };
+      });
     const prefixes = sliced
       .filter((item) => item.kind === 'prefix')
       .map((item) => item.value);
 
-    if (this.duplicateListResults && keys.length > 0) {
-      keys = [...keys, ...keys];
+    if (this.duplicateListResults && entries.length > 0) {
+      entries = [...entries, ...entries];
     }
 
-    if (this.reorderListSeed !== null && keys.length > 1) {
+    if (this.reorderListSeed !== null && entries.length > 1) {
       const seed = (this.reorderListSeed + this.reorderCallCount++) >>> 0;
-      keys = shuffleWithSeed(keys, seed);
+      entries = shuffleWithSeed(entries, seed);
     }
 
-    return { keys, prefixes, truncated };
+    return { entries, prefixes, truncated };
   }
 
-  async getBucketMetadata(): Promise<BucketMetadata> {
+  async delete(
+    keys: string[],
+  ): Promise<{ deleted: string[]; failed: Array<{ key: string; status?: number }> }> {
+    this.consumeFault('delete');
+    for (const key of keys) {
+      this.objects.delete(key);
+    }
+    return { deleted: keys.slice(), failed: [] };
+  }
+
+  async getBucketMetadata(_prefix?: string): Promise<BucketMetadata> {
     this.consumeFault('meta');
     return { ...this.metadata };
   }

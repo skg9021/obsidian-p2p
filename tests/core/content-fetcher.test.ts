@@ -68,6 +68,9 @@ function makeSecureStore(): SecureStore {
     set: (k, v) => {
       map.set(k, v);
     },
+    delete: (k) => {
+      map.delete(k);
+    },
   };
 }
 
@@ -139,6 +142,7 @@ describe('ContentFetcher', () => {
       put: (k, b, o) => backing.put(k, b, o),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
       get: async (k) => {
         getKeys.push(k);
@@ -287,6 +291,7 @@ describe('ContentFetcher', () => {
       put: (k, b, o) => backing.put(k, b, o),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
       get: async (k) => {
         if (k.includes('/updates/')) {
@@ -411,6 +416,7 @@ describe('ContentFetcher', () => {
     const spyStore: ObjectStore = {
       put: (k, b, o) => backing.put(k, b, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
       get: (k) => backing.get(k),
       list: async (p, o) => {
@@ -492,6 +498,7 @@ describe('ContentFetcher', () => {
       put: (k, b, o) => backing.put(k, b, o),
       list: (p, o) => backing.list(p, o),
       head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks),
       getBucketMetadata: () => backing.getBucketMetadata(),
       get: async (k) => {
         getKeys.push(k);
