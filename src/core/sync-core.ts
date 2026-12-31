@@ -29,11 +29,15 @@ import {
   FORMAT_VERSION,
   VAULT_DOC_ID,
   base32Encode,
+  decodeEnvelope,
+  updateKey,
   vaultJsonKey,
 } from './sync/envelope';
 import { Outbox } from './sync/outbox';
 import {
   DEFAULT_POLL_INTERVAL_SECONDS,
+  DOC_BATCHES_META_KEY,
+  type DocBatchesIndex,
   META_ADOPTED_CUTOFFS_KEY,
   PollResult,
   Poller,
@@ -41,11 +45,12 @@ import {
 } from './sync/poller';
 import { META_CONDITIONAL_PUT_KEY, putCreateOnly } from './sync/store-utils';
 import { UploadResult, Uploader } from './sync/uploader';
-import { CompactionResult, Compactor, type MergedManifestMap, catchUpVault, loadMergedManifest } from './sync/compactor';
+import { CompactionResult, Compactor, type MergedManifestMap, catchUpVault, createKeyRingReadSession, emitIgnoredManifestWarning, loadMergedManifest, loadVerifiedSnapshot, verifyAndOpenBatch } from './sync/compactor';
 import {
   ContentFetcher,
   DownloadQueueState,
   FreeUpSpaceResult,
+  checkDivergence,
 } from './sync/content-fetcher';
 import { BatchVerifier } from './sync/verifier';
 import {
@@ -386,9 +391,14 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
     const ring = members.getKeyRing();
     return ring ? ring.secrets.reduce((m, s) => (s.epoch > m ? s.epoch : m), 1) : 1;
   };
+  const applyOwnerView = (ownerView: MergedManifestMap, lastOwnerSnapshotAt: number | null): void => {
+    if (verifier.isReadOnly()) return;
+    cachedOwnerView = ownerView; statusObservable.update({ lastOwnerSnapshotAt });
+  };
   const r2SyncDeps = () => (r2Mode ? {
     getKeyRing: () => members.getKeyRing(), getCurrentEpoch, getMemberState: () => members.state(),
     getAdoptedCutoffs: () => ({ ...cachedAdoptedCutoffs }), refreshKeyRing,
+    onWarning: addWarning, onOwnerViewUpdated: applyOwnerView,
   } : {});
 
   async function refreshAdoptedCutoffs(): Promise<Record<string, number>> {
@@ -407,26 +417,12 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       return members.getKeyRing();
     }
   }
-  async function updateLastOwnerSnapshotAt(state: MemberState): Promise<void> {
-    let newest: number | null = null;
-    for (const ownerId of state.owners) {
-      let startAfter: string | undefined;
-      for (;;) {
-        const page = await ports.objectStore.list(`${currentVaultId}/snapshots/manifest/${ownerId}/`, { startAfter });
-        for (const e of page.entries) if (e.lastModified > 0 && (newest === null || e.lastModified > newest)) newest = e.lastModified;
-        const lastKey = page.entries[page.entries.length - 1]?.key;
-        if (!page.truncated || !lastKey || lastKey === startAfter) break;
-        startAfter = lastKey;
-      }
-    }
-    statusObservable.update({ lastOwnerSnapshotAt: newest });
-  }
   async function refreshOwnerView(): Promise<MergedManifestMap | null> {
     const state = members.state();
     if (!r2Mode || halted || verifier.isReadOnly() || !state || !currentVaultId || !ports.platform.isOnline()) return cachedOwnerView;
     try {
-      cachedOwnerView = await loadMergedManifest({ vaultId: currentVaultId, objectStore: ports.objectStore, verifier, logger: ports.logger, getKeyRing: () => members.getKeyRing(), refreshKeyRing });
-      await updateLastOwnerSnapshotAt(state);
+      const merged = await loadMergedManifest({ vaultId: currentVaultId, objectStore: ports.objectStore, verifier, logger: ports.logger, getKeyRing: () => members.getKeyRing(), refreshKeyRing, allowedSigners: state.owners, onIgnoredManifest: (d) => emitIgnoredManifestWarning(d, members.state() ?? state, addWarning, ports.clock.now()) });
+      applyOwnerView(merged, merged.lastOwnerSnapshotAt);
     } catch (err) {
       if (isAuthDenied(err)) handleSyncHalted('auth-denied');
       else ports.logger.warn('Failed to refresh owner view', { error: errMsg(err) });
@@ -444,27 +440,69 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       else ports.logger.warn('Failed to read latest gc-log', { error: errMsg(err) });
     }
   }
-  async function runCatchUpVault(): Promise<void> {
-    if (!currentVaultId || !ports.platform.isOnline() || halted) return;
+  async function runCatchUpVault(): Promise<MergedManifestMap | null> {
+    if (!currentVaultId || !ports.platform.isOnline() || halted) return null;
     if (r2Mode) await refreshAdoptedCutoffs();
     const res = await catchUpVault({
       vaultId: currentVaultId, myDeviceId: identity.deviceId, vault, objectStore: ports.objectStore,
-      localStore: ports.localStore, verifier, logger: ports.logger, ...r2SyncDeps(),
+      localStore: ports.localStore, verifier, logger: ports.logger, clock: ports.clock, ...r2SyncDeps(),
     });
-    if (r2Mode) { cachedOwnerView = res.mergedManifest; const state = members.state(); if (state) await updateLastOwnerSnapshotAt(state); }
+    return res.mergedManifest;
   }
-  async function maybeCompactOwner(): Promise<void> {
-    if (halted || pendingJoinActive || (r2Mode && !members.state()?.owners.has(identity.deviceId))) return;
-    try { if ((await compactor.maybeCompact()).compacted && r2Mode) await refreshOwnerView(); }
-    catch (err) { ports.logger.warn('Background compaction failed', { error: errMsg(err) }); }
+  async function catchUpFetchedNotes(merged: MergedManifestMap): Promise<void> {
+    const state = members.state(), allowedSigners = state?.owners, globalCovered = computeGlobalCovered(merged);
+    const ringSession = r2Mode ? createKeyRingReadSession(() => members.getKeyRing(), refreshKeyRing) : null;
+    const docBatches = (await ports.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
+    let importedAny = false;
+    for (const docId of Array.from(fetchedDocs)) {
+      if (halted || verifier.isReadOnly()) break;
+      if (docId === VAULT_DOC_ID || vault.getRegistryEntry(docId)?.kind === 'binary') continue;
+      const docManifest = merged.get(docId), batches: Uint8Array[] = [], seen = new Set<string>();
+      let snapFailed = false;
+      for (const entry of docManifest?.entries ?? []) {
+        const snap = await loadVerifiedSnapshot({ vaultId: currentVaultId, docId, expectedHash: entry.snapshot, objectStore: ports.objectStore, verifier, logger: ports.logger, ringSession, allowedSigners });
+        if (snap === 'unsupported') return;
+        if (snap === null) { snapFailed = true; break; }
+        batches.push(snap);
+      }
+      if (snapFailed) continue;
+      for (const ref of docBatches[docId] ?? []) {
+        if (halted || verifier.isReadOnly()) break;
+        const floor = Math.max(docManifest?.covered[ref.deviceId] ?? 0, globalCovered[ref.deviceId] ?? 0), rk = `${ref.deviceId}:${ref.seq}`;
+        if (ref.deviceId === identity.deviceId || ref.seq <= floor || seen.has(rk)) continue;
+        seen.add(rk);
+        const key = updateKey(currentVaultId, ref.deviceId, ref.seq), wire = await ports.objectStore.get(key);
+        if (!wire) continue;
+        let decoded; try { decoded = decodeEnvelope(wire); } catch { continue; }
+        const vRes = await verifyAndOpenBatch({ decoded, key, vaultId: currentVaultId, deviceId: ref.deviceId, verifier, logger: ports.logger, memberState: state, adoptedCutoffs: cachedAdoptedCutoffs, ringSession });
+        if (vRes === 'unsupported') return;
+        if (vRes.status !== 'ok') continue;
+        for (const p of decoded.header.parts ?? []) if (p.docId === docId && p.length > 0) batches.push(vRes.plaintext.subarray(p.offset, p.offset + p.length));
+      }
+      if (batches.length > 0) {
+        await noteStore.importBatch(docId, batches); importedAny = true;
+        checkDivergence({ docId, doc: await noteStore.get(docId), ownerView: merged, vault, logger: ports.logger, onWarning: addWarning, now: ports.clock.now() });
+      }
+    }
+    if (importedAny) await noteStore.flush();
+  }
+  async function runSnapshotCatchUp(): Promise<void> {
+    const merged = await runCatchUpVault();
+    if (merged && !halted && !verifier.isReadOnly()) await catchUpFetchedNotes(merged);
+    await persistVaultSnapshot(); await reconcileView(true); contentFetcher.enqueueUnfetched();
+  }
+  async function maybeCompactOwner(): Promise<boolean> {
+    if (halted || pendingJoinActive || (r2Mode && !members.state()?.owners.has(identity.deviceId))) return false;
+    try { const res = await compactor.maybeCompact(); if (res.compacted && r2Mode) await refreshOwnerView(); return res.compacted; }
+    catch (err) { ports.logger.warn('Background compaction failed', { error: errMsg(err) }); return false; }
   }
   async function runPostPollMaintenance(): Promise<void> {
     if (!r2Mode || halted || pendingJoinActive || !ports.platform.isOnline()) return;
     await refreshAdoptedCutoffs();
     if (!members.state()?.owners.has(identity.deviceId)) return;
-    await maybeCompactOwner();
+    const compacted = await maybeCompactOwner();
     if (halted || !isForeground || !ports.platform.isOnline()) return;
-    if (cachedOwnerView === null) await refreshOwnerView();
+    if (!compacted || cachedOwnerView === null) await refreshOwnerView();
     if (halted || cachedOwnerView === null) return;
     try { await gc.runCleanup(); } catch (err) { ports.logger.warn('Owner cleanup failed', { error: errMsg(err) }); }
   }
@@ -634,10 +672,11 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       onClearWarning: clearWarning,
       onSyncHalted: handleSyncHalted,
       getGlobalCovered: () => (cachedOwnerView ? computeGlobalCovered(cachedOwnerView) : {}),
+      getOwnerView: () => cachedOwnerView,
       ...(r2Mode ? {
         memberService: members, quarantine, uploadHeartbeat: (o) => uploader.uploadHeartbeat(o),
         onNeedsNewEpoch: () => members.reepochIfNeeded(),
-        onSnapshotCatchUpNeeded: async () => { await runCatchUpVault(); await persistVaultSnapshot(); await reconcileView(true); },
+        onSnapshotCatchUpNeeded: runSnapshotCatchUp,
       } : {}),
     });
   }
@@ -695,6 +734,7 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
           message: n.message,
         });
       },
+      clock: ports.clock,
       random: ports.random,
       ...r2SyncDeps(),
     });
@@ -793,6 +833,10 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
   }
 
   async function runPollerPollNow(fromForeground = false): Promise<PollResult> {
+    if (r2Mode && !halted && !pendingJoinActive && ports.platform.isOnline()) {
+      await refreshKeyRing(); if (!halted) await refreshOwnerView();
+      if (halted) return { batchesImported: 0, vaultChanged: false, changedDocIds: [], discoveredDevices: [], hadError: haltedReason === 'auth-denied' };
+    }
     inExplicitPoll = true;
     let res: PollResult;
     try { res = fromForeground ? await poller.onAppForeground() : await poller.pollNow(); }
@@ -953,7 +997,6 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       if (pendingJoinActive) { if (isForeground) await runPendingJoinCheck(); return; }
       if (currentVaultId.length > 0 && !halted) {
         if (r2Mode && ports.platform.isOnline()) {
-          if (cachedOwnerView === null) await refreshOwnerView();
           await refreshLatestGcLog();
         }
         await startActiveSyncLoop();
@@ -1166,6 +1209,8 @@ export function createSyncCore(options: CreateSyncCoreOptions): SyncCore {
       if (!r2Mode || halted || pendingJoinActive || !currentVaultId || !ports.platform.isOnline()) return;
       try {
         handleMemberRefresh(await members.refreshMemberLog());
+        if (halted) return;
+        await refreshOwnerView();
         if (halted) return;
         await poller.recheckQuarantine();
         if (!halted) await poller.retryMissing();
