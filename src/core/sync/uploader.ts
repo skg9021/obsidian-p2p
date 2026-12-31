@@ -1,3 +1,4 @@
+import { KeyRing, dataKey, sealBlob, sealPayload } from '../members/crypto';
 import { VaultModel } from '../model/vault-model';
 import {
   Clock,
@@ -6,11 +7,13 @@ import {
   ObjectStore,
   ObjectStoreError,
   PlatformEnv,
+  Random,
 } from '../ports';
 import { DeviceIdentity } from './device-identity';
-import { BackupStatusObservable } from './diagnostics';
+import { BackupStatusObservable, SyncHaltedReason } from './diagnostics';
 import {
   BatchPart,
+  EnvelopeHeader,
   FORMAT_VERSION,
   MIN_READER_VERSION,
   VAULT_DOC_ID,
@@ -33,9 +36,14 @@ export { META_CONDITIONAL_PUT_KEY, isUnsupportedConditionalPutError };
 export const IDLE_UPLOAD_DELAY_MS = 10_000;
 export const MAX_UPLOAD_DELAY_MS = 60_000;
 export const META_LAST_SEQ_KEY = 'uploader:lastSeq';
+export const MAX_BRIDGE_KS_PER_BATCH = 64;
 
 const MAX_SEQ_RETRY_ATTEMPTS = 8;
 const NOTICE_RATE_LIMIT_MS = 60_000;
+
+export interface UploadHeartbeatOptions { adopts?: Record<string, number>; }
+type ActiveEncryption = { mode: 'plaintext'; epoch: number } | { mode: 'encrypted'; epoch: number; key: Uint8Array };
+type ResolvedEncryption = ActiveEncryption | { mode: 'paused' };
 
 export interface UploaderNotice {
   kind: 'upload-error';
@@ -60,6 +68,11 @@ export interface UploaderOptions {
   isReadOnly?: () => boolean;
   onBeforeOutboxRemove?: () => Promise<void>;
   onNotice?: (notice: UploaderNotice) => void;
+  random?: Random;
+  getMemberHeads?: () => string[];
+  getKeyRing?: () => KeyRing | null;
+  getCurrentEpoch?: () => number;
+  onSyncHalted?: (reason: SyncHaltedReason) => void;
 }
 
 export interface UploadResult {
@@ -99,12 +112,18 @@ export class Uploader {
   private readonly isReadOnly: () => boolean;
   private readonly onBeforeOutboxRemove?: () => Promise<void>;
   private readonly onNotice?: (notice: UploaderNotice) => void;
+  private readonly random?: Random;
+  private readonly getMemberHeads?: () => string[];
+  private readonly getKeyRing?: () => KeyRing | null;
+  private readonly getCurrentEpoch?: () => number;
+  private readonly onSyncHalted?: (reason: SyncHaltedReason) => void;
 
   private idleTimer: unknown = null;
   private maxTimer: unknown = null;
   private seqInitialized = false;
   private highWaterSeq = 0;
   private readonly conditionalPutState: { conditionalPut?: boolean } = {};
+  private uploadLock: Promise<void> = Promise.resolve();
   private inFlightFlush: Promise<UploadResult> | null = null;
   private flushRequestedWhileBusy = false;
   private readonly lastNoticeAtByKey = new Map<string, number>();
@@ -127,6 +146,11 @@ export class Uploader {
     this.isReadOnly = opts.isReadOnly ?? (() => false);
     this.onBeforeOutboxRemove = opts.onBeforeOutboxRemove;
     this.onNotice = opts.onNotice;
+    this.random = opts.random;
+    this.getMemberHeads = opts.getMemberHeads;
+    this.getKeyRing = opts.getKeyRing;
+    this.getCurrentEpoch = opts.getCurrentEpoch;
+    this.onSyncHalted = opts.onSyncHalted;
   }
 
   private clearTimers(): void {
@@ -173,6 +197,7 @@ export class Uploader {
 
   stop(): void {
     this.clearTimers();
+    this.flushRequestedWhileBusy = false;
   }
 
   /**
@@ -213,8 +238,15 @@ export class Uploader {
     return this.flushNow();
   }
 
+  private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.uploadLock;
+    let release!: () => void;
+    this.uploadLock = new Promise<void>((resolve) => { release = resolve; });
+    return prev.then(fn).finally(release);
+  }
+
   /**
-   * Immediately flushes all pending outbox entries into a signed batch.
+   * Immediately flushes all pending outbox entries into one or more signed batches.
    * Single-flight: concurrent calls coalesce cleanly.
    */
   async flushNow(): Promise<UploadResult> {
@@ -225,14 +257,13 @@ export class Uploader {
       return this.inFlightFlush;
     }
 
-    const run = this.executeFlush();
+    const run = this.runSerialized(() => this.executeFlush());
     this.inFlightFlush = run;
     try {
       const result = await run;
       if (this.flushRequestedWhileBusy) {
         this.flushRequestedWhileBusy = false;
-        const remaining = await this.outbox.count();
-        if (remaining > 0) {
+        if (result.uploaded && (await this.outbox.count()) > 0) {
           this.inFlightFlush = null;
           return this.flushNow();
         }
@@ -243,6 +274,14 @@ export class Uploader {
         this.inFlightFlush = null;
       }
     }
+  }
+
+  /**
+   * Uploads a zero-part heartbeat batch (`parts: []`, optional `adopts`) under
+   * the same single-flight lock and `highWaterSeq` as `executeFlush`.
+   */
+  async uploadHeartbeat(opts?: UploadHeartbeatOptions): Promise<void> {
+    return this.runSerialized(() => this.executeHeartbeat(opts));
   }
 
   private async listHighestOwnSeq(): Promise<number> {
@@ -287,7 +326,69 @@ export class Uploader {
     });
   }
 
-  private async uploadStagedBlobs(entries: OutboxEntry[]): Promise<number> {
+  private resolveEncryption(): ResolvedEncryption {
+    if (!this.getKeyRing) return { mode: 'plaintext', epoch: this.getCurrentEpoch?.() ?? 1 };
+    const keyRing = this.getKeyRing();
+    if (!keyRing) return { mode: 'paused' };
+    if (keyRing.vaultId !== this.vaultId) throw new Error('KeyRing vaultId does not match uploader vaultId');
+    const epoch = this.getCurrentEpoch
+      ? this.getCurrentEpoch()
+      : keyRing.secrets.reduce((max, s) => (s.epoch > max ? s.epoch : max), 0);
+    const secret = keyRing.secrets.find((s) => s.epoch === epoch)?.secret;
+    if (!secret) {
+      this.logger.warn('Skipping upload: key ring lacks secret for current epoch', { epoch });
+      return { mode: 'paused' };
+    }
+    return { mode: 'encrypted', epoch, key: dataKey(this.vaultId, epoch, secret) };
+  }
+
+  private encodeBatchEnvelope(
+    seq: number,
+    parts: BatchPart[],
+    plaintext: Uint8Array,
+    encryption: ActiveEncryption,
+    extra?: { bridgeKs?: number[]; adopts?: Record<string, number> },
+  ): Uint8Array {
+    const heads = this.getMemberHeads?.();
+    const header: EnvelopeHeader = {
+      kind: 'batch', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION,
+      pluginVersion: this.pluginVersion, loroVersion: this.loroVersion,
+      encryption: 'data-key', epoch: encryption.epoch, vaultId: this.vaultId,
+      deviceId: this.identity.deviceId, publicKey: this.identity.publicKey,
+      seq, createdAt: this.clock.now(), parts,
+      ...(heads && heads.length > 0 ? { memberHeads: [...heads] } : {}),
+      ...(extra?.bridgeKs && extra.bridgeKs.length > 0 ? { bridgeKs: extra.bridgeKs } : {}),
+      ...(extra?.adopts && Object.keys(extra.adopts).length > 0 ? { adopts: { ...extra.adopts } } : {}),
+    };
+    const payload = encryption.mode === 'encrypted'
+      ? (raw: Uint8Array) => sealPayload(encryption.key, plaintext, raw, this.random)
+      : plaintext;
+    return encodeEnvelope(header, payload, (bytes) => this.identity.sign(bytes));
+  }
+
+  private splitByBridgeKLimit(entries: OutboxEntry[]): OutboxEntry[][] {
+    const chunks: OutboxEntry[][] = [];
+    let chunk: OutboxEntry[] = [];
+    let seenKs = new Set<number>();
+    for (const entry of entries) {
+      const k = entry.bytes.length > 0 ? entry.bridgeK : undefined;
+      if (k !== undefined && !seenKs.has(k) && seenKs.size >= MAX_BRIDGE_KS_PER_BATCH) {
+        chunks.push(chunk);
+        chunk = [entry];
+        seenKs = new Set([k]);
+      } else {
+        chunk.push(entry);
+        if (k !== undefined) seenKs.add(k);
+      }
+    }
+    if (chunk.length > 0) chunks.push(chunk);
+    return chunks;
+  }
+
+  private async uploadStagedBlobs(
+    entries: OutboxEntry[],
+    encryption: ActiveEncryption,
+  ): Promise<number> {
     const uniqueBlobs = new Map<string, Uint8Array>();
     for (const entry of entries) {
       if (entry.blobHash && entry.blobBytes && !uniqueBlobs.has(entry.blobHash)) {
@@ -302,7 +403,11 @@ export class Uploader {
       if (exists) {
         continue;
       }
-      const res = await this.putCreateOnly(key, bytes);
+      const wireBytes =
+        encryption.mode === 'encrypted'
+          ? sealBlob(encryption.key, encryption.epoch, bytes, key, this.random)
+          : bytes;
+      const res = await this.putCreateOnly(key, wireBytes);
       if (res === 'created') {
         uploadedCount += 1;
       }
@@ -313,6 +418,7 @@ export class Uploader {
   private packBatch(
     entries: OutboxEntry[],
     seq: number,
+    encryption: ActiveEncryption,
   ): { wire: Uint8Array; parts: BatchPart[] } {
     const sorted = [...entries].sort((a, b) => {
       const docCmp = compareLex(a.docId, b.docId);
@@ -321,6 +427,7 @@ export class Uploader {
     });
 
     const parts: BatchPart[] = [];
+    const bridgeKSet = new Set<number>();
     let totalBytes = 0;
     for (const entry of sorted) {
       if (entry.bytes.length === 0) {
@@ -331,6 +438,9 @@ export class Uploader {
         offset: totalBytes,
         length: entry.bytes.length,
       });
+      if (entry.bridgeK !== undefined) {
+        bridgeKSet.add(entry.bridgeK);
+      }
       totalBytes += entry.bytes.length;
     }
 
@@ -344,27 +454,42 @@ export class Uploader {
       offset += entry.bytes.length;
     }
 
-    const wire = encodeEnvelope(
-      {
-        kind: 'batch',
-        formatVersion: FORMAT_VERSION,
-        minReaderVersion: MIN_READER_VERSION,
-        pluginVersion: this.pluginVersion,
-        loroVersion: this.loroVersion,
-        encryption: 'data-key',
-        epoch: 1,
-        vaultId: this.vaultId,
-        deviceId: this.identity.deviceId,
-        publicKey: this.identity.publicKey,
-        seq,
-        createdAt: this.clock.now(),
-        parts,
-      },
-      payload,
-      (bytes) => this.identity.sign(bytes),
-    );
+    const bridgeKs =
+      bridgeKSet.size > 0 ? Array.from(bridgeKSet).sort((a, b) => a - b) : undefined;
+    const wire = this.encodeBatchEnvelope(seq, parts, payload, encryption, { bridgeKs });
 
     return { wire, parts };
+  }
+
+  private async uploadBatchWithRetry(buildWire: (seq: number) => Uint8Array): Promise<number> {
+    let seq = this.highWaterSeq + 1;
+    for (let attempt = 0; attempt < MAX_SEQ_RETRY_ATTEMPTS; attempt++) {
+      const key = updateKey(this.vaultId, this.identity.deviceId, seq);
+      if ((await this.putCreateOnly(key, buildWire(seq))) === 'created') {
+        this.highWaterSeq = seq;
+        await this.localStore.put('meta', META_LAST_SEQ_KEY, seq);
+        return seq;
+      }
+      this.logger.warn('Batch key already exists; relisting own prefix to advance seq', { seq });
+      this.highWaterSeq = Math.max(seq, await this.listHighestOwnSeq());
+      seq = this.highWaterSeq + 1;
+    }
+    throw new ObjectStoreError('put', 412, `Exhausted ${MAX_SEQ_RETRY_ATTEMPTS} retries advancing upload sequence number`);
+  }
+
+  private async executeHeartbeat(opts?: UploadHeartbeatOptions): Promise<void> {
+    if (this.isReadOnly() || !this.platform.isOnline()) return;
+    try {
+      const encryption = this.resolveEncryption();
+      if (encryption.mode === 'paused') return;
+      await this.ensureSeqInitialized();
+      const uploadedSeq = await this.uploadBatchWithRetry((seq) =>
+        this.encodeBatchEnvelope(seq, [], new Uint8Array(0), encryption, { adopts: opts?.adopts }),
+      );
+      this.logger.debug('Uploaded heartbeat batch', { seq: uploadedSeq });
+    } catch (err) {
+      await this.handleUploadError(err);
+    }
   }
 
   private async executeFlush(): Promise<UploadResult> {
@@ -386,7 +511,18 @@ export class Uploader {
       return { uploaded: false, entryCount: 0, blobCount: 0 };
     }
 
+    let anyUploaded = false;
+    let lastUploadedSeq: number | undefined;
+    let totalEntryCount = 0;
+    let totalBlobCount = 0;
+
     try {
+      const encryption = this.resolveEncryption();
+      if (encryption.mode === 'paused') {
+        await this.refreshPendingStatus();
+        return { uploaded: false, entryCount: 0, blobCount: 0 };
+      }
+
       await this.ensureSeqInitialized();
 
       // Right before packing a batch: increment vault.lastEdit once per
@@ -409,63 +545,32 @@ export class Uploader {
         return { uploaded: false, entryCount: 0, blobCount: 0 };
       }
 
-      const blobCount = await this.uploadStagedBlobs(entries);
+      for (const chunk of this.splitByBridgeKLimit(entries)) {
+        const chunkBlobCount = await this.uploadStagedBlobs(chunk, encryption);
+        totalBlobCount += chunkBlobCount;
 
-      const nonEmptyCrdtEntries = entries.filter((e) => e.bytes.length > 0);
-      if (nonEmptyCrdtEntries.length === 0) {
-        await this.outbox.remove(entries.map((e) => e.id));
-        const [pending, oldestPendingAt] = await Promise.all([
-          this.outbox.count(),
-          this.outbox.oldestAt(),
-        ]);
-        this.status.update({
-          lastConfirmedUploadAt: this.clock.now(),
-          pending,
-          oldestPendingAt,
-          lastError: null,
-        });
-        return { uploaded: true, entryCount: entries.length, blobCount };
-      }
-
-      let seq = this.highWaterSeq + 1;
-      let uploadedSeq: number | undefined;
-
-      for (let attempt = 0; attempt < MAX_SEQ_RETRY_ATTEMPTS; attempt++) {
-        const key = updateKey(this.vaultId, this.identity.deviceId, seq);
-        const { wire } = this.packBatch(entries, seq);
-        const result = await this.putCreateOnly(key, wire);
-
-        if (result === 'created') {
-          uploadedSeq = seq;
-          break;
+        if (chunk.every((e) => e.bytes.length === 0)) {
+          await this.outbox.remove(chunk.map((e) => e.id));
+          totalEntryCount += chunk.length;
+          anyUploaded = true;
+          continue;
         }
 
-        // 412 / 'exists': relist own prefix and retry with next seq
-        this.logger.warn('Batch key already exists; relisting own prefix to advance seq', {
-          seq,
-        });
-        const listedHigh = await this.listHighestOwnSeq();
-        this.highWaterSeq = Math.max(seq, listedHigh);
-        seq = this.highWaterSeq + 1;
-      }
-
-      if (uploadedSeq === undefined) {
-        throw new ObjectStoreError(
-          'put',
-          412,
-          `Exhausted ${MAX_SEQ_RETRY_ATTEMPTS} retries advancing upload sequence number`,
+        const uploadedSeq = await this.uploadBatchWithRetry(
+          (seq) => this.packBatch(chunk, seq, encryption).wire,
         );
+        await this.onBeforeOutboxRemove?.();
+        await this.outbox.remove(chunk.map((e) => e.id));
+
+        lastUploadedSeq = uploadedSeq;
+        totalEntryCount += chunk.length;
+        anyUploaded = true;
+        this.logger.debug('Uploaded batch', {
+          seq: uploadedSeq,
+          entryCount: chunk.length,
+          blobCount: chunkBlobCount,
+        });
       }
-
-      this.highWaterSeq = uploadedSeq;
-      await this.localStore.put('meta', META_LAST_SEQ_KEY, uploadedSeq);
-
-      // Flush local model state before removing outbox entries so a crash
-      // immediately after upload never loses ops between outbox and LocalStore.
-      await this.onBeforeOutboxRemove?.();
-
-      // Remove outbox entries ONLY after confirmed PUT (G5 / §9)
-      await this.outbox.remove(entries.map((e) => e.id));
 
       const [pending, oldestPendingAt] = await Promise.all([
         this.outbox.count(),
@@ -478,47 +583,35 @@ export class Uploader {
         lastError: null,
       });
 
-      this.logger.debug('Uploaded batch', {
-        seq: uploadedSeq,
-        entryCount: entries.length,
-        blobCount,
-      });
-
       return {
-        uploaded: true,
-        seq: uploadedSeq,
-        entryCount: entries.length,
-        blobCount,
+        uploaded: anyUploaded,
+        ...(lastUploadedSeq !== undefined ? { seq: lastUploadedSeq } : {}),
+        entryCount: totalEntryCount,
+        blobCount: totalBlobCount,
       };
     } catch (err) {
-      const statusSuffix =
-        err instanceof ObjectStoreError && err.status !== undefined
-          ? ` (HTTP ${err.status})`
-          : '';
-      const message = err instanceof Error ? err.message : String(err);
-      const errorText = `Upload failed${statusSuffix}: ${message}`;
+      await this.handleUploadError(err);
+      return {
+        uploaded: anyUploaded,
+        ...(lastUploadedSeq !== undefined ? { seq: lastUploadedSeq } : {}),
+        entryCount: totalEntryCount,
+        blobCount: totalBlobCount,
+      };
+    }
+  }
 
-      this.logger.error('Upload failed', {
-        op: err instanceof ObjectStoreError ? err.op : 'put',
-        status: err instanceof ObjectStoreError ? err.status : undefined,
-        error: message,
-      });
-
-      const [pending, oldestPendingAt] = await Promise.all([
-        this.outbox.count(),
-        this.outbox.oldestAt(),
-      ]);
-      this.status.update({
-        pending,
-        oldestPendingAt,
-        lastError: errorText,
-      });
-      this.emitRateLimitedError(
-        `upload:${err instanceof ObjectStoreError ? err.status ?? err.op : 'error'}`,
-        errorText,
-      );
-
-      return { uploaded: false, entryCount: 0, blobCount: 0 };
+  private async handleUploadError(err: unknown): Promise<void> {
+    const isAuthDenied = err instanceof ObjectStoreError && err.status === 403;
+    if (isAuthDenied) this.onSyncHalted?.('auth-denied');
+    const status = err instanceof ObjectStoreError ? err.status : undefined;
+    const op = err instanceof ObjectStoreError ? err.op : 'put';
+    const message = err instanceof Error ? err.message : String(err);
+    const errorText = `Upload failed${status !== undefined ? ` (HTTP ${status})` : ''}: ${message}`;
+    this.logger.error('Upload failed', { op, status, error: message });
+    const [pending, oldestPendingAt] = await Promise.all([this.outbox.count(), this.outbox.oldestAt()]);
+    this.status.update({ pending, oldestPendingAt, lastError: errorText });
+    if (!isAuthDenied || !this.onSyncHalted) {
+      this.emitRateLimitedError(`upload:${status ?? op}`, errorText);
     }
   }
 }
