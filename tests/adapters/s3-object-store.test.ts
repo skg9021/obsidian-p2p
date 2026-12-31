@@ -3,6 +3,8 @@ import { App } from 'obsidian';
 import { LocalSecureStore } from '../../src/adapters/obsidian/local-secure-store';
 import { S3ObjectStore } from '../../src/adapters/storage/s3-object-store';
 import { ObjectStoreError } from '../../src/core/ports';
+import { computeBucketWarnings, createSyncCore } from '../../src/core/sync-core';
+import { InMemoryLocalStore } from '../../src/core/testing/in-memory-local-store';
 import type { ObsidianHttpHandler } from '../../src/utils/obsidian-http-handler';
 
 interface CapturedHttpRequest {
@@ -211,7 +213,7 @@ describe('S3ObjectStore', () => {
       '  <Name>my-bucket</Name>',
       '  <Prefix>vault1/updates/</Prefix>',
       '  <IsTruncated>true</IsTruncated>',
-      '  <Contents><Key>vault1/updates/dev1/000000000002</Key></Contents>',
+      '  <Contents><Key>vault1/updates/dev1/000000000002</Key><Size>1234</Size><LastModified>2026-01-02T03:04:05.000Z</LastModified></Contents>',
       '  <Contents><Key>vault1/updates/dev1/000000000003</Key></Contents>',
       '  <CommonPrefixes><Prefix>vault1/updates/dev2/</Prefix></CommonPrefixes>',
       '</ListBucketResult>',
@@ -229,7 +231,11 @@ describe('S3ObjectStore', () => {
 
     expect(result).toEqual({
       entries: [
-        { key: 'vault1/updates/dev1/000000000002', size: 0, lastModified: 0 },
+        {
+          key: 'vault1/updates/dev1/000000000002',
+          size: 1234,
+          lastModified: Date.parse('2026-01-02T03:04:05.000Z'),
+        },
         { key: 'vault1/updates/dev1/000000000003', size: 0, lastModified: 0 },
       ],
       prefixes: ['vault1/updates/dev2/'],
@@ -463,29 +469,221 @@ describe('S3ObjectStore', () => {
       });
       store.destroy();
     });
+
+    const mockEnabledVersioningAndLifecycle = (lifecycleXml: string) => {
+      const { handler, handle } = createMockHandler();
+      handle.mockImplementation(async (req: CapturedHttpRequest) => {
+        const xml =
+          req.query && 'versioning' in req.query
+            ? '<?xml version="1.0" encoding="UTF-8"?><VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>'
+            : lifecycleXml;
+        return makeHttpResponse(200, xml, { 'content-type': 'application/xml' });
+      });
+      return createStore(handler);
+    };
+
+    it('reports lifecycle none when only disabled or non-matching prefix rules exist', async () => {
+      const disabledStore = mockEnabledVersioningAndLifecycle(
+        '<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration><Rule><ID>d1</ID><Status>Disabled</Status><Filter/><NoncurrentVersionExpiration><NoncurrentDays>14</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>',
+      );
+      expect(await disabledStore.getBucketMetadata('vault1/')).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'none',
+        hiddenVersionDays: null,
+      });
+      disabledStore.destroy();
+
+      const otherPrefixStore = mockEnabledVersioningAndLifecycle(
+        '<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration><Rule><ID>o1</ID><Status>Enabled</Status><Filter><Prefix>other/</Prefix></Filter><NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration></Rule></LifecycleConfiguration>',
+      );
+      expect(await otherPrefixStore.getBucketMetadata('vault1/')).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'none',
+        hiddenVersionDays: null,
+      });
+      expect(await otherPrefixStore.getBucketMetadata()).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'none',
+        hiddenVersionDays: null,
+      });
+      otherPrefixStore.destroy();
+    });
+
+    it('filters enabled lifecycle rules by prefix and computes minimum hiddenVersionDays', async () => {
+      const store = mockEnabledVersioningAndLifecycle(
+        [
+          '<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration>',
+          '<Rule><ID>disabled-short</ID><Status>Disabled</Status><Filter/><NoncurrentVersionExpiration><NoncurrentDays>7</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '<Rule><ID>other-vault</ID><Status>Enabled</Status><Filter><Prefix>other/</Prefix></Filter><NoncurrentVersionExpiration><NoncurrentDays>10</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '<Rule><ID>sub-prefix</ID><Status>Enabled</Status><Filter><Prefix>vault1/updates/</Prefix></Filter><NoncurrentVersionExpiration><NoncurrentDays>5</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '<Rule><ID>bucket-wide</ID><Status>Enabled</Status><Filter/><NoncurrentVersionExpiration><NoncurrentDays>60</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '<Rule><ID>vault-scoped</ID><Status>Enabled</Status><Filter><And><Prefix>vault1/</Prefix></And></Filter><NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '<Rule><ID>legacy-prefix</ID><Status>Enabled</Status><Prefix>vault</Prefix><NoncurrentVersionExpiration><NoncurrentDays>45</NoncurrentDays></NoncurrentVersionExpiration></Rule>',
+          '</LifecycleConfiguration>',
+        ].join(''),
+      );
+
+      expect(await store.getBucketMetadata('vault1/')).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'configured',
+        hiddenVersionDays: 30,
+      });
+      expect(await store.getBucketMetadata('other/')).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'configured',
+        hiddenVersionDays: 10,
+      });
+      expect(await store.getBucketMetadata()).toEqual({
+        versioning: 'enabled',
+        lifecycle: 'configured',
+        hiddenVersionDays: 60,
+      });
+      store.destroy();
+    });
+  });
+
+  describe('delete', () => {
+    it('chunks DeleteObjects by 1,000 keys and skips HTTP on empty input', async () => {
+      const { handler, handle, getRequests } = createMockHandler();
+      const chunkCounts: number[] = [];
+      handle.mockImplementation(async (req: CapturedHttpRequest) => {
+        const body = typeof req.body === 'string' ? req.body : '';
+        const keys = Array.from(body.matchAll(/<Key>([^<]+)<\/Key>/g), (m) => m[1]);
+        chunkCounts.push(keys.length);
+        const xml =
+          '<?xml version="1.0" encoding="UTF-8"?><DeleteResult>' +
+          keys.map((k) => `<Deleted><Key>${k}</Key></Deleted>`).join('') +
+          '</DeleteResult>';
+        return makeHttpResponse(200, xml, { 'content-type': 'application/xml' });
+      });
+      const store = createStore(handler);
+
+      expect(await store.delete([])).toEqual({ deleted: [], failed: [] });
+      expect(getRequests()).toHaveLength(0);
+
+      const allKeys = Array.from({ length: 2050 }, (_, i) => `v1/updates/d1/${i}`);
+      const res = await store.delete(allKeys);
+      expect(chunkCounts).toEqual([1000, 1000, 50]);
+      expect(getRequests().every((r) => r.method === 'POST' && r.query && 'delete' in r.query)).toBe(
+        true,
+      );
+      expect(res.deleted).toHaveLength(2050);
+      expect(res.failed).toEqual([]);
+      store.destroy();
+    });
+
+    it('maps partial XML errors and chunk-level HTTP/network errors into failed', async () => {
+      const { handler, handle } = createMockHandler();
+      handle.mockResolvedValueOnce(
+        makeHttpResponse(
+          200,
+          '<?xml version="1.0" encoding="UTF-8"?><DeleteResult><Deleted><Key>k-ok</Key></Deleted><Error><Key>k-denied</Key><Code>AccessDenied</Code></Error><Error><Key>k-err</Key><Code>InternalError</Code></Error><Error><Key>k-misc</Key><Code>CustomCode</Code></Error></DeleteResult>',
+          { 'content-type': 'application/xml' },
+        ),
+      );
+      const store = createStore(handler);
+      expect(await store.delete(['k-ok', 'k-denied', 'k-err', 'k-misc'])).toEqual({
+        deleted: ['k-ok'],
+        failed: [
+          { key: 'k-denied', status: 403 },
+          { key: 'k-err', status: 500 },
+          { key: 'k-misc' },
+        ],
+      });
+
+      handle.mockResolvedValueOnce(
+        makeHttpResponse(
+          403,
+          '<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code></Error>',
+          { 'content-type': 'application/xml' },
+        ),
+      );
+      expect(await store.delete(['a', 'b'])).toEqual({
+        deleted: [],
+        failed: [
+          { key: 'a', status: 403 },
+          { key: 'b', status: 403 },
+        ],
+      });
+
+      handle.mockRejectedValueOnce(new Error('offline'));
+      expect(await store.delete(['c'])).toEqual({ deleted: [], failed: [{ key: 'c' }] });
+      store.destroy();
+    });
   });
 });
 
 describe('LocalSecureStore', () => {
-  it('stores and retrieves keys via app.loadLocalStorage/saveLocalStorage scoped by p2p-device-key-<vaultId>', () => {
+  it('scopes keys under p2p-<key>-<vaultId>, isolates vaults, and supports delete', () => {
     const app = new App();
     const saveSpy = jest.spyOn(app, 'saveLocalStorage');
     const loadSpy = jest.spyOn(app, 'loadLocalStorage');
 
-    const store = new LocalSecureStore(app);
-    expect(store.get('vault-abc')).toBeNull();
+    const store = new LocalSecureStore(app, 'vault-abc');
+    expect(store.get('device-key')).toBeNull();
     expect(loadSpy).toHaveBeenCalledWith('p2p-device-key-vault-abc');
 
-    store.set('vault-abc', 'secret-ed25519-key');
+    store.set('device-key', 'secret-ed25519-key');
+    store.set('bucket-credential', '{"accessKeyId":"a"}');
     expect(saveSpy).toHaveBeenCalledWith('p2p-device-key-vault-abc', 'secret-ed25519-key');
-    expect(store.get('vault-abc')).toBe('secret-ed25519-key');
+    expect(saveSpy).toHaveBeenCalledWith('p2p-bucket-credential-vault-abc', '{"accessKeyId":"a"}');
+    expect(store.get('device-key')).toBe('secret-ed25519-key');
+    expect(new LocalSecureStore(app, 'vault-xyz').get('device-key')).toBeNull();
 
-    // Already-prefixed key is not double-prefixed
-    expect(store.get('p2p-device-key-vault-abc')).toBe('secret-ed25519-key');
+    store.delete('device-key');
+    expect(saveSpy).toHaveBeenCalledWith('p2p-device-key-vault-abc', null);
+    expect(store.get('device-key')).toBeNull();
+  });
+});
 
-    // Constructor-scoped vaultId also resolves to p2p-device-key-<vaultId>
-    const scopedStore = new LocalSecureStore(app, 'vault-abc');
-    expect(scopedStore.get('vault-abc')).toBe('secret-ed25519-key');
-    expect(scopedStore.get('')).toBe('secret-ed25519-key');
+describe('checkBucket warnings', () => {
+  it('computes warnings for versioning and hiddenVersionDays and passes <vaultId>/', async () => {
+    expect(
+      computeBucketWarnings({ versioning: 'enabled', lifecycle: 'configured', hiddenVersionDays: 30 }),
+    ).toEqual([]);
+    expect(
+      computeBucketWarnings({ versioning: 'enabled', lifecycle: 'configured', hiddenVersionDays: 14 }),
+    ).toHaveLength(1);
+    expect(
+      computeBucketWarnings({ versioning: 'enabled', lifecycle: 'none', hiddenVersionDays: null }),
+    ).toEqual([expect.stringContaining('deleted files will never free space')]);
+    expect(
+      computeBucketWarnings({ versioning: 'disabled', lifecycle: 'configured', hiddenVersionDays: 60 }),
+    ).toEqual([expect.stringContaining('overwritten or hidden files cannot be restored')]);
+
+    const getBucketMetadata = jest.fn(async () => ({
+      versioning: 'disabled' as const,
+      lifecycle: 'none' as const,
+      hiddenVersionDays: null,
+    }));
+    const noop = async () => undefined;
+    const core = createSyncCore({
+      vaultId: 'vault1',
+      ports: {
+        objectStore: {
+          put: async () => 'created',
+          get: async () => null,
+          list: async () => ({ entries: [], prefixes: [], truncated: false }),
+          head: async () => false,
+          delete: async () => ({ deleted: [], failed: [] }),
+          getBucketMetadata,
+        },
+        localStore: new InMemoryLocalStore(),
+        disk: { read: async () => null, write: noop, remove: noop, rename: noop, mkdir: noop, stat: async () => null, list: async () => [] },
+        secureStore: { get: () => null, set: () => {}, delete: () => {} },
+        platform: { isOnline: () => true, isWifiOrDesktop: () => true },
+        editor: { ignoreNext: () => {}, isEditorOpen: () => false },
+        clock: { now: () => 0, setTimeout: () => 0, clearTimeout: () => {} },
+        random: { bytes: (n) => new Uint8Array(n).fill(1) },
+        logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      },
+    });
+    const res = await core.checkBucket();
+    expect(getBucketMetadata).toHaveBeenCalledWith('vault1/');
+    expect(res.ok).toBe(true);
+    expect(res.warnings).toEqual([
+      expect.stringContaining('overwritten or hidden files cannot be restored'),
+      expect.stringContaining('deleted files will never free space'),
+    ]);
   });
 });

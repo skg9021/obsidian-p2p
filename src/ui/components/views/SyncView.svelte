@@ -8,6 +8,7 @@
 
   let busy = false;
   let compacting = false;
+  let bucketWarnings: string[] = [];
 
   async function handleSyncNow() {
     const core = plugin.getSyncCore();
@@ -64,12 +65,21 @@
     busy = true;
     try {
       const res = await core.checkBucket();
+      bucketWarnings = res.warnings;
+      const warningSuffix =
+        res.warnings.length > 0 ? `\nWarnings:\n- ${res.warnings.join("\n- ")}` : "";
+      const lifecycleText =
+        res.metadata.hiddenVersionDays !== null
+          ? `${res.metadata.lifecycle} (${res.metadata.hiddenVersionDays}d)`
+          : res.metadata.lifecycle;
+      const noticeTimeout = res.warnings.length > 0 ? 10000 : undefined;
       if (res.ok) {
         new Notice(
-          `Bucket OK (vault.json: ${res.vaultJson}, versioning: ${res.metadata.versioning})`,
+          `Bucket OK (vault.json: ${res.vaultJson}, versioning: ${res.metadata.versioning}, lifecycle: ${lifecycleText})${warningSuffix}`,
+          noticeTimeout,
         );
       } else {
-        new Notice(`Bucket check failed: ${res.errors.join("; ")}`);
+        new Notice(`Bucket check failed: ${res.errors.join("; ")}${warningSuffix}`, noticeTimeout);
       }
     } finally {
       busy = false;
@@ -92,6 +102,17 @@
       Check bucket
     </button>
   </div>
+
+  {#if bucketWarnings.length > 0}
+    <div class="p2p-bucket-warnings">
+      <strong>Bucket warnings</strong>
+      <ul>
+        {#each bucketWarnings as warning}
+          <li>{warning}</li>
+        {/each}
+      </ul>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -106,5 +127,18 @@
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
+  }
+
+  .p2p-bucket-warnings {
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: var(--font-ui-small);
+    background-color: var(--background-modifier-error-hover, rgba(255, 180, 0, 0.15));
+    color: var(--text-warning, var(--text-normal));
+  }
+
+  .p2p-bucket-warnings ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
   }
 </style>
