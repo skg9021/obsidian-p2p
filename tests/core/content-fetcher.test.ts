@@ -1,5 +1,7 @@
 import { LoroDoc } from 'loro-crdt';
 import { sha256 } from '@noble/hashes/sha256';
+import { KeyRing, dataKey, sealBlob, sealPayload } from '../../src/core/members/crypto';
+import type { MemberState } from '../../src/core/members/log';
 import { NoteStore } from '../../src/core/model/note-store';
 import { VaultModel } from '../../src/core/model/vault-model';
 import {
@@ -27,6 +29,7 @@ import {
   FORMAT_VERSION,
   MIN_READER_VERSION,
   VAULT_DOC_ID,
+  blobKey,
   encodeEnvelope,
   manifestKey,
   snapshotKey,
@@ -689,6 +692,99 @@ describe('ContentFetcher', () => {
       0,
     );
 
+    await noteStore.close();
+  });
+
+  it('decrypts encrypted snapshots and R2-verified tail batches with once-per-fetch key-ring refresh and rejects undecryptable snapshots', async () => {
+    const vaultId = 'fetchvault000007', clock = makeClock(), backing = new InMemoryObjectStore({ now: () => clock.now() }), listPrefixes: string[] = [];
+    const spyStore: ObjectStore = {
+      put: (k, b, o) => backing.put(k, b, o), get: (k) => backing.get(k), head: (k) => backing.head(k),
+      delete: (ks) => backing.delete(ks), getBucketMetadata: () => backing.getBucketMetadata(),
+      list: (p, o) => { listPrefixes.push(p); return backing.list(p, o); },
+    };
+    const remoteId = loadOrCreate(makeSecureStore(), makeRandom(71)), localId = loadOrCreate(makeSecureStore(), makeRandom(72)), rogueId = loadOrCreate(makeSecureStore(), makeRandom(73));
+    const sec1 = new Uint8Array(32).fill(0x41), sec2 = new Uint8Array(32).fill(0x42), key2 = dataKey(vaultId, 2, sec2);
+    const ring1: KeyRing = { vaultId, secrets: [{ epoch: 1, secret: sec1 }] }, ring12: KeyRing = { vaultId, secrets: [{ epoch: 1, secret: sec1 }, { epoch: 2, secret: sec2 }] };
+    const memberState: MemberState = {
+      genesisHash: 'g0', persons: new Map([['p1', { personId: 'p1', displayName: 'Alice', role: 'owner' }]]),
+      knownDevices: new Map([[remoteId, 'R'], [localId, 'L']].map(([d, n]) => { const id = d as ReturnType<typeof loadOrCreate>; return [id.deviceId, { deviceId: id.deviceId, publicKey: id.publicKey, deviceName: n as string, personId: 'p1' }]; })),
+      activeDevices: new Set([remoteId.deviceId, localId.deviceId]), owners: new Set([remoteId.deviceId]), removed: {},
+      epoch: { n: 2, recipients: [remoteId.deviceId, localId.deviceId], entryHash: 'e2' },
+    };
+
+    const doc = new LoroDoc(); doc.setPeerId(remoteId.mainPeer); doc.getText('text').insert(0, 'Encrypted Base'); doc.commit();
+    const snapBytes = doc.export({ mode: 'snapshot' }), snapHash = sha256Hex(snapBytes), vv = versionVectorToRecord(doc.version()), beforeTail = doc.version();
+    doc.getText('text').insert(14, ' + Tail'); doc.commit();
+    const tailBytes = doc.export({ mode: 'update', from: beforeTail });
+    const spoofDoc = new LoroDoc(); spoofDoc.setPeerId(rogueId.mainPeer); spoofDoc.getText('text').insert(0, 'SPOOF'); spoofDoc.commit();
+
+    await backing.put(snapshotKey(vaultId, 'doc-enc', snapHash), encodeSnapshotEnvelope({ vaultId, identity: remoteId, snapshotBytes: snapBytes, createdAt: 100, keyRing: ring12, epoch: 2, random: makeRandom(74) }));
+    await backing.put(manifestKey(vaultId, remoteId.deviceId, 1), encodeManifestEnvelope({
+      vaultId, identity: remoteId, manifestNum: 1, createdAt: 100, keyRing: ring1, epoch: 1, random: makeRandom(75),
+      manifest: { docs: { [VAULT_DOC_ID]: { snapshot: 'v', vv: {}, covered: { [remoteId.deviceId]: 1 } }, 'doc-enc': { snapshot: snapHash, vv, covered: { [remoteId.deviceId]: 1 } } } },
+    }));
+    const mkEncBatch = (seq: number, bytes: Uint8Array, seed: number) => encodeEnvelope(
+      {
+        kind: 'batch', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION, pluginVersion: '0.2.0', loroVersion: '1.21.1',
+        encryption: 'data-key', epoch: 2, vaultId, deviceId: remoteId.deviceId, publicKey: remoteId.publicKey, seq, createdAt: 100 + seq,
+        parts: [{ docId: 'doc-enc', offset: 0, length: bytes.length }],
+      },
+      (raw) => sealPayload(key2, bytes, raw, makeRandom(seed)), (b) => remoteId.sign(b),
+    );
+    await backing.put(updateKey(vaultId, remoteId.deviceId, 2), mkEncBatch(2, tailBytes, 76));
+    await backing.put(updateKey(vaultId, remoteId.deviceId, 3), mkEncBatch(3, spoofDoc.export({ mode: 'update' }), 77));
+    expect(() => backing.plaintextScan(['Encrypted Base', '+ Tail'])).not.toThrow();
+
+    const localStore = new InMemoryLocalStore(), vault = new VaultModel(localId.mainPeer), outbox = new Outbox(localStore, clock);
+    await localStore.put('meta', 'contiguousAcceptedSeq', { [remoteId.deviceId]: 3 });
+    await localStore.put<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY, { 'doc-enc': [{ deviceId: remoteId.deviceId, seq: 2 }, { deviceId: remoteId.deviceId, seq: 3 }] });
+    vault.createFile('Secret.md', 'md', 'doc-enc');
+    const noteStore = new NoteStore({ localStore, mainPeer: localId.mainPeer, clock }), fetched = new Set<string>(), fetched2 = new Set<string>();
+    let refreshCalls = 0;
+    const common = { vaultId, vault, noteStore, outbox, localStore, platform: { isOnline: () => true, isWifiOrDesktop: () => true }, logger: makeLogger(), verifier: new BatchVerifier({ logger: makeLogger(), clock, status: new BackupStatusObservable() }), onViewInvalidated: async () => undefined };
+
+    const fetcher = new ContentFetcher({
+      ...common, objectStore: spyStore, getFetchedDocs: () => fetched, markFetched: (id) => fetched.add(id), unmarkFetched: (id) => fetched.delete(id),
+      getKeyRing: () => ring1, refreshKeyRing: async () => { refreshCalls += 1; return ring12; }, getMemberState: () => memberState, getAdoptedCutoffs: () => ({}),
+    });
+    expect([await fetcher.fetch('doc-enc'), refreshCalls]).toEqual([true, 1]);
+    expect(listPrefixes).not.toContain(`${vaultId}/updates/`);
+    expect((await noteStore.get('doc-enc')).getText('text').toString()).toBe('Encrypted Base + Tail');
+
+    const fetcher2 = new ContentFetcher({
+      ...common, objectStore: backing, getFetchedDocs: () => fetched2, markFetched: (id) => fetched2.add(id), unmarkFetched: (id) => fetched2.delete(id),
+      getKeyRing: () => ring1, refreshKeyRing: async () => ring1,
+    });
+    expect([await fetcher2.fetch('doc-enc'), fetched2.has('doc-enc')]).toEqual([false, false]);
+    await noteStore.close();
+  });
+
+  it('decrypts blobs via openBlob with no-key refresh retry and rejects hash-mismatch and bad-auth', async () => {
+    const vaultId = 'fetchvault000008', clock = makeClock(), backing = new InMemoryObjectStore({ now: () => clock.now() }), localStore = new InMemoryLocalStore();
+    const vault = new VaultModel(1n), noteStore = new NoteStore({ localStore, mainPeer: 1n, clock }), outbox = new Outbox(localStore, clock);
+    const warns: Array<Record<string, unknown>> = [], logger: Logger = { debug: () => undefined, info: () => undefined, error: () => undefined, warn: (_m, meta) => { if (meta) warns.push(meta); } };
+    const sec1 = new Uint8Array(32).fill(0x51), sec2 = new Uint8Array(32).fill(0x52), sec3 = new Uint8Array(32).fill(0x53);
+    const ring1: KeyRing = { vaultId, secrets: [{ epoch: 1, secret: sec1 }] }, ring12: KeyRing = { vaultId, secrets: [{ epoch: 1, secret: sec1 }, { epoch: 2, secret: sec2 }] };
+    const plain = new TextEncoder().encode('Secret attachment payload');
+    const goodHash = sha256Hex(plain), wrongHash = sha256Hex(new Uint8Array([1, 2, 3])), badHash = sha256Hex(new Uint8Array([4, 5, 6])), ep3Hash = sha256Hex(new Uint8Array([7, 8, 9]));
+    await backing.put(blobKey(vaultId, goodHash), sealBlob(dataKey(vaultId, 2, sec2), 2, plain, blobKey(vaultId, goodHash), makeRandom(81)));
+    await backing.put(blobKey(vaultId, wrongHash), sealBlob(dataKey(vaultId, 1, sec1), 1, plain, blobKey(vaultId, wrongHash), makeRandom(82)));
+    const corrupted = sealBlob(dataKey(vaultId, 1, sec1), 1, plain, blobKey(vaultId, badHash), makeRandom(83));
+    corrupted[corrupted.length - 1] ^= 0xff;
+    await backing.put(blobKey(vaultId, badHash), corrupted);
+    await backing.put(blobKey(vaultId, ep3Hash), sealBlob(dataKey(vaultId, 3, sec3), 3, new Uint8Array([7, 8, 9]), blobKey(vaultId, ep3Hash), makeRandom(84)));
+
+    let refreshCalls = 0; const fetched = new Set<string>();
+    const fetcher = new ContentFetcher({
+      vaultId, vault, noteStore, outbox, objectStore: backing, localStore, platform: { isOnline: () => true, isWifiOrDesktop: () => true },
+      logger, verifier: new BatchVerifier({ logger, clock, status: new BackupStatusObservable() }),
+      getFetchedDocs: () => fetched, markFetched: (id) => fetched.add(id), unmarkFetched: (id) => fetched.delete(id), onViewInvalidated: async () => undefined,
+      getKeyRing: () => ring1, refreshKeyRing: async () => { refreshCalls += 1; return ring12; },
+    });
+    expect(await fetcher.fetchBlob(goodHash)).toEqual(plain);
+    expect([refreshCalls, await fetcher.fetchBlob(goodHash)]).toEqual([1, plain]);
+    expect([refreshCalls, await fetcher.fetchBlob(wrongHash), await fetcher.fetchBlob(badHash), await fetcher.fetchBlob(ep3Hash), refreshCalls]).toEqual([1, null, null, null, 2]);
+    expect(warns.map((w) => w.reason)).toEqual(['hash-mismatch', 'bad-auth', 'no-key']);
     await noteStore.close();
   });
 });

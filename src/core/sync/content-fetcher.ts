@@ -1,8 +1,9 @@
+import { OpenBlobResult, openBlob } from '../members/crypto';
 import { NoteStore } from '../model/note-store';
 import { computeView } from '../model/tree-view';
 import { VaultModel } from '../model/vault-model';
 import { LocalStore, Logger, ObjectStore, PlatformEnv } from '../ports';
-import { loadMergedManifest } from './compactor';
+import { R2SyncOptions, createKeyRingReadSession, loadMergedManifest, verifyAndOpenBatch } from './compactor';
 import {
   DecodedEnvelope,
   blobKey,
@@ -30,6 +31,7 @@ import { BatchVerifier, READ_ONLY_UPDATE_NOTICE } from './verifier';
 
 export const OFFLINE_FETCH_NOTICE = 'Connect to fetch.';
 export const FULL_COPY_CONCURRENCY = 2;
+const CONTIGUOUS_ACCEPTED_SEQ_META_KEY = 'contiguousAcceptedSeq';
 
 export interface DownloadQueueState {
   active: number;
@@ -50,7 +52,7 @@ export interface ContentFetcherNotice {
   path?: string;
 }
 
-export interface ContentFetcherOptions {
+export interface ContentFetcherOptions extends R2SyncOptions {
   vaultId: string;
   vault: VaultModel;
   noteStore: NoteStore;
@@ -90,6 +92,7 @@ export class ContentFetcher {
   private readonly onQueueChange?: (state: DownloadQueueState) => void;
   private readonly onNotice?: (notice: ContentFetcherNotice) => void;
   private readonly concurrency: number;
+  private readonly r2: R2SyncOptions;
 
   private readonly inFlightDocs = new Map<string, Promise<boolean>>();
   private readonly inFlightBlobs = new Map<string, Promise<Uint8Array | null>>();
@@ -120,6 +123,7 @@ export class ContentFetcher {
     this.onQueueChange = opts.onQueueChange;
     this.onNotice = opts.onNotice;
     this.concurrency = Math.max(1, opts.concurrency ?? FULL_COPY_CONCURRENCY);
+    this.r2 = opts;
   }
 
   getQueueState(): DownloadQueueState {
@@ -166,11 +170,18 @@ export class ContentFetcher {
     }
 
     const task = (async (): Promise<Uint8Array | null> => {
-      const bytes = await this.objectStore.get(blobKey(this.vaultId, hash));
-      if (bytes !== null) {
-        this.blobCache.set(hash, new Uint8Array(bytes));
+      const key = blobKey(this.vaultId, hash), bytes = await this.objectStore.get(key);
+      if (bytes === null) return null;
+      if (!this.r2.getKeyRing) { this.blobCache.set(hash, new Uint8Array(bytes)); return bytes; }
+      const ring = this.r2.getKeyRing();
+      let opened: OpenBlobResult = ring ? openBlob(ring, bytes, key, hash) : { ok: false, reason: 'no-key' };
+      if ('reason' in opened && opened.reason === 'no-key' && this.r2.refreshKeyRing) {
+        const refreshed = await this.r2.refreshKeyRing();
+        if (refreshed) opened = openBlob(refreshed, bytes, key, hash);
       }
-      return bytes;
+      if ('reason' in opened) { this.logger.warn('Failed to decrypt blob', { hash, key, reason: opened.reason }); return null; }
+      this.blobCache.set(hash, new Uint8Array(opened.plaintext));
+      return opened.plaintext;
     })();
 
     this.inFlightBlobs.set(hash, task);
@@ -243,11 +254,13 @@ export class ContentFetcher {
 
       // Markdown note fetch:
       // 1. Load merged manifest to locate snapshot(s) and `covered` vector
+      const ringSession = this.r2.getKeyRing ? createKeyRingReadSession(this.r2.getKeyRing, this.r2.refreshKeyRing) : null;
       const merged = await loadMergedManifest({
         vaultId: this.vaultId,
         objectStore: this.objectStore,
         verifier: this.verifier,
         logger: this.logger,
+        ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
       });
       if (this.verifier.isReadOnly()) {
         return false;
@@ -286,7 +299,11 @@ export class ContentFetcher {
             this.verifier.reportInvalidBatch(snapKey, 'snapshot header mismatch');
             continue;
           }
-          snapshotsToImport.push(decoded.payload);
+          const snapBytes = ringSession
+            ? await ringSession.openOrReport(decoded, snapKey, 'snapshot', this.verifier, this.logger)
+            : decoded.payload;
+          if (snapBytes === null) return false;
+          snapshotsToImport.push(snapBytes);
         }
       }
 
@@ -295,19 +312,23 @@ export class ContentFetcher {
       const docBatches =
         (await this.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
       const indexedRefs = docBatches[docId] ?? [];
+      const memberState = this.r2.getMemberState?.() ?? null, adoptedCutoffs = this.r2.getAdoptedCutoffs?.() ?? {};
+      const contiguousMap = memberState ? ((await this.localStore.get<Record<string, number>>('meta', CONTIGUOUS_ACCEPTED_SEQ_META_KEY)) ?? {}) : null;
       const polledDevices = new Set<string>(
-        (await this.localStore.get<string[]>('meta', POLLER_DEVICES_META_KEY)) ?? [],
+        memberState ? [] : ((await this.localStore.get<string[]>('meta', POLLER_DEVICES_META_KEY)) ?? []),
       );
 
       const updatesBase = `${this.vaultId}/updates/`;
-      const updatePrefixes = await listAllPrefixes(this.objectStore, updatesBase);
-      const allDeviceIds = new Set<string>();
+      const updatePrefixes = memberState ? [] : await listAllPrefixes(this.objectStore, updatesBase);
+      const allDeviceIds = new Set<string>(memberState ? memberState.knownDevices.keys() : []);
       for (const prefix of updatePrefixes) {
         const devId = extractSegmentAfterPrefix(updatesBase, prefix);
         if (devId) allDeviceIds.add(devId);
       }
-      for (const ref of indexedRefs) {
-        allDeviceIds.add(ref.deviceId);
+      if (!memberState) {
+        for (const ref of indexedRefs) {
+          allDeviceIds.add(ref.deviceId);
+        }
       }
 
       const keysToDownload: Array<{ devId: string; key: string; indexAllParts: boolean }> = [];
@@ -315,21 +336,24 @@ export class ContentFetcher {
 
       for (const devId of Array.from(allDeviceIds).sort(compareLex)) {
         const coveredSeq = covered[devId] ?? 0;
-        const cursorKey = polledDevices.has(devId)
-          ? await this.localStore.get<string>('meta', pollerCursorMetaKey(devId))
-          : undefined;
-        const hasPollerCursor = cursorKey !== undefined;
+        const cSeq = contiguousMap?.[devId];
+        const contiguousSeq = typeof cSeq === 'number' && Number.isInteger(cSeq) && cSeq > 0 ? cSeq : undefined;
+        const cursorKey =
+          memberState || polledDevices.has(devId)
+            ? await this.localStore.get<string>('meta', pollerCursorMetaKey(devId))
+            : undefined;
+        const hasPollerCursor = contiguousSeq !== undefined || cursorKey !== undefined;
 
         if (hasPollerCursor) {
           const storedIndexedFrom = await this.localStore.get<number>(
             'meta',
             pollerIndexedFromMetaKey(devId),
           );
-          let cursorSeq: number | undefined;
-          try {
-            cursorSeq = parseSeq(cursorKey);
-          } catch {
-            cursorSeq = undefined;
+          let cursorSeq: number | undefined = contiguousSeq;
+          if (cursorKey !== undefined) {
+            try {
+              const p = parseSeq(cursorKey); cursorSeq = cursorSeq !== undefined ? Math.max(cursorSeq, p) : p;
+            } catch { /* ignore */ }
           }
 
           const matchingSeqs = indexedRefs
@@ -432,14 +456,13 @@ export class ContentFetcher {
           continue;
         }
 
-        const vRes = this.verifier.verify(decoded, key, {
-          expectedVaultId: this.vaultId,
-          expectedDeviceId: devId,
+        const vRes = await verifyAndOpenBatch({
+          decoded, key, vaultId: this.vaultId, deviceId: devId,
+          verifier: this.verifier, logger: this.logger, memberState, adoptedCutoffs, ringSession,
         });
-        if (vRes === 'unsupported') {
-          return false;
-        }
-        if (vRes !== 'ok') {
+        if (vRes === 'unsupported') return false;
+        if (vRes.status !== 'ok') {
+          if (indexAllParts && vRes.reason === 'no-key') incompleteGapDevices.add(devId);
           continue;
         }
 
@@ -464,9 +487,7 @@ export class ContentFetcher {
             }
           }
           if (part.docId === docId && part.length > 0) {
-            tailPartsToImport.push(
-              decoded.payload.subarray(part.offset, part.offset + part.length),
-            );
+            tailPartsToImport.push(vRes.plaintext.subarray(part.offset, part.offset + part.length));
           }
         }
       }

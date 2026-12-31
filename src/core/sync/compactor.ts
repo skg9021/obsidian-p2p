@@ -1,5 +1,7 @@
 import { decode as msgpackDecode, encode as msgpackEncode } from '@msgpack/msgpack';
 import { LoroDoc, VersionVector } from 'loro-crdt';
+import { KeyRing, OpenPayloadResult, dataKey, openPayload, sealPayload } from '../members/crypto';
+import type { MemberState } from '../members/log';
 import { NoteStore } from '../model/note-store';
 import { VaultModel } from '../model/vault-model';
 import {
@@ -9,6 +11,7 @@ import {
   ObjectStore,
   ObjectStoreError,
   PlatformEnv,
+  Random,
 } from '../ports';
 import { DeviceIdentity } from './device-identity';
 import {
@@ -50,6 +53,78 @@ export const META_LAST_MANIFEST_NUM_KEY = 'compactor:lastManifestN';
 export const META_BATCHES_SINCE_MANIFEST_KEY = 'compactor:batchesSinceManifest';
 
 const MAX_MANIFEST_RETRY_ATTEMPTS = 8;
+const CONTIGUOUS_ACCEPTED_SEQ_META_KEY = 'contiguousAcceptedSeq';
+
+export interface R2SyncOptions {
+  random?: Random; getKeyRing?: () => KeyRing | null; getCurrentEpoch?: () => number;
+  getMemberState?: () => MemberState | null; getAdoptedCutoffs?: () => Record<string, number>;
+  refreshKeyRing?: () => Promise<KeyRing | null>;
+}
+
+export function createKeyRingReadSession(getKeyRing: () => KeyRing | null, refreshKeyRing?: () => Promise<KeyRing | null>) {
+  let cached: KeyRing | null | undefined, refreshed = false;
+  const current = (): KeyRing | null => (cached !== undefined ? cached : getKeyRing());
+  const refreshOnce = async (): Promise<KeyRing | null> => {
+    if (refreshed || !refreshKeyRing) return null;
+    refreshed = true;
+    const next = await refreshKeyRing();
+    if (next !== null) cached = next;
+    return next;
+  };
+  return {
+    getKeyRing: current, refreshOnce,
+    async openOrReport(decoded: DecodedEnvelope, key: string, label: string, verifier: BatchVerifier, logger: Logger): Promise<Uint8Array | null> {
+      const epoch = decoded.header.epoch;
+      if (epoch === undefined) { verifier.reportInvalidBatch(key, `${label} decryption failed`); return null; }
+      const ring = current();
+      let res: OpenPayloadResult = ring ? openPayload(ring, epoch, decoded.payload, decoded.headerBytes) : { ok: false, reason: 'no-key' };
+      if ('reason' in res && res.reason === 'no-key') { const next = await refreshOnce(); if (next) res = openPayload(next, epoch, decoded.payload, decoded.headerBytes); }
+      if (!('reason' in res)) return res.plaintext;
+      if (res.reason === 'bad-auth') verifier.reportInvalidBatch(key, `${label} decryption failed`);
+      else logger.warn(`Skipping ${label}: missing epoch key`, { key, epoch });
+      return null;
+    },
+  };
+}
+export type KeyRingReadSession = ReturnType<typeof createKeyRingReadSession>;
+
+const tryParseSeq = (key: string): number | undefined => { try { return parseSeq(key); } catch { return undefined; } };
+
+export async function verifyAndOpenBatch(opts: {
+  decoded: DecodedEnvelope; key: string; vaultId: string; deviceId: string; verifier: BatchVerifier; logger: Logger;
+  memberState: MemberState | null; adoptedCutoffs: Record<string, number>; ringSession: KeyRingReadSession | null;
+}): Promise<'unsupported' | { status: 'ok'; plaintext: Uint8Array } | { status: 'rejected'; reason: string }> {
+  const { decoded, key, vaultId, deviceId, verifier, logger, memberState, adoptedCutoffs, ringSession } = opts;
+  if (memberState !== null) {
+    const keySeq = tryParseSeq(key), exp = { expectedVaultId: vaultId, expectedDeviceId: deviceId, ...(keySeq !== undefined ? { expectedSeq: keySeq } : {}) };
+    let res = verifier.verify(decoded, exp, memberState, adoptedCutoffs, ringSession ? ringSession.getKeyRing() : null);
+    if (res !== 'unsupported' && res.status === 'quarantine' && res.reason === 'no-key' && ringSession) {
+      const next = await ringSession.refreshOnce();
+      if (next) res = verifier.verify(decoded, exp, memberState, adoptedCutoffs, next);
+    }
+    return res === 'unsupported' ? 'unsupported' : res.status === 'ok' ? { status: 'ok', plaintext: res.plaintext } : { status: 'rejected', reason: res.reason };
+  }
+  const res = verifier.verify(decoded, key, { expectedVaultId: vaultId, expectedDeviceId: deviceId });
+  if (res === 'unsupported') return 'unsupported';
+  if (res !== 'ok') return { status: 'rejected', reason: res.invalid };
+  if (!ringSession) return { status: 'ok', plaintext: decoded.payload };
+  const plaintext = await ringSession.openOrReport(decoded, key, 'batch', verifier, logger);
+  if (!plaintext) return { status: 'rejected', reason: 'no-key' };
+  if ((decoded.header.parts ?? []).some((p) => p.offset < 0 || p.length < 0 || p.offset + p.length > plaintext.length)) {
+    verifier.reportInvalidBatch(key, 'batch part bounds out of range'); return { status: 'rejected', reason: 'bad-signature' };
+  }
+  return { status: 'ok', plaintext };
+}
+
+function prepareEnvelopeEncryption(vaultId: string, plaintext: Uint8Array, keyRing?: KeyRing, requestedEpoch?: number, random?: Random) {
+  if (!keyRing) return { epoch: requestedEpoch ?? 1, payload: plaintext };
+  if (keyRing.vaultId !== vaultId) throw new Error('KeyRing vaultId does not match vaultId');
+  const epoch = requestedEpoch ?? keyRing.secrets.reduce((m, s) => (s.epoch > m ? s.epoch : m), 0);
+  const secret = keyRing.secrets.find((s) => s.epoch === epoch)?.secret;
+  if (!secret) throw new Error(`Missing keyRing secret for epoch ${epoch}`);
+  const key = dataKey(vaultId, epoch, secret);
+  return { epoch, payload: (raw: Uint8Array) => sealPayload(key, plaintext, raw, random) };
+}
 
 export type VersionVectorRecord = Record<string, number>;
 
@@ -98,7 +173,7 @@ export interface CompactOptions {
   polledBatchHeaders?: readonly PolledBatchHeaderSummary[];
 }
 
-export interface CompactorOptions {
+export interface CompactorOptions extends R2SyncOptions {
   vaultId: string;
   identity: DeviceIdentity;
   vault: VaultModel;
@@ -368,8 +443,11 @@ export function encodeManifestEnvelope(opts: {
   createdAt: number;
   pluginVersion?: string;
   loroVersion?: string;
+  keyRing?: KeyRing;
+  epoch?: number;
+  random?: Random;
 }): Uint8Array {
-  const payload = msgpackEncode(opts.manifest, { ignoreUndefined: true });
+  const { epoch, payload } = prepareEnvelopeEncryption(opts.vaultId, msgpackEncode(opts.manifest, { ignoreUndefined: true }), opts.keyRing, opts.epoch, opts.random);
   return encodeEnvelope(
     {
       kind: 'manifest',
@@ -378,7 +456,7 @@ export function encodeManifestEnvelope(opts: {
       pluginVersion: opts.pluginVersion ?? '0.2.0',
       loroVersion: opts.loroVersion ?? '1.21.1',
       encryption: 'data-key',
-      epoch: 1,
+      epoch,
       vaultId: opts.vaultId,
       deviceId: opts.identity.deviceId,
       publicKey: opts.identity.publicKey,
@@ -390,8 +468,10 @@ export function encodeManifestEnvelope(opts: {
   );
 }
 
-export function decodeManifestPayload(envelope: DecodedEnvelope): ManifestPayload {
-  const raw = msgpackDecode(envelope.payload) as unknown;
+export function decodeManifestPayload(envelopeOrBytes: DecodedEnvelope | Uint8Array): ManifestPayload {
+  const raw = msgpackDecode(
+    envelopeOrBytes instanceof Uint8Array ? envelopeOrBytes : envelopeOrBytes.payload,
+  ) as unknown;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Manifest payload must decode to an object');
   }
@@ -409,7 +489,11 @@ export function encodeSnapshotEnvelope(opts: {
   createdAt: number;
   pluginVersion?: string;
   loroVersion?: string;
+  keyRing?: KeyRing;
+  epoch?: number;
+  random?: Random;
 }): Uint8Array {
+  const { epoch, payload } = prepareEnvelopeEncryption(opts.vaultId, opts.snapshotBytes, opts.keyRing, opts.epoch, opts.random);
   return encodeEnvelope(
     {
       kind: 'snapshot',
@@ -418,13 +502,13 @@ export function encodeSnapshotEnvelope(opts: {
       pluginVersion: opts.pluginVersion ?? '0.2.0',
       loroVersion: opts.loroVersion ?? '1.21.1',
       encryption: 'data-key',
-      epoch: 1,
+      epoch,
       vaultId: opts.vaultId,
       deviceId: opts.identity.deviceId,
       publicKey: opts.identity.publicKey,
       createdAt: opts.createdAt,
     },
-    opts.snapshotBytes,
+    payload,
     (bytes) => opts.identity.sign(bytes),
   );
 }
@@ -438,7 +522,10 @@ export async function loadMergedManifest(opts: {
   objectStore: ObjectStore;
   verifier: BatchVerifier;
   logger: Logger;
+  getKeyRing?: () => KeyRing | null;
+  refreshKeyRing?: () => Promise<KeyRing | null>;
 }): Promise<MergedManifestMap> {
+  const ringSession = opts.getKeyRing ? createKeyRingReadSession(opts.getKeyRing, opts.refreshKeyRing) : null;
   const manifestBase = `${opts.vaultId}/snapshots/manifest/`;
   const devicePrefixes = await listAllPrefixes(opts.objectStore, manifestBase);
   const newestPerDevice: ManifestPayload[] = [];
@@ -484,8 +571,13 @@ export async function loadMergedManifest(opts: {
         continue;
       }
 
+      const payloadBytes = ringSession
+        ? await ringSession.openOrReport(decoded, key, 'manifest', opts.verifier, opts.logger)
+        : decoded.payload;
+      if (payloadBytes === null) continue;
+
       try {
-        const payload = decodeManifestPayload(decoded);
+        const payload = decodeManifestPayload(payloadBytes);
         newestPerDevice.push(payload);
         break;
       } catch (err) {
@@ -513,12 +605,14 @@ export async function catchUpVault(opts: {
   localStore: LocalStore;
   verifier: BatchVerifier;
   logger: Logger;
-}): Promise<CatchUpResult> {
+} & Pick<R2SyncOptions, 'getKeyRing' | 'refreshKeyRing' | 'getMemberState' | 'getAdoptedCutoffs'>): Promise<CatchUpResult> {
+  const ringSession = opts.getKeyRing ? createKeyRingReadSession(opts.getKeyRing, opts.refreshKeyRing) : null;
   const mergedManifest = await loadMergedManifest({
     vaultId: opts.vaultId,
     objectStore: opts.objectStore,
     verifier: opts.verifier,
     logger: opts.logger,
+    ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
   });
 
   if (opts.verifier.isReadOnly()) {
@@ -562,36 +656,43 @@ export async function catchUpVault(opts: {
         continue;
       }
 
-      opts.vault.import(decoded.payload);
+      const snapBytes = ringSession
+        ? await ringSession.openOrReport(decoded, key, 'snapshot', opts.verifier, opts.logger)
+        : decoded.payload;
+      if (snapBytes === null) continue;
+
+      opts.vault.import(snapBytes);
       vaultSnapshotCount += 1;
     }
   }
 
   // Import vault-doc tail batches across all device prefixes after covered[devId]
+  const memberState = opts.getMemberState?.() ?? null, adoptedCutoffs = opts.getAdoptedCutoffs?.() ?? {};
   const updatesBase = `${opts.vaultId}/updates/`;
-  const updatePrefixes = await listAllPrefixes(opts.objectStore, updatesBase);
+  const deviceIds = memberState ? Array.from(memberState.knownDevices.keys()).sort(compareLex)
+    : (await listAllPrefixes(opts.objectStore, updatesBase)).map((p) => extractSegmentAfterPrefix(updatesBase, p)).filter((id): id is string => id !== null);
   const discoveredRemoteDevices = new Set<string>();
   const docBatches =
     (await opts.localStore.get<DocBatchesIndex>('meta', DOC_BATCHES_META_KEY)) ?? {};
-  let docBatchesDirty = false;
-  let tailBatchesImported = 0;
+  const contiguousAccepted = memberState ? { ...((await opts.localStore.get<Record<string, number>>('meta', CONTIGUOUS_ACCEPTED_SEQ_META_KEY)) ?? {}) } : null;
+  let docBatchesDirty = false, contiguousDirty = false, tailBatchesImported = 0;
 
-  for (const devPrefix of updatePrefixes) {
+  for (const devId of deviceIds) {
     if (opts.verifier.isReadOnly()) {
       break;
     }
-    const devId = extractSegmentAfterPrefix(updatesBase, devPrefix);
-    if (!devId) continue;
-    if (devId !== opts.myDeviceId) {
+    if (!memberState && devId !== opts.myDeviceId) {
       discoveredRemoteDevices.add(devId);
     }
 
     const coveredSeq = vaultCovered[devId] ?? 0;
     const startAfter =
       coveredSeq > 0 ? updateKey(opts.vaultId, devId, coveredSeq) : undefined;
-    const keys = await listAllKeys(opts.objectStore, devPrefix, startAfter);
+    const keys = await listAllKeys(opts.objectStore, `${updatesBase}${devId}/`, startAfter);
 
     let lastProcessedKey: string | undefined = startAfter;
+    let contiguousSeq = coveredSeq;
+    let blocked = false;
     for (const key of keys) {
       if (opts.verifier.isReadOnly()) {
         break;
@@ -607,19 +708,19 @@ export async function catchUpVault(opts: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         opts.verifier.reportInvalidBatch(key, `envelope decode failed: ${msg}`);
-        lastProcessedKey = key;
+        blocked = true;
+        if (!memberState) lastProcessedKey = key;
         continue;
       }
 
-      const verifyRes = opts.verifier.verify(decoded, key, {
-        expectedVaultId: opts.vaultId,
-        expectedDeviceId: devId,
+      const verifyRes = await verifyAndOpenBatch({
+        decoded, key, vaultId: opts.vaultId, deviceId: devId,
+        verifier: opts.verifier, logger: opts.logger, memberState, adoptedCutoffs, ringSession,
       });
-      if (verifyRes === 'unsupported') {
-        break;
-      }
-      if (verifyRes !== 'ok') {
-        lastProcessedKey = key;
+      if (verifyRes === 'unsupported') break;
+      if (verifyRes.status !== 'ok') {
+        blocked = true;
+        if (!memberState) lastProcessedKey = key;
         continue;
       }
 
@@ -641,7 +742,7 @@ export async function catchUpVault(opts: {
       for (const part of parts) {
         touchedDocs.add(part.docId);
         if (part.docId === VAULT_DOC_ID && part.length > 0) {
-          vaultSlices.push(decoded.payload.subarray(part.offset, part.offset + part.length));
+          vaultSlices.push(verifyRes.plaintext.subarray(part.offset, part.offset + part.length));
         }
       }
 
@@ -659,7 +760,9 @@ export async function catchUpVault(opts: {
         tailBatchesImported += 1;
       }
 
-      lastProcessedKey = key;
+      if (!blocked && seq === contiguousSeq + 1) contiguousSeq = seq;
+      else if (!blocked && seq > contiguousSeq + 1) blocked = true;
+      if (!memberState || !blocked) lastProcessedKey = key;
     }
 
     // Persist cursor for remote devices when vault snapshot caught us up,
@@ -672,12 +775,19 @@ export async function catchUpVault(opts: {
         prevIndexedFrom === undefined ? coveredSeq : Math.min(prevIndexedFrom, coveredSeq);
       await opts.localStore.put('meta', indexedFromKey, nextIndexedFrom);
     }
+    if (contiguousAccepted && devId !== opts.myDeviceId && vaultSnapshotCount > 0 && contiguousSeq > (contiguousAccepted[devId] ?? 0)) {
+      contiguousAccepted[devId] = contiguousSeq;
+      contiguousDirty = true;
+    }
   }
 
   if (docBatchesDirty) {
     await opts.localStore.put('meta', DOC_BATCHES_META_KEY, docBatches);
   }
-  if (discoveredRemoteDevices.size > 0) {
+  if (contiguousAccepted && contiguousDirty) {
+    await opts.localStore.put('meta', CONTIGUOUS_ACCEPTED_SEQ_META_KEY, contiguousAccepted);
+  }
+  if (!memberState && discoveredRemoteDevices.size > 0) {
     await opts.localStore.put(
       'meta',
       POLLER_DEVICES_META_KEY,
@@ -717,6 +827,7 @@ export class Compactor {
   private readonly loroVersion: string;
   private readonly batchThreshold: number;
   private readonly compactionIntervalMs: number;
+  private readonly r2: R2SyncOptions;
 
   private readonly conditionalPutState: { conditionalPut?: boolean } = {};
   private inFlight: Promise<CompactionResult> | null = null;
@@ -740,6 +851,7 @@ export class Compactor {
     this.loroVersion = opts.loroVersion ?? '1.21.1';
     this.batchThreshold = opts.batchThreshold ?? COMPACTION_BATCH_THRESHOLD;
     this.compactionIntervalMs = opts.compactionIntervalMs ?? COMPACTION_INTERVAL_MS;
+    this.r2 = opts;
   }
 
   async recordBatches(count: number): Promise<void> {
@@ -842,6 +954,17 @@ export class Compactor {
       covered[this.identity.deviceId] = ownSeq;
     }
 
+    const memberState = this.r2.getMemberState?.() ?? null;
+    if (memberState) {
+      const contiguous =
+        (await this.localStore.get<Record<string, number>>('meta', CONTIGUOUS_ACCEPTED_SEQ_META_KEY)) ?? {};
+      for (const devId of memberState.knownDevices.keys()) {
+        const seq = devId === this.identity.deviceId ? 0 : contiguous[devId];
+        if (typeof seq === 'number' && Number.isInteger(seq) && seq > 0) covered[devId] = seq;
+      }
+      return covered;
+    }
+
     const remoteDevices =
       (await this.localStore.get<string[]>('meta', POLLER_DEVICES_META_KEY)) ?? [];
     for (const devId of remoteDevices) {
@@ -875,6 +998,22 @@ export class Compactor {
     return highest;
   }
 
+  private async resolveCompactionKey(ringSession: KeyRingReadSession | null): Promise<{ keyRing?: KeyRing; epoch?: number } | null> {
+    if (!ringSession) return { epoch: this.r2.getCurrentEpoch?.() };
+    const mEp = this.r2.getMemberState?.()?.epoch.n;
+    const pick = (r: KeyRing | null) => this.r2.getCurrentEpoch ? this.r2.getCurrentEpoch()
+      : mEp && mEp > 0 ? mEp : r ? r.secrets.reduce((m, s) => (s.epoch > m ? s.epoch : m), 0) : 0;
+    let ring = ringSession.getKeyRing(), epoch = pick(ring);
+    if (!ring || epoch < 1 || !ring.secrets.some((s) => s.epoch === epoch)) {
+      const next = await ringSession.refreshOnce(); if (next) { ring = next; epoch = pick(ring); }
+    }
+    if (!ring || epoch < 1 || !ring.secrets.some((s) => s.epoch === epoch)) {
+      this.logger.warn('Skipping compaction: missing key ring or epoch secret', { epoch }); return null;
+    }
+    if (ring.vaultId !== this.vaultId) throw new Error('KeyRing vaultId does not match compactor vaultId');
+    return { keyRing: ring, epoch };
+  }
+
   private async executeCompaction(
     polledBatchHeaders: readonly PolledBatchHeaderSummary[],
     force: boolean,
@@ -906,16 +1045,21 @@ export class Compactor {
     // Flush dirty note docs to LocalStore('notes') so sequential reads are current
     await this.noteStore.flush();
 
+    const ringSession = this.r2.getKeyRing ? createKeyRingReadSession(this.r2.getKeyRing, this.r2.refreshKeyRing) : null;
     const prevMerged = await loadMergedManifest({
       vaultId: this.vaultId,
       objectStore: this.objectStore,
       verifier: this.verifier,
       logger: this.logger,
+      ...(ringSession ? { getKeyRing: ringSession.getKeyRing, refreshKeyRing: ringSession.refreshOnce } : {}),
     });
     if (this.stopped) return { compacted: false, reason: 'stopped', compactedDocIds: [] };
     if (this.verifier.isReadOnly()) {
       return { compacted: false, reason: 'read-only', compactedDocIds: [] };
     }
+    const writeKey = await this.resolveCompactionKey(ringSession);
+    if (writeKey === null) return { compacted: false, reason: 'no-key', compactedDocIds: [] };
+    const encOpts = { keyRing: writeKey.keyRing, epoch: writeKey.epoch, random: this.r2.random };
 
     const covered = await this.currentCoveredVector();
     const updatedDocs = new Map<string, ManifestDocEntry>();
@@ -931,6 +1075,7 @@ export class Compactor {
       createdAt: this.clock.now(),
       pluginVersion: this.pluginVersion,
       loroVersion: this.loroVersion,
+      ...encOpts,
     });
     await this.putCreateOnly(
       snapshotKey(this.vaultId, VAULT_DOC_ID, vaultHash),
@@ -974,6 +1119,7 @@ export class Compactor {
         createdAt: this.clock.now(),
         pluginVersion: this.pluginVersion,
         loroVersion: this.loroVersion,
+        ...encOpts,
       });
 
       await this.putCreateOnly(snapshotKey(this.vaultId, docId, snapHash), snapWire);
@@ -1005,6 +1151,7 @@ export class Compactor {
         createdAt: this.clock.now(),
         pluginVersion: this.pluginVersion,
         loroVersion: this.loroVersion,
+        ...encOpts,
       });
 
       const res = await this.putCreateOnly(key, wire);
