@@ -20,7 +20,6 @@ import {
   joinRequestKey,
   manifestKey,
   memberLogKey,
-  mirrorKey,
   pad12,
   pad13,
   parseSeq,
@@ -383,8 +382,6 @@ describe('bucket key builders and parsers', () => {
     expect(snapshotKey('v1', 'doc1', 'abcd')).toBe('v1/snapshots/docs/doc1/abcd');
     expect(manifestKey('v1', 'dev1', 3)).toBe('v1/snapshots/manifest/dev1/000000000003');
     expect(blobKey('v1', 'deadbeef')).toBe('v1/blobs/deadbeef');
-    expect(mirrorKey('v1', 'Notes/Daily.md')).toBe('v1/mirror/Notes/Daily.md');
-    expect(mirrorKey('v1', '/Notes/Daily.md')).toBe('v1/mirror/Notes/Daily.md');
     expect(vaultJsonKey('v1')).toBe('v1/vault.json');
 
     expect(memberLogKey('v1', 0, 'abcdefghijklmnop')).toBe('v1/members/log/000000000000-abcdefghijklmnop');
