@@ -316,7 +316,7 @@ export async function createEpoch(
   const ringBytes = encodeKeyRing({ vaultId, secrets });
   const header: EnvelopeHeader = {
     kind: 'sealed-key', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION,
-    pluginVersion: opts?.pluginVersion ?? '0.2.0', loroVersion: opts?.loroVersion ?? '1.21.1',
+    pluginVersion: opts?.pluginVersion ?? '0.3.0', loroVersion: opts?.loroVersion ?? '1.21.1',
     encryption: 'sealed', vaultId, deviceId: signer.deviceId, publicKey: signer.publicKey, createdAt: opts?.createdAt ?? Date.now(),
   };
   const putSealed = (id: string, pub: Uint8Array) => store.put(secretKeyRingKey(vaultId, n, id), encodeEnvelope(header, seal(pub, ringBytes, sealAad(vaultId, id, 'key-ring'), opts?.random), (b) => signer.sign(b)));

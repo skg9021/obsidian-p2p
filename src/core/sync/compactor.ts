@@ -487,7 +487,7 @@ export function encodeManifestEnvelope(opts: {
       kind: 'manifest',
       formatVersion: FORMAT_VERSION,
       minReaderVersion: MIN_READER_VERSION,
-      pluginVersion: opts.pluginVersion ?? '0.2.0',
+      pluginVersion: opts.pluginVersion ?? '0.3.0',
       loroVersion: opts.loroVersion ?? '1.21.1',
       encryption: 'data-key',
       epoch,
@@ -533,7 +533,7 @@ export function encodeSnapshotEnvelope(opts: {
       kind: 'snapshot',
       formatVersion: FORMAT_VERSION,
       minReaderVersion: MIN_READER_VERSION,
-      pluginVersion: opts.pluginVersion ?? '0.2.0',
+      pluginVersion: opts.pluginVersion ?? '0.3.0',
       loroVersion: opts.loroVersion ?? '1.21.1',
       encryption: 'data-key',
       epoch,
@@ -927,7 +927,7 @@ export class Compactor {
     this.logger = opts.logger;
     this.verifier = opts.verifier;
     this.getFetchedDocs = opts.getFetchedDocs;
-    this.pluginVersion = opts.pluginVersion ?? '0.2.0';
+    this.pluginVersion = opts.pluginVersion ?? '0.3.0';
     this.loroVersion = opts.loroVersion ?? '1.21.1';
     this.batchThreshold = opts.batchThreshold ?? COMPACTION_BATCH_THRESHOLD;
     this.compactionIntervalMs = opts.compactionIntervalMs ?? COMPACTION_INTERVAL_MS;

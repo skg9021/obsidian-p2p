@@ -139,7 +139,7 @@ export class Uploader {
     this.clock = opts.clock;
     this.logger = opts.logger;
     this.status = opts.status;
-    this.pluginVersion = opts.pluginVersion ?? '0.2.0';
+    this.pluginVersion = opts.pluginVersion ?? '0.3.0';
     this.loroVersion = opts.loroVersion ?? '1.21.1';
     this.idleDelayMs = opts.idleDelayMs ?? IDLE_UPLOAD_DELAY_MS;
     this.maxDelayMs = opts.maxDelayMs ?? MAX_UPLOAD_DELAY_MS;

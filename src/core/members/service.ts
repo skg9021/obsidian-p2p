@@ -23,7 +23,7 @@ import {
 export const META_PENDING_JOIN_KEY = 'pendingJoin';
 export const META_DISMISSED_INVITES_KEY = 'dismissedInvites';
 export const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
-const DEFAULT_PLUGIN_VERSION = '0.2.0', DEFAULT_LORO_VERSION = '1.21.1', SECRET_KEY_LEN = 32, PERSON_ID_BYTES = 16, PUBKEY_LEN = 32, SIG_LEN = 64, AEAD_OVERHEAD = 40;
+const DEFAULT_PLUGIN_VERSION = '0.3.0', DEFAULT_LORO_VERSION = '1.21.1', SECRET_KEY_LEN = 32, PERSON_ID_BYTES = 16, PUBKEY_LEN = 32, SIG_LEN = 64, AEAD_OVERHEAD = 40;
 const INVITE_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/, textEncoder = new TextEncoder(), textDecoder = new TextDecoder();
 
 export interface BucketAddress {
