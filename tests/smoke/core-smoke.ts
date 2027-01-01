@@ -17,6 +17,7 @@ import {
   decodeEnvelope,
   deriveDeviceId,
   encodeEnvelope,
+  saveBucketCredential,
   updateKey,
   verifyEnvelope,
 } from '../../src/core/index';
@@ -136,19 +137,26 @@ async function testEnvelopeRoundTrip(): Promise<void> {
 async function testTwoSyncCoresExchangeEdit(): Promise<void> {
   const bucket = new InMemoryObjectStore();
   const vaultId = 'smokevaultsync01';
+  const bucketAddress = { endpoint: 'https://s3.smoke.test', region: 'us-east-1', bucket: 'smoke-bucket' };
+  const cred = { accessKeyId: 'AKIA-SMOKE', secretAccessKey: 'SECRET-SMOKE' };
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
   const diskA = new MemoryDisk();
   const diskB = new MemoryDisk();
+  const secureStoreA = makeSecureStore();
+  const secureStoreB = makeSecureStore();
+  saveBucketCredential(secureStoreA, cred);
+  saveBucketCredential(secureStoreB, cred);
 
   const coreA = createSyncCore({
     vaultId,
+    bucketAddress,
     ports: {
       objectStore: bucket,
       localStore: new InMemoryLocalStore(),
       disk: diskA,
-      secureStore: makeSecureStore(),
+      secureStore: secureStoreA,
       platform: makePlatform(),
       editor: makeEditor(),
       clock: makeClock(),
@@ -159,11 +167,12 @@ async function testTwoSyncCoresExchangeEdit(): Promise<void> {
 
   const coreB = createSyncCore({
     vaultId,
+    bucketAddress,
     ports: {
       objectStore: bucket,
       localStore: new InMemoryLocalStore(),
       disk: diskB,
-      secureStore: makeSecureStore(),
+      secureStore: secureStoreB,
       platform: makePlatform(),
       editor: makeEditor(),
       clock: makeClock(),
@@ -172,8 +181,22 @@ async function testTwoSyncCoresExchangeEdit(): Promise<void> {
     },
   });
 
+  // Owner creates encrypted vault, invites device B, and approves its join request
+  await coreA.members.createVault({ displayName: 'Alice Smoke', deviceName: 'Alice Node' });
   await coreA.start();
+  const invite = await coreA.members.createInvite({ displayName: 'Bob Smoke', role: 'editor' });
+
+  await coreB.members.submitJoinRequest(invite.qrPayload, 'Bob Node');
   await coreB.start();
+
+  const pendingReqs = await coreA.members.refreshJoinRequests();
+  assert.equal(pendingReqs.length, 1, 'expected owner to see 1 pending join request');
+  await coreA.members.approve(invite.inviteId);
+
+  // Device B receives grant, caches key ring, and starts active encrypted sync
+  await coreB.onAppForeground();
+  assert.equal(await coreB.members.pendingJoinStatus(), null, 'expected pending join to clear after approval');
+  assert.ok(coreB.members.state()?.activeDevices.has(coreB.deviceId), 'expected device B to be an active member');
 
   // Create and edit a note on device A
   await diskA.write('Notes/hello.md', encoder.encode('# Hello\nFirst line\n'));
@@ -181,18 +204,29 @@ async function testTwoSyncCoresExchangeEdit(): Promise<void> {
   await diskA.write('Notes/hello.md', encoder.encode('# Hello\nFirst line\nEdited on A\n'));
   await coreA.onDiskChange('Notes/hello.md');
 
-  // Flush A to bucket and poll on B
+  // Flush encrypted batch from A to bucket and poll on B
   const uploadRes = await coreA.flushNow();
   assert.equal(uploadRes.uploaded, true, 'expected device A upload to succeed');
+  assert.ok(uploadRes.seq !== undefined, 'expected uploaded sequence number');
+  const wire = await bucket.get(updateKey(vaultId, coreA.deviceId, uploadRes.seq));
+  assert.ok(wire !== null, 'expected encrypted batch in bucket');
+  const decoded = decodeEnvelope(wire);
+  assert.equal(decoded.header.encryption, 'data-key');
+  assert.equal(decoded.header.epoch, 1);
 
   const pollRes = await coreB.pollNow();
-  assert.equal(pollRes.batchesImported, 1, 'expected device B to import 1 batch');
+  assert.ok(pollRes.batchesImported >= 1, 'expected device B to import encrypted batch');
 
   const textA = decoder.decode((await diskA.read('Notes/hello.md'))!);
   const textBBytes = await diskB.read('Notes/hello.md');
   assert.ok(textBBytes !== null, 'expected Notes/hello.md to exist on device B');
   const textB = decoder.decode(textBBytes);
   assert.equal(textB, textA, 'expected device B note text to equal device A');
+
+  bucket.plaintextScan([
+    'Hello', 'First line', 'Edited on A', 'Notes/hello.md',
+    'Alice Smoke', 'Alice Node', 'Bob Smoke', 'Bob Node',
+  ]);
 
   await coreA.stop();
   await coreB.stop();
