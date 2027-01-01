@@ -252,7 +252,7 @@ export class MemberLogStore {
     if (op.type === 'genesis' && this.genesisHash !== null) throw new Error('genesisHash is already pinned');
     const parents = op.type === 'genesis' ? [] : (opts.parents ?? this.validHeadRefs);
     const epoch = opts.epoch ?? (op.type === 'genesis' ? 1 : op.type === 'secret-epoch' ? op.epoch : this.currentState?.epoch.n ?? 1);
-    const encoded = encodeEntry(op, parents, opts.signer, ring, epoch, this.opts.vaultId, this.opts.pluginVersion ?? '0.2.0', this.opts.loroVersion ?? '1.21.1', opts.createdAt ?? this.opts.clock?.now() ?? Date.now(), this.opts.random);
+    const encoded = encodeEntry(op, parents, opts.signer, ring, epoch, this.opts.vaultId, this.opts.pluginVersion ?? '0.3.0', this.opts.loroVersion ?? '1.21.1', opts.createdAt ?? this.opts.clock?.now() ?? Date.now(), this.opts.random);
     await putCreateOnly(this.opts.objectStore, this.opts.localStore, encoded.key, encoded.bytes, { logger: this.opts.logger, state: this.putState });
     if (op.type === 'genesis') await this.pinGenesisHash(encoded.hash);
     this.record({ key: encoded.key, hash: encoded.hash, bytes: new Uint8Array(encoded.bytes) });

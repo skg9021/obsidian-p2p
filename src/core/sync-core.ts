@@ -55,7 +55,7 @@ import {
 import { Quarantine, type QuarantineEntry } from './sync/quarantine';
 
 const VAULT_SNAPSHOT_META_KEY = 'vault:snapshot';
-const DEFAULT_PLUGIN_VERSION = '0.2.0';
+const DEFAULT_PLUGIN_VERSION = '0.3.0';
 const DEFAULT_LORO_VERSION = '1.21.1';
 const PENDING_JOIN_POLL_INTERVAL_MS = 60_000;
 const HALTED_MSG: Record<SyncHaltedReason, string> = {

@@ -285,7 +285,7 @@ export class OwnerGarbageCollector {
       const gcPayload: GcLogPayload = { deletedCountsByPrefix: finalPlan.deletedCountsByPrefix, deletedBytes: finalPlan.deletedBytes, usage: finalPlan.usage, ...(usageTruncated ? { usageTruncated: true } : {}) };
       const logKey = gcLogKey(vaultId, now, identity.deviceId);
       const header: EnvelopeHeader = {
-        kind: 'gc-log', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION, pluginVersion: this.opts.pluginVersion ?? '0.2.0',
+        kind: 'gc-log', formatVersion: FORMAT_VERSION, minReaderVersion: MIN_READER_VERSION, pluginVersion: this.opts.pluginVersion ?? '0.3.0',
         loroVersion: this.opts.loroVersion ?? '1.21.1', encryption: 'data-key', epoch, vaultId, deviceId: identity.deviceId, publicKey: identity.publicKey, createdAt: now,
       };
       const wire = encodeEnvelope(header, (raw) => sealPayload(dataKey(vaultId, epoch, secret), msgpackEncode(gcPayload, { ignoreUndefined: true }), raw, this.opts.random), (b) => identity.sign(b));
