@@ -1,7 +1,7 @@
-import { Platform, Plugin, TFile } from 'obsidian';
+import { Notice, Platform, Plugin, TFile } from 'obsidian';
 import { registerCommands } from './adapters/obsidian/commands';
 import { LocalSecureStore } from './adapters/obsidian/local-secure-store';
-import { type BucketAddress, checkBucketWithConfig, P2PBootstrapper, saveBucketCredentialForVault } from './bootstrapper';
+import { type BucketAddress, checkBucketWithConfig, type CreateVaultSetupInput, P2PBootstrapper, saveBucketCredentialForVault } from './bootstrapper';
 import {
   type DevicePlatform,
   generateNatureDeviceName,
@@ -9,11 +9,14 @@ import {
 } from './core/history/device-names';
 import type { HistoryService } from './core/history/history.service';
 import { type BucketCredential, loadBucketCredential } from './core/members/crypto';
+import type { MemberRole } from './core/members/log';
+import type { InviteQrPayload, RelinkQrPayload, SubmitJoinRequestResult } from './core/members/service';
 import type { BucketCheckResult, SyncCore } from './core/sync-core';
 import { P2PSettingTab } from './settings';
 import { DEFAULT_SETTINGS, type P2PSettings } from './settings-types';
-import { ShowRelinkQrModal } from './ui/link-modals';
+import { ScanLinkQrModal, ShowRelinkQrModal } from './ui/link-modals';
 import { updateLoroState } from './ui/loroStore';
+import { InvitePersonModal, JoinWaitingModal, type RecoverOwnerInput, RecoverOwnerModal } from './ui/members/modals';
 import { HistoryDiffView, VIEW_TYPE_HISTORY_DIFF } from './ui/views/HistoryDiffView';
 import { P2PSidebarView, VIEW_TYPE_P2P_SIDEBAR } from './ui/views/SidebarView';
 import { logger, updateLoggerSettings } from './utils/logger';
@@ -47,9 +50,10 @@ export default class P2PSyncPlugin extends Plugin {
       app: this.app,
       plugin: this,
       getCore: () => this.getSyncCore(),
-      showLinkQr: () => {
-        new ShowRelinkQrModal(this.app, () => { throw new Error('Re-link code unavailable.'); }).open();
-      },
+      showRelinkCode: () => this.openRelinkQrModal(),
+      showJoinStatus: () => this.openJoinStatusModal(),
+      invitePerson: () => this.openInvitePersonModal(),
+      recoverOwner: () => this.openRecoverOwnerModal(),
       toggleSidebar: () => this.toggleSidebar(),
     });
 
@@ -117,6 +121,84 @@ export default class P2PSyncPlugin extends Plugin {
   async saveBucketCredentialsAndReconnect(credential: BucketCredential): Promise<void> {
     saveBucketCredentialForVault(this.app, this.settings.vaultId, credential);
     await this.reinitializeSync();
+  }
+
+  private requireBootstrapper(): P2PBootstrapper {
+    if (!this.bootstrapper) throw new Error('Sync engine is not initialized.');
+    return this.bootstrapper;
+  }
+
+  createVaultWithSetup(input: CreateVaultSetupInput): Promise<{ vaultId: string; genesisHash: string }> {
+    return this.requireBootstrapper().createVaultWithSetup(this.settings, () => this.saveSettings(), input);
+  }
+
+  joinWithInviteQr(qrPayload: string | InviteQrPayload, deviceName?: string): Promise<SubmitJoinRequestResult> {
+    return this.requireBootstrapper().joinWithInviteQr(this.settings, () => this.saveSettings(), qrPayload, deviceName ?? this.settings.deviceName);
+  }
+
+  applyRelinkQr(qrPayload: string | RelinkQrPayload): Promise<void> {
+    return this.requireBootstrapper().applyRelinkQr(this.settings, () => this.saveSettings(), qrPayload, () => this.reinitializeSync());
+  }
+
+  recoverOwnerWithSetup(input: RecoverOwnerInput): Promise<void> {
+    return this.requireBootstrapper().recoverOwnerWithSetup(this.settings, () => this.saveSettings(), input, this.settings.deviceName);
+  }
+
+  async cancelPendingJoin(): Promise<void> {
+    const core = this.getSyncCore();
+    if (core) await core.members.cancelPendingJoin();
+    this.settings.vaultId = '';
+    await this.saveSettings();
+    await this.reinitializeSync();
+  }
+
+  private showJoinWaitingModal(fingerprint: string, expiresAt: number, onDone?: () => void): void {
+    new JoinWaitingModal(this.app, {
+      fingerprint, expiresAt,
+      onCancel: async () => { await this.cancelPendingJoin(); new Notice('Pending join cancelled.'); onDone?.(); },
+    }).open();
+  }
+
+  openRelinkQrModal(): void {
+    const core = this.getSyncCore();
+    if (!core) { new Notice('Sync is not configured yet.'); return; }
+    new ShowRelinkQrModal(this.app, () => core.members.relinkCode()).open();
+  }
+
+  openScanLinkQrModal(onDone?: () => void): void {
+    new ScanLinkQrModal(this.app, {
+      onInvite: async (_payload, raw) => {
+        const res = await this.joinWithInviteQr(raw, this.settings.deviceName);
+        this.showJoinWaitingModal(res.fingerprint, res.expiresAt, onDone);
+        onDone?.();
+      },
+      onRelink: async (_payload, raw) => {
+        await this.applyRelinkQr(raw);
+        new Notice('Re-link applied. Reconnecting...');
+        onDone?.();
+      },
+    }).open();
+  }
+
+  async openJoinStatusModal(onDone?: () => void): Promise<void> {
+    const pending = await this.getSyncCore()?.members.pendingJoinStatus();
+    if (!pending) { new Notice('No pending join request.'); return; }
+    this.showJoinWaitingModal(pending.fingerprint, pending.expiresAt, onDone);
+  }
+
+  openInvitePersonModal(opts?: { personId?: string; initialDisplayName?: string; initialRole?: MemberRole }): void {
+    const core = this.getSyncCore(), state = core?.members.state();
+    if (!core || !state) { new Notice('Sync is not ready yet. Connect to a vault first.'); return; }
+    if (!state.owners.has(core.deviceId)) { new Notice('Only a vault owner can invite people or add devices.'); return; }
+    new InvitePersonModal(this.app, { ...opts, onCreateInvite: (o) => core.members.createInvite(o) }).open();
+  }
+
+  openRecoverOwnerModal(onDone?: () => void): void {
+    const hasVault = this.settings.vaultId.trim().length > 0;
+    new RecoverOwnerModal(this.app, {
+      ...(hasVault ? { initial: { s3Endpoint: this.settings.s3Endpoint, s3Region: this.settings.s3Region, s3BucketName: this.settings.s3BucketName, vaultId: this.settings.vaultId } } : {}),
+      onRecover: async (input) => { await this.recoverOwnerWithSetup(input); new Notice('Owner access recovered. Syncing vault...'); onDone?.(); },
+    }).open();
   }
 
   async saveSettings(): Promise<void> {

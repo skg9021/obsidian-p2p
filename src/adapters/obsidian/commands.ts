@@ -5,7 +5,10 @@ export interface CommandDeps {
   app: App;
   plugin: Plugin;
   getCore: () => SyncCore | null;
-  showLinkQr: () => void;
+  showRelinkCode: () => void;
+  showJoinStatus: () => Promise<void> | void;
+  invitePerson: () => void;
+  recoverOwner: () => void;
   toggleSidebar: () => Promise<void> | void;
 }
 
@@ -42,7 +45,7 @@ export async function exportDiagnosticsToVault(app: App, core: SyncCore): Promis
  * Registers R1 Obsidian commands and the file-menu "Free up space" action.
  */
 export function registerCommands(deps: CommandDeps): void {
-  const { app, plugin, getCore, showLinkQr, toggleSidebar } = deps;
+  const { app, plugin, getCore, showRelinkCode, showJoinStatus, invitePerson, recoverOwner, toggleSidebar } = deps;
 
   plugin.addCommand({
     id: 'p2p-toggle-sidebar',
@@ -143,13 +146,10 @@ export function registerCommands(deps: CommandDeps): void {
     },
   });
 
-  plugin.addCommand({
-    id: 'p2p-show-link-qr',
-    name: 'Show link QR',
-    callback: () => {
-      showLinkQr();
-    },
-  });
+  plugin.addCommand({ id: 'p2p-show-relink-code', name: 'Show re-link code', callback: () => showRelinkCode() });
+  plugin.addCommand({ id: 'p2p-show-join-status', name: 'Show join status', callback: () => { void showJoinStatus(); } });
+  plugin.addCommand({ id: 'p2p-invite-person', name: 'Invite person', callback: () => invitePerson() });
+  plugin.addCommand({ id: 'p2p-recover-owner', name: 'Recover owner access', callback: () => recoverOwner() });
 
   const runFreeUpSpace = async (paths: string[]): Promise<void> => {
     const core = requireCore();
